@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: localhost/postgres-search:dev
+    build:
+      context: ../../Dockerfiles/postgres-search
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_textsearch
+      - -c
+      - pg_textsearch.memory_limit=64MB
+    cpus: "0.5"
+    mem_limit: 256m
+    container_name: dedoduro-dev-postgres
+    user: "70:70"
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/run/postgresql
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_DB: dedoduro
+      POSTGRES_USER: dedoduro
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - dedoduro-dev-postgres:/var/lib/postgresql
+      - ./compose/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dedoduro -d dedoduro"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  dedoduro-dev-postgres:
