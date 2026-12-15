@@ -1,0 +1,16 @@
+[package]
+name = "dedoduro-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "dedoduro_core"
+
+[dependencies]
+serde.workspace = true
+time.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

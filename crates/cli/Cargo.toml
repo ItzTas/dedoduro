@@ -1,0 +1,12 @@
+[package]
+name = "dedoduro-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dedo"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
