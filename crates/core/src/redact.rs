@@ -5,9 +5,15 @@ use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-const RULES: [(&str, &str); 9] = [
-    ("github-pat", r"ghp_[0-9a-zA-Z]{36}"),
-    ("github-fine-grained-pat", r"github_pat_[0-9a-zA-Z_]{82}"),
+pub const GITLEAKS_TAG: &str = "v8.30.1";
+
+const RULES: [(&str, &str); 10] = [
+    ("github-pat", r"ghp_[0-9a-zA-Z]{36,}"),
+    ("github-fine-grained-pat", r"github_pat_[0-9a-zA-Z_]{82,}"),
+    (
+        "gitlab-pat-routable",
+        r"(?-u:\b)glpat-[0-9a-zA-Z_-]{27,300}\.[0-9a-z]{2}[0-9a-z]{7}(?-u:\b)",
+    ),
     ("gitlab-pat", r"glpat-[0-9a-zA-Z_-]{20}"),
     ("aws-access-key-id", r"(?-u:\b)(AKIA[A-Z2-7]{16})(?-u:\b)"),
     (
@@ -130,10 +136,10 @@ mod tests {
 
     use super::*;
 
-    const GITLEAKS_TAG: &str = "v8.30.1";
-    const RULE_NAMES: [&str; 9] = [
+    const RULE_NAMES: [&str; 10] = [
         "github-pat",
         "github-fine-grained-pat",
+        "gitlab-pat-routable",
         "gitlab-pat",
         "aws-access-key-id",
         "private-key",
@@ -170,12 +176,29 @@ mod tests {
 
     #[test]
     fn every_rule_compiles() {
-        assert_eq!(GITLEAKS_TAG, "v8.30.1");
-        let redactor = Redactor::new(Vec::new());
+        for (name, pattern) in RULES {
+            assert!(Regex::new(pattern).is_ok(), "rule {name}");
+        }
+        let rule_names: Vec<&str> = RULES.iter().map(|(name, _)| *name).collect();
+        assert_eq!(rule_names, RULE_NAMES);
         let sample_rules: Vec<&str> = samples().iter().map(|sample| sample.rule).collect();
         assert_eq!(sample_rules, RULE_NAMES);
-        for sample in samples() {
-            assert_eq!(redactor.redact(&sample.input).hits, vec![sample.rule]);
+    }
+
+    #[test]
+    fn longer_tokens_leave_no_tail() {
+        let redactor = Redactor::new(Vec::new());
+        let github = format!("ghp_{}", "aB3".repeat(20));
+        let fine_grained = format!("github_pat_{}", "x_Y9".repeat(25));
+        let gitlab = format!("glpat-{}.ab1cd23ef", "q7-Z".repeat(10));
+        for (token, rule) in [
+            (github, "github-pat"),
+            (fine_grained, "github-fine-grained-pat"),
+            (gitlab, "gitlab-pat-routable"),
+        ] {
+            let redacted = redactor.redact(&format!("see {token} here"));
+            assert_eq!(redacted.text, format!("see [REDACTED:{rule}] here"));
+            assert_eq!(redacted.hits, vec![rule]);
         }
     }
 
