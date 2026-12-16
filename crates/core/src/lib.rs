@@ -9,5 +9,6 @@ pub mod migration;
 pub mod model;
 pub mod redact;
 pub mod resolve;
+pub mod search;
 pub mod secret;
 pub mod store;

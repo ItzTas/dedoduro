@@ -52,18 +52,18 @@ struct FolderRow {
 }
 
 #[derive(Default)]
-struct Query {
-    conditions: Vec<String>,
-    values: Vec<sea_orm::Value>,
+pub(crate) struct Query {
+    pub(crate) conditions: Vec<String>,
+    pub(crate) values: Vec<sea_orm::Value>,
 }
 
 impl Query {
-    fn bind(&mut self, value: impl Into<sea_orm::Value>) -> String {
+    pub(crate) fn bind(&mut self, value: impl Into<sea_orm::Value>) -> String {
         self.values.push(value.into());
         format!("${}", self.values.len())
     }
 
-    fn project(&mut self, scope: Scope) {
+    pub(crate) fn project(&mut self, scope: Scope) {
         let project = match scope {
             Scope::Everywhere => return,
             Scope::Project(project) => project,
@@ -76,24 +76,47 @@ impl Query {
         self.conditions.push(format!("c.project = {placeholder}"));
     }
 
-    fn filter(&mut self, condition: &str, value: impl Into<sea_orm::Value>) {
+    pub(crate) fn filter(&mut self, condition: &str, value: impl Into<sea_orm::Value>) {
         let placeholder = self.bind(value);
         self.conditions.push(condition.replace("{}", &placeholder));
     }
 
-    fn sql(&self) -> String {
+    pub(crate) fn tags(&mut self, tags: &[Tag]) {
+        for tag in tags {
+            let key = self.bind(tag.key.clone());
+            let value = self.bind(tag.value.clone());
+            self.conditions.push(format!(
+                "EXISTS (SELECT 1 FROM record_tags t WHERE t.record_id = c.record_id AND t.key = {key} AND t.value = {value})"
+            ));
+        }
+    }
+
+    pub(crate) fn window(&mut self, since: Option<OffsetDateTime>, until: Option<OffsetDateTime>) {
+        if let Some(since) = since {
+            self.filter("r.created_at >= {}", since);
+        }
+        if let Some(until) = until {
+            self.filter("r.created_at < {}", until);
+        }
+    }
+
+    pub(crate) fn sql(&self) -> String {
         self.conditions.join(" AND ")
     }
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Scope {
+pub(crate) enum Scope {
     Everywhere,
     Project(Option<Uuid>),
 }
 
 impl Store {
-    async fn scope(&self, ctx: &CallContext, arg: &ProjectArg) -> Result<Scope, CoreError> {
+    pub(crate) async fn scope(
+        &self,
+        ctx: &CallContext,
+        arg: &ProjectArg,
+    ) -> Result<Scope, CoreError> {
         match resolve_project(&self.db, ctx, arg).await {
             Err(CoreError::NoProject { .. }) => Ok(Scope::Everywhere),
             resolved => resolved.map(Scope::Project),
@@ -254,19 +277,8 @@ impl Store {
         if let Some(status) = query.status {
             filters.filter("c.category = {}", status.as_str());
         }
-        for tag in &query.tags {
-            let key = filters.bind(tag.key.clone());
-            let value = filters.bind(tag.value.clone());
-            filters.conditions.push(format!(
-                "EXISTS (SELECT 1 FROM record_tags t WHERE t.record_id = c.record_id AND t.key = {key} AND t.value = {value})"
-            ));
-        }
-        if let Some(since) = query.since {
-            filters.filter("r.created_at >= {}", since);
-        }
-        if let Some(until) = query.until {
-            filters.filter("r.created_at < {}", until);
-        }
+        filters.tags(&query.tags);
+        filters.window(query.since, query.until);
         let folders = match &folder {
             Some(folder) if cursor.is_none() => self.folders(scope, folder.as_deref()).await?,
             _ => Vec::new(),

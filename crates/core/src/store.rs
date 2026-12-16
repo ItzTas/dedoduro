@@ -6,6 +6,7 @@ mod read;
 mod set;
 mod write;
 
+pub(crate) use read::{Query, Scope};
 pub(crate) use write::revise;
 
 use crate::clock::Clock;
@@ -25,7 +26,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub struct Store {
-    db: DatabaseConnection,
+    pub(crate) db: DatabaseConnection,
     clock: Clock,
 }
 
