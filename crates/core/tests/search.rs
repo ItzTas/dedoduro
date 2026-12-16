@@ -391,3 +391,41 @@ async fn limit_cuts_the_merged_list() {
 
     assert_eq!(hits.len(), 2);
 }
+
+#[tokio::test]
+async fn filtered_matches_beyond_the_first_fifty_are_found() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    for number in 0..55 {
+        note(&store, &format!("Curta {number}"), "zeta").await;
+    }
+    let filler = "palavra ".repeat(60);
+    let mut wanted = Vec::new();
+    for number in 0..5 {
+        wanted.push(
+            add(
+                &store,
+                json!({
+                    "kind": "task", "project": "none", "title": format!("Longa {number}"),
+                    "body": format!("{filler} zeta")
+                }),
+            )
+            .await,
+        );
+    }
+
+    let hits = search(
+        &store,
+        SearchQuery {
+            kind: Some("task".to_string()),
+            ..query("zeta")
+        },
+    )
+    .await;
+
+    let mut found = ids(&hits);
+    found.sort();
+    wanted.sort();
+    assert_eq!(found, wanted);
+}
