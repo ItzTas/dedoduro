@@ -837,3 +837,40 @@ async fn define_answer_lists_what_was_redacted() {
         "invalid argument: the status name looks like a secret (github-pat); pick another name"
     );
 }
+
+#[tokio::test]
+async fn kinds_in_an_ambiguous_folder_gives_the_global_statuses_with_a_note() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+    add_project(&client, "alpha", "~/Workspace/shared").await;
+    add_project(&client, "beta", "~/Workspace/shared").await;
+    ok(
+        &client,
+        "define",
+        json!({"what": "status", "kind": "task", "project": "alpha", "name": "in_review", "category": "active"}),
+    )
+    .await;
+
+    let task = record(
+        &ok(
+            &client,
+            "kinds",
+            json!({"name": "task", "cwd": "~/Workspace/shared", "session": "session-1"}),
+        )
+        .await,
+    );
+
+    let statuses: Vec<&str> = task["statuses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|status| status["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(statuses, ["todo", "doing", "blocked", "done", "dropped"]);
+    let note = task["note"].as_str().unwrap();
+    assert_eq!(note.lines().count(), 1);
+    assert!(
+        note.contains("alpha") && note.contains("beta") && note.contains("global statuses"),
+        "{note}"
+    );
+}

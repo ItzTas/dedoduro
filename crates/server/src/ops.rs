@@ -102,17 +102,6 @@ fn needed<T>(value: Option<T>, what: &str) -> Result<T, CoreError> {
     value.ok_or_else(|| CoreError::InvalidArgument(format!("define {what}")))
 }
 
-async fn optional_project(
-    db: &DatabaseConnection,
-    ctx: &CallContext,
-    arg: &ProjectArg,
-) -> Result<Option<RecordId>, CoreError> {
-    match resolve_arg(db, ctx, arg).await {
-        Err(CoreError::NoProject { .. }) => Ok(None),
-        resolved => resolved,
-    }
-}
-
 #[derive(Clone)]
 pub struct Ops {
     pub(crate) store: Arc<Store>,
@@ -389,9 +378,22 @@ impl Ops {
             .one(&self.database)
             .await?
             .ok_or_else(|| CoreError::UnknownKind(name.to_string()))?;
-        let project = optional_project(&self.database, ctx, &ctx.project)
-            .await?
-            .map(Uuid::from);
+        let (project, note) = match resolve_arg(&self.database, ctx, &ctx.project).await {
+            Ok(project) => (project.map(Uuid::from), None),
+            Err(CoreError::NoProject { .. }) => (None, None),
+            Err(CoreError::AmbiguousProject { candidates }) => {
+                let names = candidates
+                    .into_iter()
+                    .map(|(_, name)| name)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let note = format!(
+                    "this folder matches several projects ({names}), so these are the global statuses; pass project for a project's own"
+                );
+                (None, Some(note))
+            }
+            Err(error) => return Err(error.into()),
+        };
         let scope = Condition::any()
             .add(statuses::Column::Project.is_null())
             .add(statuses::Column::Project.eq(project));
@@ -428,7 +430,7 @@ impl Ops {
             summary: row.summary,
             schema: row.schema,
         };
-        Ok(json!({
+        let mut detail = json!({
             "name": kind.name,
             "summary": kind.summary,
             "fields": kinds::fields(&kind),
@@ -447,7 +449,11 @@ impl Ops {
                 "type": rule.type_name,
                 "project": rule.project,
             })).collect::<Vec<_>>(),
-        }))
+        });
+        if let Some(note) = note {
+            detail["note"] = Value::String(note);
+        }
+        Ok(detail)
     }
 
     pub async fn define(&self, ctx: &CallContext, params: DefineParams) -> Result<Defined, Fault> {
