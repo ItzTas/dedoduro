@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use dedoduro_core::clock::Clock;
 use dedoduro_core::migration::migrate;
 use dedoduro_core::secret::Secret;
@@ -60,7 +58,6 @@ pub async fn server_at(public_url: &str) -> Option<TestServer> {
     })
 }
 
-/// A server run through `dedodurod::serve::serve`: send on the channel to stop it.
 pub struct StoppableServer {
     pub server: TestServer,
     pub stop: oneshot::Sender<()>,

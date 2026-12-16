@@ -1358,6 +1358,7 @@ dependencies = [
  "clap",
  "dedoduro-core",
  "dedoduro-test-support",
+ "dedodurod-test-support",
  "getrandom 0.4.4",
  "reqwest",
  "rmcp",
@@ -1376,6 +1377,18 @@ dependencies = [
  "uuid",
  "webauthn-authenticator-rs",
  "webauthn-rs",
+]
+
+[[package]]
+name = "dedodurod-test-support"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "dedoduro-core",
+ "dedoduro-test-support",
+ "dedodurod",
+ "time",
+ "tokio",
 ]
 
 [[package]]

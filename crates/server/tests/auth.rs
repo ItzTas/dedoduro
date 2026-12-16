@@ -1,12 +1,10 @@
-mod support;
-
 use dedoduro_core::secret::Secret;
+use dedodurod_test_support::{TestServer, server};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use support::{TestServer, server};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 

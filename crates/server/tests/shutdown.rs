@@ -1,7 +1,5 @@
-mod support;
-
+use dedodurod_test_support::{TestServer, stoppable_server};
 use std::time::{Duration, Instant};
-use support::{TestServer, stoppable_server};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 

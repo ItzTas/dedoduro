@@ -1,8 +1,7 @@
-mod support;
-
 use dedoduro_core::error::CoreError;
 use dedoduro_core::ids::PendingId;
 use dedodurod::admin;
+use dedodurod_test_support::{Advancer, Answer, PUBLIC_URL, TestServer, server, server_at};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities, ClientConfig,
     ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationCapability, Implementation,
@@ -16,7 +15,6 @@ use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use support::{Advancer, Answer, PUBLIC_URL, TestServer, server, server_at};
 use time::format_description::well_known::Rfc3339;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;

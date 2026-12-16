@@ -1,8 +1,7 @@
-mod support;
-
 use dedoduro_core::ids::RecordId;
 use dedoduro_core::panel::{PanelLevel, render};
 use dedoduro_core::store::Store;
+use dedodurod_test_support::{TestServer, server};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ProtocolVersion};
 use rmcp::service::{
     ClientInitializeError, ClientLifecycleMode, ClientServiceExt, NotificationContext,
@@ -15,7 +14,6 @@ use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
-use support::{TestServer, server};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;

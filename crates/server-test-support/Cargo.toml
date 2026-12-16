@@ -1,0 +1,16 @@
+[package]
+name = "dedodurod-test-support"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+name = "dedodurod_test_support"
+
+[dependencies]
+axum.workspace = true
+dedoduro-core.workspace = true
+dedoduro-test-support.workspace = true
+dedodurod.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["io-util", "sync"] }
