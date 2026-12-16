@@ -6,7 +6,7 @@ const ADD_KINDS: &str = "Create a record; answers its id and version. kind is on
 - task: work that outlives the session; data due_at, priority, who
 - document: page, plan or decision, with path and name
 - session: one agent session; its body is the handoff
-- project: title is its name; refs path/git find it
+- project: title is its name; refs path (~/...) or git find it
 - comment: needs a comments_on link
 - folder: keeps a path, even empty";
 

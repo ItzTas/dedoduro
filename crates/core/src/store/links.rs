@@ -121,11 +121,32 @@ async fn remove_link(
     Ok(())
 }
 
+fn refuse_home_path(reference: &Reference) -> Result<(), CoreError> {
+    if reference.kind != "path" {
+        return Ok(());
+    }
+    let Some(inside_home) = ["/home/", "/Users/"]
+        .into_iter()
+        .find_map(|home| reference.value.strip_prefix(home))
+    else {
+        return Ok(());
+    };
+    let tilde = match inside_home.split_once('/') {
+        Some((_, rest)) if !rest.is_empty() => format!("~/{rest}"),
+        _ => "~".to_string(),
+    };
+    Err(CoreError::InvalidArgument(format!(
+        "path ref {} is inside a home folder; write it as {tilde}, the form the dedoduro hook sends the folder in",
+        reference.value
+    )))
+}
+
 pub(super) async fn insert_reference(
     writer: &Writer,
     record: Uuid,
     reference: &Reference,
 ) -> Result<(), CoreError> {
+    refuse_home_path(reference)?;
     writer
         .txn
         .execute_raw(sql(

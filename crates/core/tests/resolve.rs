@@ -8,7 +8,7 @@ use dedoduro_core::error::CoreError;
 use dedoduro_core::ids::{RecordId, TokenId};
 use dedoduro_core::migration::migrate;
 use dedoduro_core::model::{Author, CallContext, NewRecord, ProjectArg};
-use dedoduro_core::store::{ListQuery, Store};
+use dedoduro_core::store::{ListQuery, SetChange, Store};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
 use support::TestDb;
@@ -482,4 +482,68 @@ async fn bare_normalised_remote_matches_a_url_reference() {
     .unwrap();
 
     assert_eq!(project_of(&db, id).await, Some(repo.to_string()));
+}
+
+#[tokio::test]
+async fn path_refs_under_a_home_folder_must_use_the_tilde_form() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+    let setup = ctx("setup", "~/setup", None);
+    let alpha = project(
+        &store,
+        "alpha",
+        json!([{"kind": "path", "value": "~/Workspace/alpha"}]),
+    )
+    .await;
+
+    let mut refused = Vec::new();
+    for (folder, expected) in [
+        ("/home/someone/Workspace/beta", "~/Workspace/beta"),
+        ("/Users/someone/Workspace/beta", "~/Workspace/beta"),
+    ] {
+        let added = store
+            .add(
+                &setup,
+                record(json!({
+                    "kind": "project", "project": "none", "title": "beta",
+                    "refs": [{"kind": "path", "value": folder}]
+                })),
+            )
+            .await;
+        let changed = store
+            .set(
+                &setup,
+                alpha,
+                vec![SetChange::Refs {
+                    add: vec![
+                        serde_json::from_value(json!({"kind": "path", "value": folder})).unwrap(),
+                    ],
+                    remove: Vec::new(),
+                }],
+            )
+            .await;
+        refused.push((added.map(|written| written.id), changed, expected));
+    }
+    let outside = project(
+        &store,
+        "gamma",
+        json!([{"kind": "path", "value": "/srv/gamma"}]),
+    )
+    .await;
+
+    for (added, changed, expected) in refused {
+        for error in [added.unwrap_err(), changed.unwrap_err()] {
+            let CoreError::InvalidArgument(message) = error else {
+                panic!("expected InvalidArgument, got {error:?}");
+            };
+            assert!(message.contains(expected), "{message}");
+        }
+    }
+    let found = note(&store, &ctx("s-1", "/srv/gamma/src", None), None)
+        .await
+        .unwrap();
+    assert_eq!(project_of(&db, found).await, Some(outside.to_string()));
+    let alpha_refs = store.get(alpha).await.unwrap().refs;
+    assert_eq!(alpha_refs.len(), 1);
 }

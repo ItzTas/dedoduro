@@ -22,8 +22,9 @@ The plugin's hook fills in the session, folder and git remote on every call. Lea
 
 ## Errors and solutions
 
-`search` for the message before adding an `error`: the existing record may already hold the fix,
-and the commit or issue that fixed it belongs in `refs`. Record the fixes that did not work as
+`search` for the message before adding an `error`. Without `project` it searches every project,
+because a fix recorded in another project often works here too. The existing record may already
+hold the fix, and the commit or issue that fixed it belongs in `refs`. Record the fixes that did not work as
 well, so nobody tries them twice.
 
 ## Handoff
@@ -37,6 +38,11 @@ next session reads it in its project panel. The Stop hook reminds you once if yo
 The folder picks the project. Pass `project` only when the folder matches none, or more than one.
 Use `project: none` for the personal diary: things that belong to the owner and not to this
 project.
+
+To register a project, `add` a `project` record. Its title is its name, and its `refs` tell the
+server which folders belong to it: a `path` ref holds the folder, a `git` ref the remote URL.
+Write a folder under the home folder as `~/...`, the way the hook sends it: `~/Workspace/app`,
+never `/home/<user>/Workspace/app`.
 
 ## Custom kinds
 
