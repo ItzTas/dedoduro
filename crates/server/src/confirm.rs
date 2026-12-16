@@ -1,6 +1,8 @@
 use crate::api::{ApiError, ApiJson, ApiPath};
 use crate::app::AppState;
 use crate::auth::Principal;
+use crate::mcp::params::Hook;
+use crate::ops::caller;
 use crate::page::{Refusal, page, render};
 use crate::passkey::{remember_use, stored};
 use askama::Template;
@@ -11,7 +13,7 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use dedoduro_core::error::CoreError;
 use dedoduro_core::ids::{PendingId, RecordId};
-use dedoduro_core::model::{Author, CallContext, ProjectArg};
+use dedoduro_core::model::ProjectArg;
 use dedoduro_core::pending::{Action, Approver, Pending, PendingState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -215,26 +217,18 @@ async fn confirm_decline(
     ))
 }
 
-fn context(principal: &Principal) -> CallContext {
-    CallContext {
-        author: Author {
-            token: principal.token,
-            label: principal.label.clone(),
-            session: None,
-            agent: None,
-        },
-        cwd: None,
-        git_remote: None,
-        project: ProjectArg::FromContext,
-    }
-}
-
 async fn request(
     state: &AppState,
     principal: &Principal,
     action: Action,
 ) -> Result<(StatusCode, Json<Requested>), ApiError> {
-    let pending = state.store.request(&context(principal), action).await?;
+    let pending = state
+        .store
+        .request(
+            &caller(principal, &Hook::default(), ProjectArg::FromContext),
+            action,
+        )
+        .await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(Requested::new(&state.public_url, pending)),
