@@ -1,4 +1,7 @@
 [advisories]
 ignore = [
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; sea-orm and sea-query depend on it unconditionally and we cannot remove it" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant is unmaintained, not vulnerable; keyring's Linux Secret Service backend pulls it in" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained, not vulnerable; keyring's Linux Secret Service backend pulls it in" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained, not vulnerable; keyring's Linux Secret Service backend pulls it in" },
 ]

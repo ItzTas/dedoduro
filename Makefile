@@ -8,9 +8,8 @@ check:
 test:
 	cargo test --workspace
 
-# The CLI is left out: its keyring dependency pulls in unmaintained zbus crates that the server image never ships.
 deny:
-	cargo deny --exclude dedoduro-cli check advisories
+	cargo deny check advisories
 
 up:
 	docker compose up -d --wait
