@@ -7,7 +7,7 @@ use dedoduro_core::migration::migrate;
 use dedodurod::admin::{confirm, create_token, list_tokens, passkey_code, revoke_token};
 use dedodurod::app::AppState;
 use dedodurod::config::Config;
-use dedodurod::serve::serve as serve_until;
+use dedodurod::serve::serve_then_drain;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -143,7 +143,7 @@ async fn serve() -> anyhow::Result<()> {
         .with_context(|| format!("cannot bind {}", config.bind))?;
     tracing::info!(bind = %config.bind, "listening");
     let state = AppState::new(system_clock(), database, config.public_url);
-    serve_until(listener, state, shutdown_signal(), DRAIN_TIME)
+    serve_then_drain(listener, state, shutdown_signal(), DRAIN_TIME)
         .await
         .context("the server stopped")
 }

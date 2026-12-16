@@ -4,7 +4,7 @@ use dedoduro_core::secret::Secret;
 use dedoduro_test_support::TestDb;
 use dedodurod::admin;
 use dedodurod::app::{AppState, router};
-use dedodurod::serve::serve;
+use dedodurod::serve::serve_then_drain;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -76,7 +76,7 @@ pub async fn stoppable_server(drain: Duration) -> Option<StoppableServer> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, stopped) = oneshot::channel();
-    let finished = tokio::spawn(serve(
+    let finished = tokio::spawn(serve_then_drain(
         listener,
         state,
         async move {

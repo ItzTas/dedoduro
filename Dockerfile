@@ -51,7 +51,6 @@ USER 65532:65532
 
 EXPOSE 8080
 
-# Probes the default port. If the config sets another `bind`, override this check.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
   CMD ["wget", "-qO-", "http://127.0.0.1:8080/healthz"]
 

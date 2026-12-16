@@ -46,8 +46,7 @@ impl AppState {
         }
     }
 
-    /// Cancelling this token ends the open MCP streams so the server can drain.
-    pub fn shutdown_token(&self) -> CancellationToken {
+    pub fn mcp_stream_cancellation(&self) -> CancellationToken {
         self.shutdown.clone()
     }
 }
