@@ -1,0 +1,346 @@
+use crate::error::CoreError;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use time::OffsetDateTime;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KindDef {
+    pub name: String,
+    pub builtin: bool,
+    pub summary: String,
+    pub schema: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid data for kind {kind}: {}. Fields: {fields}", .errors.join("; "))]
+pub struct InvalidData {
+    pub kind: String,
+    pub errors: Vec<String>,
+    pub fields: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogData {
+    pub level: LogLevel,
+    #[serde(with = "time::serde::rfc3339")]
+    pub occurred_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ErrorData {
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    #[serde(default)]
+    pub distinct: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    Low,
+    Normal,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Who {
+    Owner,
+    Agent,
+    Anyone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskData {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub due_at: Option<OffsetDateTime>,
+    pub priority: Priority,
+    pub who: Who,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub started_at: OffsetDateTime,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub ended_at: Option<OffsetDateTime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_line: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmptyData {}
+
+pub type SolutionData = EmptyData;
+pub type DocumentData = EmptyData;
+
+const UNAVAILABLE: [&str; 3] = ["reminder", "test_run", "file"];
+
+fn typed<T: DeserializeOwned + Serialize>(data: &Value) -> Result<Value, String> {
+    let parsed: T = serde_json::from_value(data.clone()).map_err(|error| error.to_string())?;
+    serde_json::to_value(parsed).map_err(|error| error.to_string())
+}
+
+fn builtin_fields(name: &str) -> Option<&'static str> {
+    const NONE: &str = "none: this kind takes no data fields, send an empty object";
+    let fields = std::collections::HashMap::from([
+        (
+            "log",
+            "level (debug, info, warn or error; default info), occurred_at (RFC 3339 time; default now)",
+        ),
+        (
+            "error",
+            "message (required: the error text as it appeared), cause (optional text), distinct (true to record an error close to an existing one; default false)",
+        ),
+        (
+            "task",
+            "due_at (optional RFC 3339 time), priority (low, normal or high; default normal), who (owner, agent or anyone; default anyone)",
+        ),
+        (
+            "session",
+            "cwd (optional folder), started_at (RFC 3339 time; required), ended_at (optional RFC 3339 time)",
+        ),
+        (
+            "project",
+            "status_line (optional free sentence about the project's state)",
+        ),
+        ("solution", NONE),
+        ("document", NONE),
+        ("note", NONE),
+        ("comment", NONE),
+        ("folder", NONE),
+    ]);
+    fields.get(name).copied()
+}
+
+fn schema_fields(kind: &KindDef) -> String {
+    let Some(schema) = &kind.schema else {
+        return "any object".to_string();
+    };
+    let properties = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .map(|properties| properties.keys().cloned().collect::<Vec<_>>().join(", "));
+    match properties {
+        Some(names) => format!("{names}; schema: {schema}"),
+        None => format!("schema: {schema}"),
+    }
+}
+
+fn fields_of(kind: &KindDef) -> String {
+    if kind.builtin
+        && let Some(fields) = builtin_fields(&kind.name)
+    {
+        return fields.to_string();
+    }
+    schema_fields(kind)
+}
+
+fn invalid(kind: &KindDef, errors: Vec<String>) -> InvalidData {
+    InvalidData {
+        kind: kind.name.clone(),
+        errors,
+        fields: fields_of(kind),
+    }
+}
+
+fn with_log_defaults(data: &mut Value, now: OffsetDateTime) -> Result<(), String> {
+    let stamp = now
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|error| error.to_string())?;
+    let Some(object) = data.as_object_mut() else {
+        return Ok(());
+    };
+    object
+        .entry("level")
+        .or_insert_with(|| Value::String("info".to_string()));
+    object.entry("occurred_at").or_insert(Value::String(stamp));
+    Ok(())
+}
+
+fn with_defaults(name: &str, data: &mut Value, now: OffsetDateTime) -> Result<(), String> {
+    if name == "task" {
+        let Some(object) = data.as_object_mut() else {
+            return Ok(());
+        };
+        object
+            .entry("priority")
+            .or_insert_with(|| Value::String("normal".to_string()));
+        object
+            .entry("who")
+            .or_insert_with(|| Value::String("anyone".to_string()));
+        return Ok(());
+    }
+    if name == "log" {
+        return with_log_defaults(data, now);
+    }
+    Ok(())
+}
+
+fn validate_builtin(name: &str, data: &Value) -> Result<Value, String> {
+    match name {
+        "log" => typed::<LogData>(data),
+        "error" => typed::<ErrorData>(data),
+        "task" => typed::<TaskData>(data),
+        "session" => typed::<SessionData>(data),
+        "project" => typed::<ProjectData>(data),
+        _ => typed::<EmptyData>(data),
+    }
+}
+
+fn validate_schema(kind: &KindDef, schema: &Value, data: &Value) -> Result<Value, InvalidData> {
+    let validator = jsonschema::validator_for(schema)
+        .map_err(|error| invalid(kind, vec![format!("the kind's schema is invalid: {error}")]))?;
+    let errors: Vec<String> = validator
+        .iter_errors(data)
+        .map(|error| format!("{}: {error}", error.instance_path()))
+        .collect();
+    if errors.is_empty() {
+        return Ok(data.clone());
+    }
+    Err(invalid(kind, errors))
+}
+
+pub fn validate(kind: &KindDef, data: &Value, now: OffsetDateTime) -> Result<Value, InvalidData> {
+    let mut data = if data.is_null() {
+        Value::Object(serde_json::Map::new())
+    } else {
+        data.clone()
+    };
+    if !kind.builtin {
+        return match &kind.schema {
+            Some(schema) => validate_schema(kind, schema, &data),
+            None => Ok(data),
+        };
+    }
+    with_defaults(&kind.name, &mut data, now).map_err(|error| invalid(kind, vec![error]))?;
+    validate_builtin(&kind.name, &data).map_err(|error| invalid(kind, vec![error]))
+}
+
+pub fn check(kind: &KindDef, data: &Value, now: OffsetDateTime) -> Result<Value, CoreError> {
+    if kind.builtin && UNAVAILABLE.contains(&kind.name.as_str()) {
+        return Err(CoreError::NotAvailableYet(kind.name.clone()));
+    }
+    Ok(validate(kind, data, now)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use time::macros::datetime;
+
+    const NOW: OffsetDateTime = datetime!(2026-12-15 10:00 UTC);
+
+    fn builtin(name: &str) -> KindDef {
+        KindDef {
+            name: name.to_string(),
+            builtin: true,
+            summary: String::new(),
+            schema: None,
+        }
+    }
+
+    #[test]
+    fn log_defaults_level_and_occurred_at() {
+        let data = validate(&builtin("log"), &json!({}), NOW).unwrap();
+
+        assert_eq!(
+            data,
+            json!({"level": "info", "occurred_at": "2026-12-15T10:00:00Z"})
+        );
+    }
+
+    #[test]
+    fn error_requires_message() {
+        let rejected = validate(&builtin("error"), &json!({"cause": "x"}), NOW).unwrap_err();
+
+        assert_eq!(rejected.kind, "error");
+        assert!(rejected.errors[0].contains("message"));
+        let accepted = validate(&builtin("error"), &json!({"message": "boom"}), NOW).unwrap();
+        assert_eq!(accepted, json!({"message": "boom", "distinct": false}));
+    }
+
+    #[test]
+    fn unknown_field_lists_kind_fields() {
+        let rejected =
+            validate(&builtin("error"), &json!({"message": "m", "oops": 1}), NOW).unwrap_err();
+
+        assert!(rejected.errors[0].contains("oops"));
+        assert!(rejected.fields.contains("message"));
+        assert!(rejected.fields.contains("cause"));
+    }
+
+    #[test]
+    fn task_priority_rejects_urgent() {
+        let rejected = validate(&builtin("task"), &json!({"priority": "urgent"}), NOW).unwrap_err();
+        let accepted = validate(&builtin("task"), &json!({"priority": "high"}), NOW).unwrap();
+
+        assert!(rejected.errors[0].contains("urgent"));
+        assert_eq!(accepted, json!({"priority": "high", "who": "anyone"}));
+    }
+
+    #[test]
+    fn custom_kind_validates_against_schema() {
+        let kind = KindDef {
+            name: "decision".to_string(),
+            builtin: false,
+            summary: "a decision".to_string(),
+            schema: Some(json!({
+                "type": "object",
+                "required": ["choice"],
+                "properties": {"choice": {"type": "string"}},
+                "additionalProperties": false
+            })),
+        };
+
+        let accepted = validate(&kind, &json!({"choice": "rust"}), NOW).unwrap();
+        let rejected = validate(&kind, &json!({"choice": 3}), NOW).unwrap_err();
+
+        assert_eq!(accepted, json!({"choice": "rust"}));
+        assert_eq!(rejected.kind, "decision");
+        assert!(rejected.errors[0].contains("/choice"));
+        assert!(rejected.fields.contains("choice"));
+    }
+
+    #[test]
+    fn reminder_is_not_available_yet() {
+        for name in ["reminder", "test_run", "file"] {
+            let refused = check(&builtin(name), &json!({}), NOW).unwrap_err();
+
+            assert!(matches!(refused, CoreError::NotAvailableYet(kind) if kind == name));
+        }
+        assert!(check(&builtin("note"), &json!({}), NOW).is_ok());
+    }
+}

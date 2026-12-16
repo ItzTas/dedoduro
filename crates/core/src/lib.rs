@@ -1,6 +1,9 @@
 pub mod clock;
 pub mod database;
 pub mod entity;
+pub mod error;
 pub mod ids;
+pub mod kinds;
 pub mod migration;
+pub mod model;
 pub mod secret;

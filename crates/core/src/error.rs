@@ -1,0 +1,49 @@
+use crate::ids::{PendingId, RecordId, VersionId};
+use crate::kinds::InvalidData;
+use crate::model::ErrorMatch;
+
+#[derive(Debug, thiserror::Error)]
+pub enum CoreError {
+    #[error("record {0} not found")]
+    NotFound(RecordId),
+    #[error("stale version, the current one is {current}")]
+    StaleVersion { current: VersionId },
+    #[error("record {0} is frozen")]
+    Frozen(RecordId),
+    #[error(transparent)]
+    InvalidData(#[from] InvalidData),
+    #[error("unknown kind {0}")]
+    UnknownKind(String),
+    #[error("unknown status {status} for kind {kind}, allowed: {}", .allowed.join(", "))]
+    UnknownStatus {
+        kind: String,
+        status: String,
+        allowed: Vec<String>,
+    },
+    #[error("unknown link kind {0}")]
+    UnknownLinkKind(String),
+    #[error("link {kind} does not allow {from} to {to}")]
+    LinkDirection {
+        kind: String,
+        from: String,
+        to: String,
+    },
+    #[error("name {name} is already taken in {path}")]
+    NameTaken { path: String, name: String },
+    #[error("no project for cwd {}", .cwd.as_deref().unwrap_or("(none)"))]
+    NoProject { cwd: Option<String> },
+    #[error("ambiguous project, {} candidates", .candidates.len())]
+    AmbiguousProject { candidates: Vec<(RecordId, String)> },
+    #[error("a similar error already exists ({} matches)", .matches.len())]
+    DuplicateError { matches: Vec<ErrorMatch> },
+    #[error("{} records are frozen inside the folder", .0.len())]
+    FrozenInFolder(Vec<RecordId>),
+    #[error("{0} is available in a later version")]
+    NotAvailableYet(String),
+    #[error("pending action {0} expired")]
+    PendingExpired(PendingId),
+    #[error("pending action {0} was already decided")]
+    PendingDecided(PendingId),
+    #[error(transparent)]
+    Db(#[from] sea_orm::DbErr),
+}
