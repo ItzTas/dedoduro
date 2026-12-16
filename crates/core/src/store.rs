@@ -1,11 +1,14 @@
 mod define;
+mod delete;
 mod events;
 mod folders;
 mod links;
+mod pending;
 mod read;
 mod set;
 mod write;
 
+pub use delete::DeletePlan;
 pub(crate) use read::{Query, Scope};
 pub(crate) use write::revise;
 
@@ -243,6 +246,14 @@ impl Store {
 
     async fn writer(&self, ctx: &CallContext) -> Result<Writer, CoreError> {
         let txn = self.db.begin().await?;
+        self.writer_in(txn, &ctx.author).await
+    }
+
+    async fn writer_in(
+        &self,
+        txn: DatabaseTransaction,
+        author: &Author,
+    ) -> Result<Writer, CoreError> {
         let mut exceptions = Vec::new();
         for exception in secret_exceptions::Entity::find().all(&txn).await? {
             let hash = <[u8; 32]>::try_from(exception.value_hash.as_slice())
@@ -251,7 +262,7 @@ impl Store {
         }
         Ok(Writer {
             txn,
-            author: to_json(&ctx.author)?,
+            author: to_json(author)?,
             now: (self.clock)(),
             redactor: Redactor::new(exceptions),
             hits: Vec::new(),

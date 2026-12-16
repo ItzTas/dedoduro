@@ -8,6 +8,7 @@ pub mod kinds;
 pub mod migration;
 pub mod model;
 pub mod panel;
+pub mod pending;
 pub mod redact;
 pub mod report;
 pub mod resolve;

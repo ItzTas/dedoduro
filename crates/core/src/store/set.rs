@@ -50,7 +50,7 @@ fn refuse_frozen(record: &records::Model) -> Result<(), CoreError> {
     Ok(())
 }
 
-async fn flag(
+pub(super) async fn flag(
     writer: &Writer,
     record: &records::Model,
     column: &str,

@@ -140,6 +140,7 @@ fn explain(error: CoreError) -> String {
             ids(&frozen)
         ),
         CoreError::NotAvailableYet(what) => format!("{what} is not available yet"),
+        CoreError::PendingNotFound(id) => format!("not found: pending action {id}"),
         CoreError::PendingExpired(id) => {
             format!("pending action {id} expired; ask again")
         }

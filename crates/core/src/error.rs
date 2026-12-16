@@ -42,6 +42,8 @@ pub enum CoreError {
     FrozenInFolder(Vec<RecordId>),
     #[error("{0} is available in a later version")]
     NotAvailableYet(String),
+    #[error("no pending action {0}")]
+    PendingNotFound(PendingId),
     #[error("pending action {0} expired")]
     PendingExpired(PendingId),
     #[error("pending action {0} was already decided")]

@@ -1,0 +1,231 @@
+use super::{CoreError, Store, Writer, find_record, lock_record, sql};
+use crate::entity::records;
+use crate::errors;
+use crate::ids::RecordId;
+use sea_orm::ConnectionTrait;
+use serde_json::json;
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+const MEMBERS: &str = "WITH s AS (SELECT jsonb_array_elements_text($1::jsonb)::uuid AS id)";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletePlan {
+    pub record: RecordId,
+    pub kind: String,
+    pub title: Option<String>,
+    pub counts: BTreeMap<String, u64>,
+    pub versions: u64,
+    pub events: u64,
+    pub frozen: u64,
+    ids: Vec<Uuid>,
+}
+
+impl DeletePlan {
+    pub(crate) fn describe(&self, verb: &str) -> String {
+        let mut text = format!(
+            "{verb} {}",
+            label(&self.kind, self.title.as_deref(), self.record)
+        );
+        let parts: Vec<String> = self
+            .counts
+            .iter()
+            .map(|(kind, count)| quantity(*count, &noun(kind)))
+            .collect();
+        if !parts.is_empty() {
+            text.push_str(&format!(": {}", parts.join(", ")));
+        }
+        if self.frozen == 0 {
+            return text;
+        }
+        if parts.is_empty() {
+            text.push_str(", which is frozen");
+            return text;
+        }
+        text.push_str(&format!(", {} of them frozen", self.frozen));
+        text
+    }
+}
+
+pub(crate) fn label(kind: &str, title: Option<&str>, id: RecordId) -> String {
+    match title {
+        Some(title) => format!("{kind} \"{title}\" ({id})"),
+        None => format!("{kind} ({id})"),
+    }
+}
+
+fn noun(kind: &str) -> String {
+    if kind == "file" {
+        return "attachment".to_string();
+    }
+    kind.replace('_', " ")
+}
+
+fn quantity(count: u64, noun: &str) -> String {
+    if count == 1 {
+        return format!("1 {noun}");
+    }
+    format!("{count} {noun}s")
+}
+
+fn members(ids: &[Uuid]) -> sea_orm::Value {
+    json!(ids).into()
+}
+
+fn count(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or_default()
+}
+
+pub(crate) async fn title_of<C: ConnectionTrait>(
+    conn: &C,
+    id: RecordId,
+) -> Result<Option<String>, CoreError> {
+    let row = conn
+        .query_one_raw(sql(
+            "SELECT COALESCE(c.title, c.name, NULLIF(split_part(v.body, E'\\n', 1), ''))
+             FROM records r
+             JOIN record_versions v ON v.id = r.current_version_id
+             LEFT JOIN record_current c ON c.record_id = r.id
+             WHERE r.id = $1",
+            vec![Uuid::from(id).into()],
+        ))
+        .await?;
+    match row {
+        Some(row) => Ok(row.try_get_by_index(0)?),
+        None => Ok(None),
+    }
+}
+
+async fn column<C: ConnectionTrait>(
+    conn: &C,
+    query: &str,
+    values: Vec<sea_orm::Value>,
+) -> Result<Vec<Uuid>, CoreError> {
+    let rows = conn.query_all_raw(sql(query, values)).await?;
+    let mut found = Vec::with_capacity(rows.len());
+    for row in rows {
+        found.push(row.try_get_by_index(0)?);
+    }
+    Ok(found)
+}
+
+async fn closure<C: ConnectionTrait>(
+    conn: &C,
+    root: &records::Model,
+) -> Result<Vec<Uuid>, CoreError> {
+    let mut found = vec![root.id];
+    if root.kind == "project" {
+        found.extend(
+            column(
+                conn,
+                "SELECT id FROM records WHERE project = $1 ORDER BY id",
+                vec![root.id.into()],
+            )
+            .await?,
+        );
+    }
+    let step = format!(
+        "{MEMBERS}
+         SELECT DISTINCT l.from_id FROM links l
+         WHERE l.to_id IN (SELECT id FROM s) AND l.from_id NOT IN (SELECT id FROM s)
+           AND (l.kind IN ('comments_on', 'reminds_about')
+             OR (l.kind = 'attached_to' AND NOT EXISTS (
+                   SELECT 1 FROM links o
+                   WHERE o.from_id = l.from_id AND o.kind = 'attached_to'
+                     AND o.to_id NOT IN (SELECT id FROM s))))
+         ORDER BY l.from_id"
+    );
+    loop {
+        let more = column(conn, &step, vec![members(&found)]).await?;
+        if more.is_empty() {
+            return Ok(found);
+        }
+        found.extend(more);
+    }
+}
+
+pub(crate) async fn plan<C: ConnectionTrait>(
+    conn: &C,
+    id: RecordId,
+) -> Result<DeletePlan, CoreError> {
+    let root = find_record(conn, id).await?;
+    let found = closure(conn, &root).await?;
+    let mut counts = BTreeMap::new();
+    let mut frozen = 0;
+    let rows = conn
+        .query_all_raw(sql(
+            &format!(
+                "{MEMBERS} SELECT r.id, r.kind, r.frozen FROM records r JOIN s ON s.id = r.id"
+            ),
+            vec![members(&found)],
+        ))
+        .await?;
+    for row in rows {
+        let member: Uuid = row.try_get_by_index(0)?;
+        let kind: String = row.try_get_by_index(1)?;
+        let is_frozen: bool = row.try_get_by_index(2)?;
+        frozen += u64::from(is_frozen);
+        if member != root.id {
+            *counts.entry(kind).or_insert(0) += 1;
+        }
+    }
+    let totals = conn
+        .query_one_raw(sql(
+            &format!(
+                "{MEMBERS} SELECT
+                   (SELECT count(*) FROM record_versions WHERE record_id IN (SELECT id FROM s)),
+                   (SELECT count(*) FROM events WHERE record_id IN (SELECT id FROM s))"
+            ),
+            vec![members(&found)],
+        ))
+        .await?
+        .ok_or(CoreError::NotFound(id))?;
+    Ok(DeletePlan {
+        record: id,
+        kind: root.kind,
+        title: title_of(conn, id).await?,
+        counts,
+        versions: count(totals.try_get_by_index(0)?),
+        events: count(totals.try_get_by_index(1)?),
+        frozen,
+        ids: found,
+    })
+}
+
+pub(super) async fn delete(writer: &mut Writer, id: RecordId) -> Result<DeletePlan, CoreError> {
+    lock_record(&writer.txn, id).await?;
+    let plan = plan(&writer.txn, id).await?;
+    let solved = column(
+        &writer.txn,
+        &format!(
+            "{MEMBERS} SELECT DISTINCT to_id FROM links
+             WHERE kind = 'solves' AND from_id IN (SELECT id FROM s) AND to_id NOT IN (SELECT id FROM s)
+             ORDER BY to_id"
+        ),
+        vec![members(&plan.ids)],
+    )
+    .await?;
+    for statement in [
+        "DELETE FROM statuses WHERE project IN (SELECT id FROM s)",
+        "DELETE FROM type_rules WHERE project IN (SELECT id FROM s)",
+        "DELETE FROM records WHERE id IN (SELECT id FROM s)",
+    ] {
+        writer
+            .txn
+            .execute_raw(sql(
+                &format!("{MEMBERS} {statement}"),
+                vec![members(&plan.ids)],
+            ))
+            .await?;
+    }
+    for error in solved {
+        errors::refresh_status(writer, error.into()).await?;
+    }
+    Ok(plan)
+}
+
+impl Store {
+    pub async fn plan_delete(&self, id: RecordId) -> Result<DeletePlan, CoreError> {
+        plan(&self.db, id).await
+    }
+}

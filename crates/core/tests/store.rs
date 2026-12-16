@@ -10,6 +10,7 @@ use dedoduro_core::migration::migrate;
 use dedoduro_core::model::{
     Author, CallContext, Category, NewRecord, ProjectArg, Reference, Tag, VersionPatch,
 };
+use dedoduro_core::pending::{Action, Approver, PendingState};
 use dedoduro_core::store::{
     Definition, HistoryEntry, LinkChange, ListQuery, SetChange, Store, Written,
 };
@@ -1195,4 +1196,529 @@ async fn define_kind_then_add_validates_against_schema() {
         store.get(valid.id).await.unwrap().version.data,
         json!({"choice": "postgres"})
     );
+}
+
+async fn register_token(db: &TestDb) {
+    db.connection()
+        .execute_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "INSERT INTO tokens (id, label, hash, created_at) VALUES ('{}', 'laptop', '\\x00', now())",
+                ctx().author.token
+            ),
+        ))
+        .await
+        .unwrap();
+}
+
+async fn raw_record(db: &TestDb, kind: &str, project: Option<RecordId>) -> RecordId {
+    let id = RecordId::new();
+    let project = project.map_or("NULL".to_string(), |project| format!("'{project}'"));
+    db.connection()
+        .execute_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "INSERT INTO records (id, kind, project, created_at, author) VALUES ('{id}', '{kind}', {project}, now(), '{{}}')"
+            ),
+        ))
+        .await
+        .unwrap();
+    id
+}
+
+async fn raw_link(db: &TestDb, from: RecordId, to: RecordId, kind: &str) {
+    db.connection()
+        .execute_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!(
+                "INSERT INTO links (id, from_id, to_id, kind, author, created_at) VALUES ('{}', '{from}', '{to}', '{kind}', '{{}}', now())",
+                RecordId::new()
+            ),
+        ))
+        .await
+        .unwrap();
+}
+
+async fn exists(db: &TestDb, id: RecordId) -> bool {
+    count(
+        db,
+        &format!("SELECT count(*) FROM records WHERE id = '{id}'"),
+    )
+    .await
+        == 1
+}
+
+async fn relate(store: &Store, from: RecordId, to: RecordId) {
+    store
+        .link(
+            &ctx(),
+            LinkChange::Add {
+                from,
+                to,
+                kind: "relates_to".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+}
+
+struct Evidence {
+    note: RecordId,
+    comment: RecordId,
+    reply: RecordId,
+    reminder: RecordId,
+    own_file: RecordId,
+    shared_file: RecordId,
+    other: RecordId,
+}
+
+async fn evidence(db: &TestDb, store: &Store) -> Evidence {
+    let note = add(
+        store,
+        json!({"kind": "note", "project": "none", "body": "evidence"}),
+    )
+    .await;
+    store
+        .edit(
+            &ctx(),
+            note.id,
+            note.version,
+            patch(json!({"body": "evidence\nsent"})),
+        )
+        .await
+        .unwrap();
+    let other = add(
+        store,
+        json!({"kind": "note", "project": "none", "body": "other"}),
+    )
+    .await
+    .id;
+    let first = comment(store, note.id, "sent in SEI").await;
+    let reply = comment(store, first, "confirmed").await;
+    let reminder = raw_record(db, "reminder", None).await;
+    raw_link(db, reminder, note.id, "reminds_about").await;
+    let own_file = raw_record(db, "file", None).await;
+    raw_link(db, own_file, note.id, "attached_to").await;
+    let shared_file = raw_record(db, "file", None).await;
+    raw_link(db, shared_file, note.id, "attached_to").await;
+    raw_link(db, shared_file, other, "attached_to").await;
+    for id in [note.id, first] {
+        store
+            .set(&ctx(), id, vec![SetChange::Freeze])
+            .await
+            .unwrap();
+    }
+    Evidence {
+        note: note.id,
+        comment: first,
+        reply,
+        reminder,
+        own_file,
+        shared_file,
+        other,
+    }
+}
+
+#[tokio::test]
+async fn plan_delete_counts_children_and_frozen() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+    register_token(&db).await;
+    let evidence = evidence(&db, &store).await;
+
+    let plan = store.plan_delete(evidence.note).await.unwrap();
+    let pending = store
+        .request(
+            &ctx(),
+            Action::Delete {
+                record: evidence.note,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(plan.record, evidence.note);
+    assert_eq!(plan.kind, "note");
+    assert_eq!(
+        plan.counts.into_iter().collect::<Vec<_>>(),
+        vec![
+            ("comment".to_string(), 2),
+            ("file".to_string(), 1),
+            ("reminder".to_string(), 1),
+        ]
+    );
+    assert_eq!(plan.versions, 4);
+    assert_eq!(plan.events, 2);
+    assert_eq!(plan.frozen, 2);
+    assert_eq!(
+        pending.summary,
+        format!(
+            "deletes note \"evidence\" ({}): 2 comments, 1 attachment, 1 reminder, 2 of them frozen",
+            evidence.note
+        )
+    );
+    assert_eq!(
+        pending.expires_at - pending.created_at,
+        time::Duration::minutes(10)
+    );
+    assert!(exists(&db, evidence.note).await);
+    assert_eq!(
+        store.pending_status(pending.id).await.unwrap(),
+        PendingState::Waiting
+    );
+}
+
+#[tokio::test]
+async fn delete_cascades_to_comments_reminders_versions_events() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+    register_token(&db).await;
+    let evidence = evidence(&db, &store).await;
+    let gone = [
+        evidence.note,
+        evidence.comment,
+        evidence.reply,
+        evidence.reminder,
+        evidence.own_file,
+    ];
+    let pending = store
+        .request(
+            &ctx(),
+            Action::Delete {
+                record: evidence.note,
+            },
+        )
+        .await
+        .unwrap();
+
+    let outcome = store
+        .approve(pending.id, Approver::Container)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        outcome.summary,
+        format!(
+            "deleted note \"evidence\" ({}): 2 comments, 1 attachment, 1 reminder, 2 of them frozen",
+            evidence.note
+        )
+    );
+    let list = gone
+        .iter()
+        .map(|id| format!("'{id}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    for table in [
+        "records WHERE id",
+        "record_versions WHERE record_id",
+        "events WHERE record_id",
+        "record_current WHERE record_id",
+    ] {
+        assert_eq!(
+            count(&db, &format!("SELECT count(*) FROM {table} IN ({list})")).await,
+            0,
+            "{table}"
+        );
+    }
+    assert!(exists(&db, evidence.shared_file).await);
+    assert!(exists(&db, evidence.other).await);
+    assert_eq!(
+        store.pending_status(pending.id).await.unwrap(),
+        PendingState::Done(outcome)
+    );
+}
+
+#[tokio::test]
+async fn delete_keeps_records_elsewhere_and_drops_links() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+    register_token(&db).await;
+    let elsewhere = project(&store, "elsewhere").await;
+    let error = add(
+        &store,
+        json!({"kind": "error", "project": elsewhere.to_string(), "data": {"message": "port 5432 is already allocated"}}),
+    )
+    .await
+    .id;
+    let solution = add(
+        &store,
+        json!({"kind": "solution", "project": "none", "title": "stop the old container", "status": "works", "links": [{"kind": "solves", "to": error.to_string()}]}),
+    )
+    .await
+    .id;
+    let before = add(
+        &store,
+        json!({"kind": "note", "project": "none", "body": "points at the solution"}),
+    )
+    .await
+    .id;
+    let after = add(
+        &store,
+        json!({"kind": "note", "project": elsewhere.to_string(), "body": "the solution points here"}),
+    )
+    .await
+    .id;
+    relate(&store, before, solution).await;
+    relate(&store, solution, after).await;
+    assert_eq!(category_of(&db, error).await.as_deref(), Some("done"));
+    let pending = store
+        .request(&ctx(), Action::Delete { record: solution })
+        .await
+        .unwrap();
+
+    store
+        .approve(pending.id, Approver::Container)
+        .await
+        .unwrap();
+
+    assert!(!exists(&db, solution).await);
+    for kept in [error, before, after, elsewhere] {
+        assert!(exists(&db, kept).await);
+    }
+    assert_eq!(
+        count(
+            &db,
+            &format!(
+                "SELECT count(*) FROM links WHERE from_id = '{solution}' OR to_id = '{solution}'"
+            )
+        )
+        .await,
+        0
+    );
+    assert!(store.get(before).await.unwrap().links_out.is_empty());
+    assert!(store.get(after).await.unwrap().links_in.is_empty());
+    assert_eq!(category_of(&db, error).await.as_deref(), Some("open"));
+}
+
+#[tokio::test]
+async fn project_delete_covers_every_record() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+    register_token(&db).await;
+    let board = project(&store, "board").await;
+    let neighbour = project(&store, "neighbour").await;
+    let first = add(
+        &store,
+        json!({"kind": "note", "project": board.to_string(), "body": "first"}),
+    )
+    .await
+    .id;
+    add(
+        &store,
+        json!({"kind": "note", "project": board.to_string(), "body": "second"}),
+    )
+    .await;
+    let task = add(
+        &store,
+        json!({"kind": "task", "project": board.to_string(), "title": "ship"}),
+    )
+    .await
+    .id;
+    comment(&store, first, "looks right").await;
+    store
+        .set(&ctx(), task, vec![SetChange::Freeze])
+        .await
+        .unwrap();
+    let outside = add(
+        &store,
+        json!({"kind": "note", "project": neighbour.to_string(), "body": "outside"}),
+    )
+    .await
+    .id;
+    relate(&store, outside, first).await;
+    store
+        .link(
+            &ctx(),
+            LinkChange::Add {
+                from: neighbour,
+                to: board,
+                kind: "uses".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .define(
+            &ctx(),
+            Definition::Status {
+                kind: "task".to_string(),
+                project: Some(board),
+                name: "in-review".to_string(),
+                category: Category::Active,
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .define(
+            &ctx(),
+            Definition::TypeRule {
+                project: Some(board),
+                pattern: "plans/**".to_string(),
+                r#type: "plan".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let plan = store.plan_delete(board).await.unwrap();
+    let pending = store
+        .request(&ctx(), Action::Delete { record: board })
+        .await
+        .unwrap();
+    store
+        .approve(pending.id, Approver::Container)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        plan.counts.into_iter().collect::<Vec<_>>(),
+        vec![
+            ("comment".to_string(), 1),
+            ("note".to_string(), 2),
+            ("task".to_string(), 1),
+        ]
+    );
+    assert_eq!(plan.frozen, 1);
+    assert_eq!(
+        pending.summary,
+        format!(
+            "deletes project \"board\" ({board}): 1 comment, 2 notes, 1 task, 1 of them frozen"
+        )
+    );
+    assert_eq!(
+        count(
+            &db,
+            &format!("SELECT count(*) FROM records WHERE id = '{board}' OR project = '{board}'")
+        )
+        .await,
+        0
+    );
+    for table in ["statuses", "type_rules"] {
+        assert_eq!(
+            count(
+                &db,
+                &format!("SELECT count(*) FROM {table} WHERE project = '{board}'")
+            )
+            .await,
+            0
+        );
+    }
+    assert!(exists(&db, neighbour).await);
+    assert!(exists(&db, outside).await);
+    assert!(store.get(outside).await.unwrap().links_out.is_empty());
+    assert!(store.get(neighbour).await.unwrap().links_out.is_empty());
+}
+
+#[tokio::test]
+async fn approving_twice_runs_the_action_once() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+    register_token(&db).await;
+    let note = add(
+        &store,
+        json!({"kind": "note", "project": "none", "body": "twice"}),
+    )
+    .await
+    .id;
+    let pending = store
+        .request(&ctx(), Action::Delete { record: note })
+        .await
+        .unwrap();
+
+    let (first, second) = tokio::join!(
+        store.approve(pending.id, Approver::Container),
+        store.approve(pending.id, Approver::Container)
+    );
+    let third = store
+        .approve(pending.id, Approver::Container)
+        .await
+        .unwrap_err();
+
+    let results = [first, second];
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert!(
+        results.iter().any(
+            |result| matches!(result, Err(CoreError::PendingDecided(id)) if *id == pending.id)
+        )
+    );
+    assert!(matches!(third, CoreError::PendingDecided(id) if id == pending.id));
+    assert!(!exists(&db, note).await);
+}
+
+#[tokio::test]
+async fn unfreeze_runs_only_when_approved_and_leaves_an_event() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+    register_token(&db).await;
+    let note = add(
+        &store,
+        json!({"kind": "note", "project": "none", "body": "kept"}),
+    )
+    .await
+    .id;
+    store
+        .set(&ctx(), note, vec![SetChange::Freeze])
+        .await
+        .unwrap();
+
+    let pending = store
+        .request(&ctx(), Action::Unfreeze { record: note })
+        .await
+        .unwrap();
+    let waiting = store.get(note).await.unwrap().frozen;
+    let outcome = store
+        .approve(pending.id, Approver::Container)
+        .await
+        .unwrap();
+
+    assert!(waiting);
+    assert_eq!(pending.summary, format!("unfreezes note \"kept\" ({note})"));
+    assert_eq!(outcome.summary, format!("unfroze note \"kept\" ({note})"));
+    assert!(!store.get(note).await.unwrap().frozen);
+    let actions: Vec<(String, Option<Value>)> = events(&store.history(note).await.unwrap());
+    assert_eq!(
+        actions,
+        vec![
+            ("freeze".to_string(), Some(json!({"old": false}))),
+            ("freeze".to_string(), Some(json!({"old": true}))),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn declined_action_is_never_approved() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+    register_token(&db).await;
+    let note = add(
+        &store,
+        json!({"kind": "note", "project": "none", "body": "declined"}),
+    )
+    .await
+    .id;
+    let pending = store
+        .request(&ctx(), Action::Delete { record: note })
+        .await
+        .unwrap();
+
+    store.decline(pending.id).await.unwrap();
+    let approved = store
+        .approve(pending.id, Approver::Container)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(approved, CoreError::PendingDecided(id) if id == pending.id));
+    assert_eq!(
+        store.pending_status(pending.id).await.unwrap(),
+        PendingState::Declined
+    );
+    assert!(exists(&db, note).await);
 }
