@@ -1,0 +1,50 @@
+const ADD_KINDS: &str = "Create a record; answers its id and version. kind is one of:
+- note: something to know; no project = personal diary
+- log: what happened; data level, occurred_at
+- error: a problem hit; data message, cause. A near duplicate is refused: link a log with seen_again, or pass distinct: true
+- solution: a fix; link solves to the error; status works, workaround or failed
+- task: work that outlives the session; data due_at, priority, who
+- document: page, plan or decision, with path and name
+- session: one agent session; its body is the handoff
+- project: title is its name; refs path/git find it
+- comment: needs a comments_on link
+- folder: keeps a path, even empty";
+
+const ADD_FOOTER: &str =
+    "kinds(name) lists every field. project: name, id or none (default: from the folder).";
+
+pub const EDIT: &str = "Add a version with what changes (path, name, title, status, type, body, data; null clears). base_version is the version you read. id current is this session's record, whose body is the handoff.";
+
+pub const GET: &str = "Read a record with links and comments, or one version. On a project, its panel. id current is this session's record.";
+
+pub const HISTORY: &str = "A record's versions and events.";
+
+pub const LIST: &str = "List records by project, kind, path (like ls), status category, tags or period. view report with since builds the project's report.";
+
+pub const SEARCH: &str =
+    "Ranked search of titles, bodies, error messages and refs (SEI numbers, uuids, commits).";
+
+pub const DELETE: &str = "Delete a record once the owner confirms.";
+
+pub const LINK: &str = "Link two records, or remove: true to unlink.";
+
+pub const SET: &str =
+    "Change what takes no version: pinned, frozen, tags, refs, project (moves the record).";
+
+pub const MOVE: &str = "Move or rename a folder with all it holds.";
+
+pub const KINDS: &str = "The kinds; with name, its fields, statuses, link kinds and type rules.";
+
+pub const DEFINE: &str = "Register a kind (name, summary, schema), status (kind, name, category, project), link_kind (name, from_kinds, to_kinds), type_rule (pattern, type, project) or secret_exception (rule, value).";
+
+pub const REQUEST_UPLOAD: &str = "An upload URL for a new file or a new version of one.";
+
+pub fn add(custom: &[(String, String)]) -> String {
+    let mut text = ADD_KINDS.to_string();
+    for (name, summary) in custom {
+        text.push_str(&format!("\n- {name}: {summary}"));
+    }
+    text.push('\n');
+    text.push_str(ADD_FOOTER);
+    text
+}

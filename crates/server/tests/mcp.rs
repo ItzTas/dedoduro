@@ -1,0 +1,665 @@
+mod support;
+
+use dedoduro_core::ids::RecordId;
+use dedoduro_core::panel::{PanelLevel, render};
+use dedoduro_core::store::Store;
+use rmcp::model::{CallToolRequestParams, CallToolResult, ProtocolVersion};
+use rmcp::service::{
+    ClientInitializeError, ClientLifecycleMode, ClientServiceExt, NotificationContext,
+    RunningService,
+};
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::{ClientHandler, RoleClient};
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::Duration;
+use support::{TestServer, server};
+use tokio::sync::Notify;
+
+const TOOLS: [&str; 13] = [
+    "add",
+    "define",
+    "delete",
+    "edit",
+    "get",
+    "history",
+    "kinds",
+    "link",
+    "list",
+    "move",
+    "request_upload",
+    "search",
+    "set",
+];
+const HOOK_FIELDS: [&str; 4] = ["session", "agent", "cwd", "git_remote"];
+const HOOK_DESCRIPTION: &str = "filled in by the dedoduro plugin; leave empty";
+const GITHUB_PAT: &str = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
+
+#[derive(Clone, Default)]
+struct Watcher {
+    tools_changed: Arc<Notify>,
+}
+
+impl ClientHandler for Watcher {
+    async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
+        self.tools_changed.notify_one();
+    }
+}
+
+type Client = RunningService<RoleClient, Watcher>;
+
+async fn connect(
+    server: &TestServer,
+    token: Option<&str>,
+    watcher: Watcher,
+) -> Result<Client, Box<ClientInitializeError>> {
+    let mut config =
+        StreamableHttpClientTransportConfig::with_uri(format!("http://{}/mcp", server.address));
+    if let Some(token) = token {
+        config = config.auth_header(token);
+    }
+    let transport: StreamableHttpClientTransport<reqwest::Client> =
+        StreamableHttpClientTransport::from_config(config);
+    watcher
+        .serve_with_lifecycle(
+            transport,
+            ClientLifecycleMode::Discover {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            },
+        )
+        .await
+        .map_err(Box::new)
+}
+
+async fn client(server: &TestServer) -> Client {
+    let token = server.token("laptop").await;
+    connect(server, Some(token.expose()), Watcher::default())
+        .await
+        .unwrap()
+}
+
+async fn call(client: &Client, tool: &'static str, arguments: Value) -> CallToolResult {
+    let Value::Object(arguments) = arguments else {
+        panic!("arguments must be an object");
+    };
+    client
+        .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments))
+        .await
+        .unwrap()
+}
+
+fn text(result: &CallToolResult) -> String {
+    result
+        .content
+        .iter()
+        .filter_map(|content| content.as_text())
+        .map(|content| content.text.clone())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+async fn ok(client: &Client, tool: &'static str, arguments: Value) -> String {
+    let result = call(client, tool, arguments).await;
+    let answer = text(&result);
+    assert_eq!(result.is_error, Some(false), "{tool}: {answer}");
+    answer
+}
+
+async fn refused(client: &Client, tool: &'static str, arguments: Value) -> String {
+    let result = call(client, tool, arguments).await;
+    let answer = text(&result);
+    assert_eq!(result.is_error, Some(true), "{tool}: {answer}");
+    answer
+}
+
+fn field(answer: &str, name: &str) -> String {
+    answer
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{name}: ")))
+        .unwrap_or_else(|| panic!("no {name} in {answer}"))
+        .to_string()
+}
+
+async fn add_project(client: &Client, title: &str, folder: &str) -> String {
+    let answer = ok(
+        client,
+        "add",
+        json!({
+            "kind": "project",
+            "title": title,
+            "data": {"status_line": format!("{title} in progress")},
+            "refs": [{"kind": "path", "value": folder}]
+        }),
+    )
+    .await;
+    field(&answer, "id")
+}
+
+async fn add_note(client: &Client, body: &str) -> (String, String) {
+    let answer = ok(
+        client,
+        "add",
+        json!({"kind": "note", "project": "none", "body": body}),
+    )
+    .await;
+    (field(&answer, "id"), field(&answer, "version"))
+}
+
+fn record(answer: &str) -> Value {
+    serde_json::from_str(answer).unwrap_or_else(|_| panic!("not JSON: {answer}"))
+}
+
+#[tokio::test]
+async fn lists_thirteen_tools() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+
+    let tools = client.list_all_tools().await.unwrap();
+
+    let mut names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+    names.sort_unstable();
+    assert_eq!(names, TOOLS);
+    for tool in &tools {
+        let properties = tool.input_schema["properties"].as_object().unwrap();
+        for hook in HOOK_FIELDS {
+            assert_eq!(
+                properties[hook]["description"], HOOK_DESCRIPTION,
+                "{} {hook}",
+                tool.name
+            );
+        }
+        let required = tool.input_schema.get("required").and_then(Value::as_array);
+        for hook in HOOK_FIELDS {
+            assert!(
+                required.is_none_or(|required| !required.contains(&json!(hook))),
+                "{} requires {hook}",
+                tool.name
+            );
+        }
+    }
+    let add = tools.iter().find(|tool| tool.name == "add").unwrap();
+    let description = add.description.as_deref().unwrap();
+    for kind in [
+        "note", "log", "error", "solution", "task", "document", "session", "project", "comment",
+        "folder",
+    ] {
+        assert!(
+            description
+                .lines()
+                .any(|line| line.starts_with(&format!("- {kind}: "))),
+            "add lacks a line for {kind}: {description}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn tool_list_is_under_budget() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+
+    let listed = client.list_tools(None).await.unwrap();
+
+    let whole = serde_json::to_value(&listed).unwrap();
+    let mut written_by_agents = whole.clone();
+    for tool in written_by_agents["tools"].as_array_mut().unwrap() {
+        let properties = tool["inputSchema"]["properties"].as_object_mut().unwrap();
+        for hook in HOOK_FIELDS {
+            properties.remove(hook);
+        }
+    }
+    let tokens = |value: &Value| serde_json::to_string(value).unwrap().chars().count() / 4;
+    println!(
+        "tools/list: about {} tokens, {} without the plugin-filled fields",
+        tokens(&whole),
+        tokens(&written_by_agents)
+    );
+    assert!(
+        tokens(&written_by_agents) < 2_000,
+        "{} tokens",
+        tokens(&written_by_agents)
+    );
+}
+
+#[tokio::test]
+async fn add_get_edit_round_trip() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+    let project = add_project(&client, "alpha", "~/Workspace/alpha").await;
+
+    let added = ok(
+        &client,
+        "add",
+        json!({
+            "kind": "note",
+            "title": "deploy notes",
+            "body": format!("token {GITHUB_PAT} leaked"),
+            "tags": ["stack:rust"],
+            "session": "session-1",
+            "agent": "agent-1",
+            "cwd": "~/Workspace/alpha/src",
+            "git_remote": "git@github.com:someone/alpha.git"
+        }),
+    )
+    .await;
+    let id = field(&added, "id");
+    let first = field(&added, "version");
+    assert_eq!(field(&added, "redacted"), "github-pat");
+
+    let read = record(&ok(&client, "get", json!({"id": id})).await);
+    assert_eq!(read["project"], project);
+    assert_eq!(read["version"]["id"], first);
+    assert_eq!(
+        read["version"]["body"],
+        "token [REDACTED:github-pat] leaked"
+    );
+    assert_eq!(read["author"]["label"], "laptop");
+    assert_eq!(read["author"]["session"], "session-1");
+    assert_eq!(read["author"]["agent"], "agent-1");
+    assert_eq!(read["tags"], json!(["stack:rust"]));
+
+    let edited = ok(
+        &client,
+        "edit",
+        json!({
+            "id": id,
+            "base_version": first,
+            "body": "rotated the token",
+            "session": "session-2",
+            "cwd": "~/Workspace/alpha"
+        }),
+    )
+    .await;
+    let second = field(&edited, "version");
+    assert_ne!(second, first);
+    assert!(!edited.contains("redacted"), "{edited}");
+
+    let read = record(&ok(&client, "get", json!({"id": id})).await);
+    assert_eq!(read["version"]["id"], second);
+    assert_eq!(read["version"]["body"], "rotated the token");
+    assert_eq!(read["version"]["title"], "deploy notes");
+    assert_eq!(read["version"]["author"]["session"], "session-2");
+    assert_eq!(read["author"]["session"], "session-1");
+    let old = record(&ok(&client, "get", json!({"id": id, "version": first})).await);
+    assert_eq!(old["version"]["body"], "token [REDACTED:github-pat] leaked");
+    let history = ok(&client, "history", json!({"id": id})).await;
+    assert!(
+        history.contains(&first) && history.contains(&second),
+        "{history}"
+    );
+}
+
+#[tokio::test]
+async fn edit_current_targets_the_session_record() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+    let missing = refused(
+        &client,
+        "edit",
+        json!({"id": "current", "base_version": RecordId::new().to_string(), "body": "x", "session": "session-9"}),
+    )
+    .await;
+    assert!(
+        missing.contains("session record does not exist yet"),
+        "{missing}"
+    );
+    let added = ok(
+        &client,
+        "add",
+        json!({
+            "kind": "session",
+            "project": "none",
+            "data": {"started_at": "2026-12-15T09:00:00Z"}
+        }),
+    )
+    .await;
+    let id = field(&added, "id");
+    server
+        .db
+        .connection()
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE records SET claude_session = 'session-9' WHERE id = $1::uuid",
+            [id.clone().into()],
+        ))
+        .await
+        .unwrap();
+
+    let current = record(
+        &ok(
+            &client,
+            "get",
+            json!({"id": "current", "session": "session-9"}),
+        )
+        .await,
+    );
+    let edited = ok(
+        &client,
+        "edit",
+        json!({
+            "id": "current",
+            "base_version": current["version"]["id"],
+            "body": "schema migrated, next: folder tests",
+            "session": "session-9"
+        }),
+    )
+    .await;
+
+    assert_eq!(current["id"], id);
+    assert_eq!(field(&edited, "id"), id);
+    let read = record(&ok(&client, "get", json!({"id": id})).await);
+    assert_eq!(
+        read["version"]["body"],
+        "schema migrated, next: folder tests"
+    );
+}
+
+#[tokio::test]
+async fn stale_edit_answers_with_current_version() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+    let (id, first) = add_note(&client, "first").await;
+    let second = field(
+        &ok(
+            &client,
+            "edit",
+            json!({"id": id, "base_version": first, "body": "second"}),
+        )
+        .await,
+        "version",
+    );
+
+    let answer = refused(
+        &client,
+        "edit",
+        json!({"id": id, "base_version": first, "body": "third"}),
+    )
+    .await;
+
+    assert!(answer.contains(&second), "{answer}");
+    assert!(answer.contains("current version"), "{answer}");
+    let read = record(&ok(&client, "get", json!({"id": id})).await);
+    assert_eq!(read["version"]["body"], "second");
+}
+
+#[tokio::test]
+async fn ambiguous_project_answer_lists_candidates() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+    let alpha = add_project(&client, "alpha", "~/Workspace/shared").await;
+    let beta = add_project(&client, "beta", "~/Workspace/shared").await;
+
+    let answer = refused(
+        &client,
+        "add",
+        json!({"kind": "note", "body": "where does this go?", "cwd": "~/Workspace/shared", "session": "session-1"}),
+    )
+    .await;
+
+    assert!(answer.contains(&format!("alpha ({alpha})")), "{answer}");
+    assert!(answer.contains(&format!("beta ({beta})")), "{answer}");
+}
+
+#[tokio::test]
+async fn duplicate_error_answer_shows_solution() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+    let error = field(
+        &ok(
+            &client,
+            "add",
+            json!({"kind": "error", "project": "none", "data": {"message": "linker 'cc' not found"}}),
+        )
+        .await,
+        "id",
+    );
+    ok(
+        &client,
+        "add",
+        json!({
+            "kind": "solution",
+            "project": "none",
+            "title": "install base-devel",
+            "status": "works",
+            "links": [{"kind": "solves", "to": error}]
+        }),
+    )
+    .await;
+
+    let answer = refused(
+        &client,
+        "add",
+        json!({"kind": "error", "project": "none", "data": {"message": "linker 'cc' not found"}}),
+    )
+    .await;
+
+    assert!(
+        answer.contains("exists: linker 'cc' not found (solved"),
+        "{answer}"
+    );
+    assert!(answer.contains("install base-devel"), "{answer}");
+    assert!(answer.contains(&error), "{answer}");
+    assert!(answer.contains("distinct: true"), "{answer}");
+}
+
+#[tokio::test]
+async fn invalid_data_answer_lists_fields() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+
+    let answer = refused(
+        &client,
+        "add",
+        json!({"kind": "task", "project": "none", "title": "ship", "data": {"priority": "urgent"}}),
+    )
+    .await;
+
+    assert!(answer.contains("urgent"), "{answer}");
+    for name in ["due_at", "priority", "who"] {
+        assert!(answer.contains(name), "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn get_project_returns_panel() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+    let project = add_project(&client, "alpha", "~/Workspace/alpha").await;
+    let now = server.now();
+    let store = Store::new(server.db.connection().clone(), Arc::new(move || now));
+    let panel = store
+        .panel(project.parse().unwrap(), Some("session-1"))
+        .await
+        .unwrap();
+
+    let answer = ok(
+        &client,
+        "get",
+        json!({"id": project, "session": "session-1"}),
+    )
+    .await;
+
+    assert!(
+        answer.starts_with(&render(&panel, PanelLevel::Full)),
+        "{answer}"
+    );
+    assert!(answer.contains("alpha in progress"), "{answer}");
+    assert!(answer.contains(&format!("id: {project}")), "{answer}");
+}
+
+#[tokio::test]
+async fn define_kind_notifies_tool_list_changed() {
+    let Some(server) = server().await else { return };
+    let token = server.token("laptop").await;
+    let watcher = Watcher::default();
+    let changed = watcher.tools_changed.clone();
+    let client = connect(&server, Some(token.expose()), watcher)
+        .await
+        .unwrap();
+    assert_eq!(
+        client.peer_info().unwrap().protocol_version,
+        ProtocolVersion::V_2026_07_28
+    );
+
+    ok(
+        &client,
+        "define",
+        json!({
+            "what": "kind",
+            "name": "decision",
+            "summary": "A choice and the reason for it",
+            "schema": {"type": "object", "properties": {"choice": {"type": "string"}}}
+        }),
+    )
+    .await;
+
+    tokio::time::timeout(Duration::from_secs(5), changed.notified())
+        .await
+        .expect("no notifications/tools/list_changed");
+    let tools = client.list_all_tools().await.unwrap();
+    let add = tools.iter().find(|tool| tool.name == "add").unwrap();
+    assert!(
+        add.description
+            .as_deref()
+            .unwrap()
+            .contains("- decision: A choice and the reason for it"),
+        "{:?}",
+        add.description
+    );
+}
+
+#[tokio::test]
+async fn call_without_token_is_rejected() {
+    let Some(server) = server().await else { return };
+
+    let token = server.token("laptop").await;
+    server.revoke("laptop").await;
+
+    let anonymous = connect(&server, None, Watcher::default()).await;
+    let unknown = connect(&server, Some("ddr_unknown"), Watcher::default()).await;
+    let revoked = connect(&server, Some(token.expose()), Watcher::default()).await;
+    let raw = server.get("/mcp", None).await;
+
+    assert!(anonymous.is_err());
+    assert!(unknown.is_err());
+    assert!(revoked.is_err());
+    assert_eq!(raw.status, 401);
+    assert!(raw.headers.contains("www-authenticate: bearer"));
+    assert_eq!(raw.body, "unauthorized");
+}
+
+#[tokio::test]
+async fn unfinished_features_answer_not_available_yet() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+    let (id, _) = add_note(&client, "evidence").await;
+    ok(&client, "set", json!({"id": id, "frozen": true})).await;
+
+    let answers = [
+        refused(&client, "delete", json!({"id": id})).await,
+        refused(&client, "set", json!({"id": id, "frozen": false})).await,
+        refused(&client, "request_upload", json!({})).await,
+        refused(
+            &client,
+            "add",
+            json!({"kind": "reminder", "project": "none", "title": "check CI"}),
+        )
+        .await,
+    ];
+
+    for answer in answers {
+        assert!(answer.contains("not available yet"), "{answer}");
+    }
+    let read = record(&ok(&client, "get", json!({"id": id})).await);
+    assert_eq!(read["frozen"], true);
+}
+
+#[tokio::test]
+async fn list_report_view_renders_markdown() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+    let project = add_project(&client, "alpha", "~/Workspace/alpha").await;
+    ok(
+        &client,
+        "add",
+        json!({"kind": "error", "data": {"message": "disk full"}, "cwd": "~/Workspace/alpha"}),
+    )
+    .await;
+    server.advance(60);
+
+    let listed = record(
+        &ok(
+            &client,
+            "list",
+            json!({"kind": "error", "cwd": "~/Workspace/alpha"}),
+        )
+        .await,
+    );
+    let report = ok(
+        &client,
+        "list",
+        json!({
+            "project": "alpha",
+            "view": "report",
+            "since": "2026-12-01T00:00:00Z"
+        }),
+    )
+    .await;
+
+    assert_eq!(listed["items"][0]["title"], "disk full");
+    assert_eq!(listed["items"][0]["project"], project);
+    assert!(report.starts_with("# Report: alpha"), "{report}");
+    assert!(report.contains("disk full"), "{report}");
+}
+
+#[tokio::test]
+async fn kinds_lists_kinds_and_describes_one() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+    add_project(&client, "alpha", "~/Workspace/alpha").await;
+    ok(
+        &client,
+        "define",
+        json!({"what": "status", "kind": "task", "project": "alpha", "name": "in_review", "category": "active"}),
+    )
+    .await;
+
+    let all = ok(&client, "kinds", json!({})).await;
+    let task = record(
+        &ok(
+            &client,
+            "kinds",
+            json!({"name": "task", "cwd": "~/Workspace/alpha"}),
+        )
+        .await,
+    );
+
+    assert!(
+        all.contains("task: Work that must outlive the session"),
+        "{all}"
+    );
+    assert!(task["fields"].as_str().unwrap().contains("priority"));
+    let statuses: Vec<&str> = task["statuses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|status| status["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        statuses.contains(&"todo") && statuses.contains(&"in_review"),
+        "{statuses:?}"
+    );
+    let links: Vec<&str> = task["link_kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|link| link["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        links.contains(&"part_of") && links.contains(&"relates_to"),
+        "{links:?}"
+    );
+    assert!(!links.contains(&"solves"), "{links:?}");
+    assert!(task["type_rules"].is_array());
+}

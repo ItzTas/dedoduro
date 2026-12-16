@@ -1,11 +1,15 @@
 use crate::admin::{TokenInfo, list_tokens};
 use crate::auth::protect;
+use crate::mcp::Diary;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use dedoduro_core::clock::Clock;
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use sea_orm::DatabaseConnection;
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -14,8 +18,15 @@ pub struct AppState {
 }
 
 pub fn router(state: AppState) -> Router {
+    let diary = Diary::new(state.database.clone(), state.clock.clone());
+    let mcp = StreamableHttpService::new(
+        move || Ok(diary.clone()),
+        Arc::new(LocalSessionManager::default()),
+        StreamableHttpServerConfig::default().disable_allowed_hosts(),
+    );
     let protected = Router::new()
         .route("/api/v1/tokens", get(tokens))
+        .route_service("/mcp", mcp)
         .fallback(not_found);
     Router::new()
         .route("/healthz", get(healthz))

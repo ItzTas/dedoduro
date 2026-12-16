@@ -16,7 +16,7 @@ const START: OffsetDateTime = datetime!(2026-12-15 10:00 UTC);
 
 pub struct TestServer {
     pub db: TestDb,
-    address: SocketAddr,
+    pub address: SocketAddr,
     elapsed: Arc<AtomicI64>,
 }
 
