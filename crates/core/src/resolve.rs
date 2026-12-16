@@ -251,15 +251,17 @@ mod tests {
             "ssh://git@github.com/x/y",
             "ssh://git@GitHub.com:22/x/y.git",
             "https://user:token@github.com/x/y",
+            "github.com/x/y",
+            "GitHub.com/x/y.git/",
         ] {
-            assert_eq!(
-                normalize_remote(url).as_deref(),
-                Some("github.com/x/y"),
-                "{url}"
-            );
+            let normalized = normalize_remote(url);
+            assert_eq!(normalized.as_deref(), Some("github.com/x/y"), "{url}");
+            assert_eq!(normalize_remote(&normalized.clone().unwrap()), normalized);
         }
         for url in [
             "",
+            "foo/bar",
+            "my.app",
             "/home/me/repo",
             "file:///home/me/repo",
             "https://github.com",

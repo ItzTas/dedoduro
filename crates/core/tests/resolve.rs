@@ -460,3 +460,26 @@ async fn git_reference_stored_normalised_matches_other_remote_forms() {
         );
     }
 }
+
+#[tokio::test]
+async fn bare_normalised_remote_matches_a_url_reference() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+    let repo = project(
+        &store,
+        "repo",
+        json!([{"kind": "git", "value": "https://github.com/x/y.git"}]),
+    )
+    .await;
+
+    let id = note(
+        &store,
+        &ctx("s", "~/anywhere", Some("github.com/x/y")),
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(project_of(&db, id).await, Some(repo.to_string()));
+}
