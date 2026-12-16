@@ -1,5 +1,5 @@
 use crate::admin::{TokenInfo, list_tokens};
-use crate::api;
+use crate::api::{self, ApiError, no_route, wrong_method};
 use crate::auth::protect;
 use crate::confirm;
 use crate::mcp::Diary;
@@ -72,7 +72,8 @@ pub fn router(state: AppState) -> Router {
         .merge(api::routes())
         .merge(confirm::api_routes())
         .route_service("/mcp", mcp)
-        .fallback(not_found);
+        .method_not_allowed_fallback(wrong_method)
+        .fallback(no_route);
     let ceremonies = passkey::routes()
         .merge(confirm::public_routes())
         .route_layer(from_fn_with_state(state.clone(), same_origin));
@@ -104,10 +105,6 @@ async fn same_origin(State(state): State<AppState>, request: Request, next: Next
     next.run(request).await
 }
 
-async fn not_found() -> StatusCode {
-    StatusCode::NOT_FOUND
-}
-
 async fn healthz() -> &'static str {
     "ok"
 }
@@ -119,12 +116,9 @@ async fn script() -> impl IntoResponse {
     )
 }
 
-async fn tokens(State(state): State<AppState>) -> Result<Json<Vec<TokenInfo>>, StatusCode> {
-    match list_tokens(&state.database).await {
-        Ok(list) => Ok(Json(list)),
-        Err(error) => {
-            tracing::error!(%error, "cannot list the tokens");
-            Err(StatusCode::INTERNAL_SERVER_ERROR)
-        }
-    }
+async fn tokens(State(state): State<AppState>) -> Result<Json<Vec<TokenInfo>>, ApiError> {
+    list_tokens(&state.database)
+        .await
+        .map(Json)
+        .map_err(|error| ApiError::internal(&error, "cannot list the tokens"))
 }

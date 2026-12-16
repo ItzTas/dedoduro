@@ -1,10 +1,10 @@
-use super::error::{ApiError, ApiQuery};
+use super::error::{ApiError, ApiJson, ApiPath, ApiQuery};
 use super::{Level, Panelled};
 use crate::app::AppState;
 use crate::auth::Principal;
 use crate::mcp::params::Hook;
 use crate::ops::caller;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::{Extension, Json};
 use dedoduro_core::error::CoreError;
 use dedoduro_core::ids::RecordId;
@@ -13,8 +13,6 @@ use dedoduro_core::panel::{PanelLevel, render};
 use dedoduro_core::resolve::resolve_arg;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-
-use super::error::ApiJson;
 
 #[derive(Deserialize)]
 pub(super) struct StartParams {
@@ -30,6 +28,7 @@ pub(super) struct StartParams {
 pub(super) struct Started {
     record: RecordId,
     project: Option<String>,
+    project_id: Option<RecordId>,
     panel: String,
 }
 
@@ -45,7 +44,8 @@ pub(super) struct PanelParams {
 
 enum Place {
     Project(RecordId),
-    Elsewhere(String),
+    Diary,
+    Unclear(String),
 }
 
 fn candidate_list(candidates: &[(RecordId, String)]) -> String {
@@ -58,10 +58,7 @@ fn candidate_list(candidates: &[(RecordId, String)]) -> String {
 
 fn elsewhere(error: CoreError) -> Result<Place, ApiError> {
     let reason = match error {
-        CoreError::NoProject { cwd } => format!(
-            "no project matches the folder {}",
-            cwd.as_deref().unwrap_or("(none)")
-        ),
+        CoreError::NoProject { .. } => return Ok(Place::Diary),
         CoreError::AmbiguousProject { candidates } => format!(
             "this folder matches several projects: {}; the owner has to pick one",
             candidate_list(&candidates)
@@ -69,15 +66,13 @@ fn elsewhere(error: CoreError) -> Result<Place, ApiError> {
         CoreError::UnknownProject { name, .. } => format!("no project is named {name}"),
         other => return Err(other.into()),
     };
-    Ok(Place::Elsewhere(reason.replace('\n', " ")))
+    Ok(Place::Unclear(reason.replace('\n', " ")))
 }
 
 async fn locate(state: &AppState, ctx: &CallContext) -> Result<Place, ApiError> {
     match resolve_arg(&state.database, ctx, &ProjectArg::FromContext).await {
         Ok(Some(id)) => Ok(Place::Project(id)),
-        Ok(None) => Ok(Place::Elsewhere(
-            "no project matches this folder".to_string(),
-        )),
+        Ok(None) => Ok(Place::Diary),
         Err(error) => elsewhere(error),
     }
 }
@@ -89,7 +84,8 @@ async fn panel_for(
     level: PanelLevel,
 ) -> Result<(Option<String>, String), ApiError> {
     match place {
-        Place::Elsewhere(reason) => Ok((None, format!("{reason}; the personal diary is in use"))),
+        Place::Diary => Ok((None, String::new())),
+        Place::Unclear(reason) => Ok((None, format!("{reason}; the personal diary is in use"))),
         Place::Project(id) => {
             let panel = state.store.panel(*id, session).await?;
             let text = render(&panel, level);
@@ -113,7 +109,7 @@ pub(super) async fn start(
     let place = locate(&state, &ctx).await?;
     let target = match &place {
         Place::Project(id) => ProjectArg::Id(*id),
-        Place::Elsewhere(_) => ProjectArg::None,
+        Place::Diary | Place::Unclear(_) => ProjectArg::None,
     };
     let record = state
         .store
@@ -121,9 +117,14 @@ pub(super) async fn start(
         .await?;
     let (project, panel) =
         panel_for(&state, &place, Some(&params.session), params.level.into()).await?;
+    let project_id = match place {
+        Place::Project(id) => Some(id),
+        Place::Diary | Place::Unclear(_) => None,
+    };
     Ok(Json(Started {
         record,
         project,
+        project_id,
         panel,
     }))
 }
@@ -131,7 +132,7 @@ pub(super) async fn start(
 pub(super) async fn end(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
-    Path(session): Path<String>,
+    ApiPath(session): ApiPath<String>,
 ) -> Result<Json<Value>, ApiError> {
     let hook = Hook {
         session: Some(session.clone()),
@@ -148,7 +149,7 @@ pub(super) async fn end(
 
 pub(super) async fn handoff(
     State(state): State<AppState>,
-    Path(session): Path<String>,
+    ApiPath(session): ApiPath<String>,
 ) -> Result<Json<Value>, ApiError> {
     let needed = state.store.needs_handoff(&session).await?;
     Ok(Json(json!({"needs_handoff": needed})))

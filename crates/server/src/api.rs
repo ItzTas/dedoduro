@@ -1,4 +1,4 @@
-mod error;
+pub(crate) mod error;
 mod session;
 
 use crate::app::AppState;
@@ -17,8 +17,7 @@ use axum::{Extension, Json, Router};
 use dedoduro_core::model::{ProjectArg, Tag};
 use dedoduro_core::panel::{PanelLevel, render};
 use dedoduro_core::pending::Action;
-use dedoduro_core::report::ReportFilter;
-use error::{ApiError, ApiJson};
+pub(crate) use error::{ApiError, ApiJson, ApiPath, no_route, wrong_method};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -210,13 +209,15 @@ async fn report(
     ApiJson(params): ApiJson<ReportParams>,
 ) -> Result<Response, ApiError> {
     let ctx = caller(&principal, &params.hook, params.project);
-    let filter = ReportFilter {
-        tag: params.tag,
-        reference: params.reference.map(Into::into),
-    };
     let markdown = state
         .ops
-        .report(&ctx, params.since, params.until, filter)
+        .report(
+            &ctx,
+            params.since,
+            params.until,
+            params.tag.into_iter().collect(),
+            params.reference.map(Into::into),
+        )
         .await?;
     Ok((
         [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],

@@ -8,7 +8,7 @@ use dedoduro_core::entity::{kinds as kind_rows, link_kinds, records, statuses, t
 use dedoduro_core::error::CoreError;
 use dedoduro_core::ids::RecordId;
 use dedoduro_core::kinds::{self, KindDef};
-use dedoduro_core::model::{Author, CallContext, ProjectArg, VersionPatch};
+use dedoduro_core::model::{Author, CallContext, ProjectArg, Reference, Tag, VersionPatch};
 use dedoduro_core::panel::Panel;
 use dedoduro_core::report::{ReportFilter, render_markdown};
 use dedoduro_core::resolve::resolve_arg;
@@ -228,18 +228,8 @@ impl Ops {
             ))
             .into());
         }
-        let mut tags = params.tags.into_iter();
-        let tag = tags.next();
-        if tags.next().is_some() {
-            return Err(
-                CoreError::InvalidArgument("a report takes at most one tag".to_string()).into(),
-            );
-        }
-        let filter = ReportFilter {
-            tag,
-            reference: None,
-        };
-        self.report(ctx, params.since, params.until, filter).await
+        self.report(ctx, params.since, params.until, params.tags, None)
+            .await
     }
 
     pub async fn report(
@@ -247,13 +237,22 @@ impl Ops {
         ctx: &CallContext,
         since: Option<OffsetDateTime>,
         until: Option<OffsetDateTime>,
-        filter: ReportFilter,
+        tags: Vec<Tag>,
+        reference: Option<Reference>,
     ) -> Result<String, Fault> {
         let project = resolve_arg(&self.database, ctx, &ctx.project)
             .await?
             .ok_or_else(|| CoreError::InvalidArgument("a report needs a project".to_string()))?;
         let since =
             since.ok_or_else(|| CoreError::InvalidArgument("a report needs since".to_string()))?;
+        let mut tags = tags.into_iter();
+        let tag = tags.next();
+        if tags.next().is_some() {
+            return Err(
+                CoreError::InvalidArgument("a report takes at most one tag".to_string()).into(),
+            );
+        }
+        let filter = ReportFilter { tag, reference };
         let until = until.unwrap_or_else(|| (self.clock)());
         let report = self
             .store

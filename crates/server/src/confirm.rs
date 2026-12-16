@@ -1,3 +1,4 @@
+use crate::api::{ApiError, ApiJson, ApiPath};
 use crate::app::AppState;
 use crate::auth::Principal;
 use crate::page::{Refusal, page, render};
@@ -232,12 +233,8 @@ async fn request(
     state: &AppState,
     principal: &Principal,
     action: Action,
-) -> Result<(StatusCode, Json<Requested>), Refusal> {
-    let pending = state
-        .store
-        .request(&context(principal), action)
-        .await
-        .map_err(refusal)?;
+) -> Result<(StatusCode, Json<Requested>), ApiError> {
+    let pending = state.store.request(&context(principal), action).await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(Requested::new(&state.public_url, pending)),
@@ -247,32 +244,32 @@ async fn request(
 async fn api_delete(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
-    Json(target): Json<Target>,
-) -> Result<(StatusCode, Json<Requested>), Refusal> {
+    ApiJson(target): ApiJson<Target>,
+) -> Result<(StatusCode, Json<Requested>), ApiError> {
     request(&state, &principal, Action::Delete { record: target.id }).await
 }
 
 async fn api_unfreeze(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
-    Json(target): Json<Target>,
-) -> Result<(StatusCode, Json<Requested>), Refusal> {
+    ApiJson(target): ApiJson<Target>,
+) -> Result<(StatusCode, Json<Requested>), ApiError> {
     request(&state, &principal, Action::Unfreeze { record: target.id }).await
 }
 
 async fn api_revoke(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
-    Path(label): Path<String>,
-) -> Result<(StatusCode, Json<Requested>), Refusal> {
+    ApiPath(label): ApiPath<String>,
+) -> Result<(StatusCode, Json<Requested>), ApiError> {
     request(&state, &principal, Action::RevokeToken { label }).await
 }
 
 async fn api_pending(
     State(state): State<AppState>,
-    Path(id): Path<PendingId>,
-) -> Result<Json<Status>, Refusal> {
-    let (pending, status) = state.store.pending(id).await.map_err(refusal)?;
+    ApiPath(id): ApiPath<PendingId>,
+) -> Result<Json<Status>, ApiError> {
+    let (pending, status) = state.store.pending(id).await?;
     let (name, outcome) = match status {
         PendingState::Waiting => ("waiting", None),
         PendingState::Done(outcome) => ("done", Some(outcome.summary)),

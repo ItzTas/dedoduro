@@ -525,7 +525,7 @@ async fn session_start_creates_then_reuses_record() {
 async fn session_start_returns_panel_at_level() {
     let Some(server) = server().await else { return };
     let api = api(&server).await;
-    api.project("alpha", "~/Workspace/alpha").await;
+    let alpha = api.project("alpha", "~/Workspace/alpha").await;
 
     let off = api.start("session-1", "~/Workspace/alpha", "off").await;
     let minimal = api.start("session-2", "~/Workspace/alpha", "minimal").await;
@@ -533,6 +533,7 @@ async fn session_start_returns_panel_at_level() {
     let full = api.start("session-4", "~/Workspace/alpha", "full").await;
 
     assert_eq!(off["panel"], "");
+    assert_eq!(off["project_id"], alpha);
     let minimal = minimal["panel"].as_str().unwrap();
     assert!(minimal.starts_with("alpha: no handoff | "), "{minimal}");
     assert_eq!(minimal.lines().count(), 1);
@@ -569,9 +570,8 @@ async fn session_start_in_folder_without_project_uses_the_personal_diary() {
     let started = api.start("session-1", "~/Elsewhere", "minimal").await;
 
     assert_eq!(started["project"], Value::Null);
-    let panel = started["panel"].as_str().unwrap();
-    assert_eq!(panel.lines().count(), 1);
-    assert!(panel.contains("~/Elsewhere"), "{panel}");
+    assert_eq!(started["project_id"], Value::Null);
+    assert_eq!(started["panel"], "");
     let record = api
         .ok("/api/v1/get", json!({"id": started["record"]}))
         .await;
@@ -591,6 +591,7 @@ async fn session_start_in_ambiguous_folder_lists_candidates() {
         .await;
 
     assert_eq!(started["project"], Value::Null);
+    assert_eq!(started["project_id"], Value::Null);
     let panel = started["panel"].as_str().unwrap();
     assert_eq!(panel.lines().count(), 1);
     assert!(panel.contains("alpha") && panel.contains("beta"), "{panel}");
@@ -606,7 +607,7 @@ async fn session_start_without_a_folder_uses_the_personal_diary() {
         .await;
 
     assert_eq!(started["project"], Value::Null);
-    assert_eq!(started["panel"].as_str().unwrap().lines().count(), 1);
+    assert_eq!(started["panel"], "");
 }
 
 #[tokio::test]
@@ -760,16 +761,29 @@ async fn panel_answers_for_the_folder() {
 }
 
 #[tokio::test]
-async fn panel_without_a_project_gives_the_reason() {
+async fn panel_without_a_project_is_empty() {
     let Some(server) = server().await else { return };
     let api = api(&server).await;
 
     let answer = api.get("/api/v1/panel?cwd=~/Elsewhere").await;
 
     assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(json(&answer)["panel"], "");
+}
+
+#[tokio::test]
+async fn panel_in_an_ambiguous_folder_gives_the_reason() {
+    let Some(server) = server().await else { return };
+    let api = api(&server).await;
+    api.project("alpha", "~/Workspace/shared").await;
+    api.project("beta", "~/Workspace/shared").await;
+
+    let answer = api.get("/api/v1/panel?cwd=~/Workspace/shared").await;
+
+    assert_eq!(answer.status, 200, "{}", answer.body);
     let panel = json(&answer)["panel"].as_str().unwrap().to_string();
     assert_eq!(panel.lines().count(), 1);
-    assert!(panel.contains("~/Elsewhere"), "{panel}");
+    assert!(panel.contains("alpha") && panel.contains("beta"), "{panel}");
 }
 
 #[tokio::test]
@@ -828,4 +842,114 @@ async fn revoked_token_is_refused_by_the_api() {
 
     let answer = api.post("/api/v1/kinds", json!({})).await;
     assert_eq!(answer.status, 401);
+}
+
+#[tokio::test]
+async fn pending_routes_answer_the_error_envelope() {
+    let Some(server) = server().await else { return };
+    let api = api(&server).await;
+    let missing = RecordId::new().to_string();
+
+    let unknown = api
+        .refused("/api/v1/delete", json!({"id": missing}), 404)
+        .await;
+    let malformed = api.post_raw("/api/v1/delete", "{nope").await;
+    let pending = api
+        .get(&format!("/api/v1/pending/{}", RecordId::new()))
+        .await;
+    let bad_path = api.get("/api/v1/pending/not-an-id").await;
+    let revoke = api.post("/api/v1/tokens/nobody/revoke", json!({})).await;
+
+    assert_eq!(error_code(&unknown), "not_found");
+    assert!(unknown["message"].is_string() && unknown["detail"].is_object());
+    assert_eq!(malformed.status, 400);
+    assert_eq!(error_code(&json(&malformed)), "invalid_argument");
+    assert_eq!(pending.status, 404);
+    assert_eq!(error_code(&json(&pending)), "not_found");
+    assert_eq!(bad_path.status, 400);
+    assert_eq!(error_code(&json(&bad_path)), "invalid_argument");
+    assert!(revoke.status >= 400);
+    assert!(json(&revoke)["error"].is_string());
+    assert!(json(&revoke)["detail"].is_object());
+}
+
+#[tokio::test]
+async fn wrong_method_is_405_in_the_envelope() {
+    let Some(server) = server().await else { return };
+    let api = api(&server).await;
+
+    let answer = api.get("/api/v1/add").await;
+
+    assert_eq!(answer.status, 405, "{}", answer.body);
+    let body = json(&answer);
+    assert_eq!(error_code(&body), "method_not_allowed");
+    assert!(body["message"].is_string() && body["detail"].is_object());
+}
+
+#[tokio::test]
+async fn unknown_route_is_404_in_the_envelope() {
+    let Some(server) = server().await else { return };
+    let api = api(&server).await;
+
+    let answer = api.get("/api/v1/nothing-here").await;
+
+    assert_eq!(answer.status, 404);
+    assert_eq!(error_code(&json(&answer)), "not_found");
+}
+
+#[tokio::test]
+async fn tokens_lists_labels_without_hashes() {
+    let Some(server) = server().await else { return };
+    let api = api(&server).await;
+
+    let answer = api.get("/api/v1/tokens").await;
+
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(json(&answer)[0]["label"], "laptop");
+}
+
+#[tokio::test]
+async fn ending_a_session_does_not_count_as_a_handoff() {
+    let Some(server) = server().await else { return };
+    let api = api(&server).await;
+    let started = api.start("session-1", "~/Elsewhere", "off").await;
+    server.advance(10);
+    note_from(&api, "session-1").await;
+    server.advance(10);
+    let record = api
+        .ok("/api/v1/get", json!({"id": started["record"]}))
+        .await;
+    api.ok(
+        "/api/v1/edit",
+        json!({"id": "current", "session": "session-1", "base_version": record["version"]["id"], "body": "schema migrated"}),
+    )
+    .await;
+    server.advance(10);
+
+    api.ok("/api/v1/session/session-1/end", json!({})).await;
+
+    assert_eq!(handoff(&api, "session-1").await["needs_handoff"], false);
+}
+
+#[tokio::test]
+async fn records_after_the_handoff_still_need_one_when_the_session_ends() {
+    let Some(server) = server().await else { return };
+    let api = api(&server).await;
+    let started = api.start("session-1", "~/Elsewhere", "off").await;
+    server.advance(10);
+    let record = api
+        .ok("/api/v1/get", json!({"id": started["record"]}))
+        .await;
+    api.ok(
+        "/api/v1/edit",
+        json!({"id": "current", "session": "session-1", "base_version": record["version"]["id"], "body": "schema migrated"}),
+    )
+    .await;
+    server.advance(10);
+    note_from(&api, "session-1").await;
+    server.advance(10);
+
+    api.ok("/api/v1/session/session-1/end", json!({})).await;
+
+    assert_eq!(handoff(&api, "session-1").await["needs_handoff"], true);
 }
