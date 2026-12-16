@@ -250,6 +250,8 @@ async fn corpus_pairs_are_classified_at_the_threshold() {
         return;
     };
     let mut classified = 0;
+    let mut thinnest_same = f32::MAX;
+    let mut closest_different = f32::MIN;
     for block in PAIRS
         .split("\n\n")
         .map(str::trim)
@@ -260,8 +262,14 @@ async fn corpus_pairs_are_classified_at_the_threshold() {
         let (left, right) = (lines.next().unwrap(), lines.next().unwrap());
         let (left, right) = (normalize_message(left), normalize_message(right));
         let score = similarity(&db, &left, &right).await;
-        let duplicate = score >= DUPLICATE_THRESHOLD
-            && salient_compatible(&salient_tokens(&left), &salient_tokens(&right));
+        let compatible = salient_compatible(&salient_tokens(&left), &salient_tokens(&right));
+        let duplicate = score >= DUPLICATE_THRESHOLD && compatible;
+        if verdict == "same" {
+            thinnest_same = thinnest_same.min(score);
+        }
+        if verdict == "different" && compatible {
+            closest_different = closest_different.max(score);
+        }
         assert_eq!(
             duplicate,
             verdict != "different",
@@ -270,7 +278,10 @@ async fn corpus_pairs_are_classified_at_the_threshold() {
         classified += 1;
     }
 
-    assert_eq!(classified, 34);
+    println!(
+        "threshold {DUPLICATE_THRESHOLD}: lowest same pair {thinnest_same}, highest different pair with matching tokens {closest_different}"
+    );
+    assert_eq!(classified, 35);
 }
 
 #[tokio::test]

@@ -134,3 +134,7 @@ command failed with exit status 137
 different
 request to the billing api failed with http status 401
 request to the billing api failed with http status 503
+
+same
+error: can't write to the cache of user ana: the folder isn't owned by them
+error: can't write to the cache of user bruno: the folder isn't owned by them

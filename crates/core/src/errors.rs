@@ -27,7 +27,8 @@ static TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
 static CLOCK: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b\d{2}:\d{2}:\d{2}\b"));
 static PATH: LazyLock<Regex> =
     LazyLock::new(|| pattern(r#"(^|[\s'"(=\[:])(?:~/|/[^/\s'"():,;<>\]])[^\s'"():,;<>\]]*"#));
-static QUOTED: LazyLock<Regex> = LazyLock::new(|| pattern(r#"'([^']*)'|"([^"]*)"|`([^`]*)`"#));
+static QUOTED: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r#"(?:^|[^\w])'([^']*)'|"([^"]*)"|`([^`]*)`"#));
 static CODE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(r"\b(?:(?:status|code|errno|exit|sqlstate|http)[\s:=]*\d+|[0-9a-z_]*\d[0-9a-z_]*)\b")
 });
