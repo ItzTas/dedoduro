@@ -5,7 +5,10 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use dedoduro_core::clock::Clock;
 use dedoduro_core::error::CoreError;
-use dedoduro_core::errors::{DUPLICATE_THRESHOLD, find_duplicates, normalize_message, seen};
+use dedoduro_core::errors::{
+    DUPLICATE_THRESHOLD, find_duplicates, normalize_message, salient_compatible, salient_tokens,
+    seen,
+};
 use dedoduro_core::ids::{RecordId, TokenId};
 use dedoduro_core::migration::migrate;
 use dedoduro_core::model::{Author, CallContext, NewRecord, ProjectArg, VersionPatch};
@@ -255,16 +258,19 @@ async fn corpus_pairs_are_classified_at_the_threshold() {
         let mut lines = block.lines();
         let verdict = lines.next().unwrap();
         let (left, right) = (lines.next().unwrap(), lines.next().unwrap());
-        let score = similarity(&db, &normalize_message(left), &normalize_message(right)).await;
+        let (left, right) = (normalize_message(left), normalize_message(right));
+        let score = similarity(&db, &left, &right).await;
+        let duplicate = score >= DUPLICATE_THRESHOLD
+            && salient_compatible(&salient_tokens(&left), &salient_tokens(&right));
         assert_eq!(
-            score >= DUPLICATE_THRESHOLD,
-            verdict == "same",
+            duplicate,
+            verdict != "different",
             "{verdict} pair scored {score}: {left}"
         );
         classified += 1;
     }
 
-    assert_eq!(classified, 20);
+    assert_eq!(classified, 34);
 }
 
 #[tokio::test]

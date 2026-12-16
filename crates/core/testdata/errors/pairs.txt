@@ -77,3 +77,60 @@ thread 'main' panicked at src/config.rs:14:33: called `Result::unwrap()` on an `
 different
 2026-12-03T14:22:05Z ERROR job 7c1f2a90-3b4e-4d5f-8a6b-1c2d3e4f5a6b failed: connection refused (os error 111)
 2026-12-03T14:22:09Z ERROR job 7c1f2a90-3b4e-4d5f-8a6b-1c2d3e4f5a6b failed: permission denied for table payments
+
+
+same
+ERROR: relation "orders" does not exist
+psql:/srv/reports/monthly.sql:3: ERROR:  relation "orders" does not exist
+
+same
+error sending request for url (http://localhost:8080/health): connection refused (os error 111)
+error sending request for url (http://localhost:8080/health): connection refused
+
+same
+error: failed to compile `dedoduro-core v0.1.0`
+error: failed to compile `dedoduro-core v0.1.2`, caused by: could not compile `dedoduro-core`
+
+same
+dial tcp db1.internal:5432: connect: connection refused
+dial tcp db2.internal:5433: connect: connection refused
+
+same
+Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?
+Cannot connect to the Docker daemon at unix:///home/ana/.docker/run/docker.sock. Is the docker daemon running?
+
+different
+error[E0382]: borrow of moved value: `config` --> /home/ana/work/billing/src/main.rs:31:20
+error[E0382]: borrow of moved value: `settings` --> /home/ana/work/billing/src/main.rs:31:20
+
+different
+ERROR:  column "email" does not exist at character 8
+ERROR:  column "name" does not exist at character 8
+
+different
+error: failed to run custom build command for `openssl-sys v0.9.102`
+error: failed to run custom build command for `libz-sys v1.1.12`
+
+different
+Error: Cannot find module 'express'
+Error: Cannot find module 'lodash'
+
+different-overlap: same template, only the verb differs and carries no salient token
+error sending request for url (http://localhost:8080/health): connection refused (os error 111)
+error sending request for url (http://localhost:8080/health): connection reset (os error 104)
+
+different
+/srv/app/src/pages/index.tsx(23,14): error TS2339: Property 'user' does not exist on type 'Session'.
+/srv/app/src/pages/index.tsx(23,14): error TS2339: Property 'email' does not exist on type 'Session'.
+
+different
+error[E0599]: no method named `connect` found for struct `Pool` in the current scope
+error[E0609]: no field named `connect` found for struct `Pool` in the current scope
+
+different
+command failed with exit status 1
+command failed with exit status 137
+
+different
+request to the billing api failed with http status 401
+request to the billing api failed with http status 503
