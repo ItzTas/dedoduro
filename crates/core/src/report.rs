@@ -219,6 +219,7 @@ pub fn render_markdown(report: &Report) -> String {
         let title = session
             .title
             .as_deref()
+            .filter(|title| !title.trim().is_empty())
             .or_else(|| first_line(&session.handoff))
             .map(|title| format!(": {title}"))
             .unwrap_or_default();
@@ -228,7 +229,7 @@ pub fn render_markdown(report: &Report) -> String {
             .lines()
             .filter(|line| !line.trim().is_empty())
         {
-            out.push_str(&format!("  {}\n", line.trim()));
+            out.push_str(&format!("  {}\n", line.trim_end()));
         }
     }
     list(&mut out, "Errors opened", &report.errors_opened);

@@ -537,11 +537,15 @@ fn empty_report() -> Report {
 }
 
 #[test]
-fn untitled_session_shows_the_first_line_of_its_handoff() {
+fn session_lines_take_a_title_or_the_first_handoff_line_and_keep_indentation() {
     let report = Report {
         sessions: vec![
-            session(None, "\n  migrated the schema \nnext: tests"),
+            session(
+                None,
+                "\n  migrated the schema \nnext: tests\n  - cover folders",
+            ),
             session(Some("named"), "body"),
+            session(Some(""), "steps\n  1. run the suite"),
             session(None, "  "),
         ],
         ..empty_report()
@@ -549,11 +553,21 @@ fn untitled_session_shows_the_first_line_of_its_handoff() {
 
     let markdown = render_markdown(&report);
 
-    assert!(markdown.contains(
-        "- 2026-12-15 10:00: migrated the schema\n  migrated the schema\n  next: tests\n"
-    ));
-    assert!(markdown.contains("- 2026-12-15 10:00: named\n  body\n"));
-    assert!(markdown.ends_with("- 2026-12-15 10:00\n"));
+    assert!(
+        markdown.contains(
+            "- 2026-12-15 10:00: migrated the schema\n    migrated the schema\n  next: tests\n    - cover folders\n"
+        ),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("- 2026-12-15 10:00: named\n  body\n"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("- 2026-12-15 10:00: steps\n  steps\n    1. run the suite\n"),
+        "{markdown}"
+    );
+    assert!(markdown.ends_with("- 2026-12-15 10:00\n"), "{markdown}");
 }
 
 #[test]
