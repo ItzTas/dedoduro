@@ -1,3 +1,4 @@
+mod catalog;
 mod define;
 mod delete;
 mod events;
@@ -9,6 +10,7 @@ mod session;
 mod set;
 mod write;
 
+pub use catalog::KindEntry;
 pub use define::Defined;
 pub use delete::DeletePlan;
 pub(crate) use read::{Query, Scope};
