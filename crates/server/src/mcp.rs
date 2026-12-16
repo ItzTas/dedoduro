@@ -2,15 +2,18 @@ mod descriptions;
 mod errors;
 mod params;
 
+use crate::app::AppState;
 use crate::auth::Principal;
+use crate::confirm::{clock_time, confirm_url};
 use axum::http::request::Parts;
 use dedoduro_core::clock::Clock;
 use dedoduro_core::entity::{kinds as kind_rows, link_kinds, records, statuses, type_rules};
 use dedoduro_core::error::CoreError;
-use dedoduro_core::ids::RecordId;
+use dedoduro_core::ids::{PendingId, RecordId};
 use dedoduro_core::kinds::{self, KindDef};
 use dedoduro_core::model::{Author, CallContext, ProjectArg, VersionPatch};
 use dedoduro_core::panel::{PanelLevel, render};
+use dedoduro_core::pending::{Action, PendingState};
 use dedoduro_core::report::{ReportFilter, render_markdown};
 use dedoduro_core::resolve::resolve_arg;
 use dedoduro_core::search::SearchQuery;
@@ -21,10 +24,13 @@ use params::{
     LinkParams, ListParams, MoveParams, SearchParams, SetParams, View, What,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::{InputResponses as Answers, RequestState};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CacheScope, Extensions, Implementation, ListToolsResult, PaginatedRequestParams,
-    ProtocolVersion, ResultType, ServerCapabilities, ServerConfig,
+    CacheScope, CallToolResponse, CallToolResult, ContentBlock, ElicitRequest, ElicitRequestParams,
+    ElicitResult, ElicitationAction, Extensions, Implementation, InputRequest, InputRequests,
+    InputRequiredResult, InputResponses, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
+    ResultType, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, Peer, RoleServer, ServerHandler, tool, tool_handler, tool_router};
@@ -33,13 +39,36 @@ use sea_orm::{ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilt
 use serde::Serialize;
 use serde_json::json;
 use std::sync::Arc;
+use std::time::Duration;
+use url::Url;
+
+const CONFIRM: &str = "confirm";
+const ELICITATION_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone)]
 pub struct Diary {
     store: Arc<Store>,
     database: DatabaseConnection,
     clock: Clock,
+    public_url: Url,
     tool_router: ToolRouter<Self>,
+}
+
+fn complete(text: String) -> CallToolResponse {
+    CallToolResult::success(vec![ContentBlock::text(text)]).into()
+}
+
+fn url_elicitation(request: &RequestContext<RoleServer>) -> bool {
+    request
+        .client_capabilities()
+        .and_then(|capabilities| capabilities.elicitation)
+        .is_some_and(|elicitation| elicitation.url.is_some())
+}
+
+fn stateless(request: &RequestContext<RoleServer>) -> bool {
+    request
+        .protocol_version()
+        .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28)
 }
 
 fn present(text: &Option<String>) -> Option<String> {
@@ -96,13 +125,117 @@ async fn optional_project(
 }
 
 impl Diary {
-    pub fn new(database: DatabaseConnection, clock: Clock) -> Self {
+    pub fn new(state: &AppState) -> Self {
         Self {
-            store: Arc::new(Store::new(database.clone(), clock.clone())),
-            database,
-            clock,
+            store: state.store.clone(),
+            database: state.database.clone(),
+            clock: state.clock.clone(),
+            public_url: state.public_url.clone(),
             tool_router: Self::tool_router(),
         }
+    }
+
+    async fn confirmation(
+        &self,
+        ctx: &CallContext,
+        action: Action,
+        RequestState(state): RequestState,
+        Answers(answers): Answers,
+        request: &RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, Failure> {
+        if let Some(state) = state {
+            return Ok(complete(self.resume(ctx, &action, &state, answers).await?));
+        }
+        let pending = self.store.request(ctx, action).await?;
+        if !url_elicitation(request) {
+            return Ok(complete(self.answer(pending.id).await?));
+        }
+        let params = ElicitRequestParams::UrlElicitationParams {
+            meta: None,
+            message: pending.summary.clone(),
+            url: confirm_url(&self.public_url, pending.id),
+            elicitation_id: pending.id.to_string(),
+        };
+        if stateless(request) {
+            let mut requests = InputRequests::new();
+            requests.insert(
+                CONFIRM.to_string(),
+                InputRequest::Elicitation(ElicitRequest::new(params)),
+            );
+            return Ok(
+                InputRequiredResult::new(Some(requests), Some(pending.id.to_string())).into(),
+            );
+        }
+        match request
+            .peer
+            .create_elicitation_with_timeout(params, Some(ELICITATION_TIMEOUT))
+            .await
+        {
+            Ok(result) => self.react(pending.id, &result.action).await?,
+            Err(error) => tracing::warn!(%error, "the confirmation dialog got no answer"),
+        }
+        Ok(complete(self.answer(pending.id).await?))
+    }
+
+    async fn react(&self, id: PendingId, action: &ElicitationAction) -> Result<(), Failure> {
+        if !matches!(action, ElicitationAction::Decline) {
+            return Ok(());
+        }
+        match self.store.decline(id).await {
+            Ok(()) | Err(CoreError::PendingDecided(_) | CoreError::PendingExpired(_)) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn resume(
+        &self,
+        ctx: &CallContext,
+        action: &Action,
+        state: &str,
+        answers: Option<InputResponses>,
+    ) -> Result<String, Failure> {
+        let mismatch = || {
+            Failure::from(CoreError::InvalidArgument(
+                "request_state does not name a pending action this token asked for".to_string(),
+            ))
+        };
+        let id: PendingId = state.parse().map_err(|_| mismatch())?;
+        let pending = match self.store.pending(id).await {
+            Ok((pending, _)) => pending,
+            Err(CoreError::PendingNotFound(_)) => return Err(mismatch()),
+            Err(error) => return Err(error.into()),
+        };
+        if pending.requested_by != Some(ctx.author.token) || pending.action != *action {
+            return Err(mismatch());
+        }
+        let answer = answers
+            .and_then(|mut answers| answers.remove(CONFIRM))
+            .and_then(|answer| serde_json::from_value::<ElicitResult>(answer).ok());
+        if let Some(answer) = answer {
+            self.react(id, &answer.action).await?;
+        }
+        self.answer(id).await
+    }
+
+    async fn answer(&self, id: PendingId) -> Result<String, Failure> {
+        let (pending, state) = self.store.pending(id).await?;
+        Ok(match state {
+            PendingState::Waiting => format!(
+                "pending: confirm at {} (expires {} UTC)\nnot run yet: {}",
+                confirm_url(&self.public_url, id),
+                clock_time(pending.expires_at),
+                pending.summary
+            ),
+            PendingState::Done(outcome) => format!("done: {}", outcome.summary),
+            PendingState::Declined => format!(
+                "declined: nothing ran; the owner declined to confirm: {}",
+                pending.summary
+            ),
+            PendingState::Expired => format!(
+                "expired: nothing ran; nobody confirmed in time: {}. Ask again if it still matters",
+                pending.summary
+            ),
+        })
     }
 
     async fn target(&self, id: &str, ctx: &CallContext) -> Result<RecordId, Failure> {
@@ -433,11 +566,14 @@ impl Diary {
     async fn delete(
         &self,
         Parameters(params): Parameters<IdParams>,
-        extensions: Extensions,
-    ) -> Result<String, Failure> {
-        let ctx = context(&extensions, &params.hook, ProjectArg::FromContext)?;
-        self.target(&params.id, &ctx).await?;
-        Err(CoreError::NotAvailableYet("delete".to_string()).into())
+        state: RequestState,
+        answers: Answers,
+        request: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, Failure> {
+        let ctx = context(&request.extensions, &params.hook, ProjectArg::FromContext)?;
+        let record = self.target(&params.id, &ctx).await?;
+        self.confirmation(&ctx, Action::Delete { record }, state, answers, &request)
+            .await
     }
 
     #[tool(description = descriptions::LINK)]
@@ -465,13 +601,12 @@ impl Diary {
     async fn set(
         &self,
         Parameters(mut params): Parameters<SetParams>,
-        extensions: Extensions,
-    ) -> Result<String, Failure> {
-        let ctx = context(&extensions, &params.hook, ProjectArg::FromContext)?;
+        state: RequestState,
+        answers: Answers,
+        request: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, Failure> {
+        let ctx = context(&request.extensions, &params.hook, ProjectArg::FromContext)?;
         let id = self.target(&params.id, &ctx).await?;
-        if params.frozen == Some(false) {
-            return Err(CoreError::NotAvailableYet("unfreeze".to_string()).into());
-        }
         let mut changes = Vec::new();
         if let Some(pinned) = params.pinned {
             changes.push(SetChange::Pin(pinned));
@@ -488,6 +623,19 @@ impl Diary {
         if let Some(project) = params.project {
             changes.push(SetChange::Project(project));
         }
+        if params.frozen == Some(false) && !changes.is_empty() {
+            return Err(CoreError::InvalidArgument(
+                "frozen: false needs the owner's confirmation, so send it without other changes"
+                    .to_string(),
+            )
+            .into());
+        }
+        if params.frozen == Some(false) {
+            let action = Action::Unfreeze { record: id };
+            return self
+                .confirmation(&ctx, action, state, answers, &request)
+                .await;
+        }
         if changes.is_empty() {
             return Err(CoreError::InvalidArgument(
                 "set needs pinned, frozen, tags, refs or project".to_string(),
@@ -495,7 +643,7 @@ impl Diary {
             .into());
         }
         self.store.set(&ctx, id, changes).await?;
-        Ok(format!("updated: {id}"))
+        Ok(complete(format!("updated: {id}")))
     }
 
     #[tool(name = "move", description = descriptions::MOVE)]

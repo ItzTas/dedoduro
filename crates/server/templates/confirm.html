@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Confirm: dedoduro</title>
+<style>body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5; } button { font-size: 1rem; padding: 0.5rem 1rem; } code, pre { background: #f2f2f2; padding: 0.1rem 0.3rem; }</style>
+</head>
+<body>
+<h1>Confirm this action</h1>
+<p><strong>{{ summary }}</strong></p>
+<p>The link expires at {{ expires }} UTC. Nothing runs until you confirm.</p>
+{% if !usable %}
+<p>Browsers allow passkeys only over HTTPS or on localhost, and this server's public URL is neither. Confirm inside the container instead:</p>
+<pre>dedodurod confirm {{ id }}</pre>
+{% elif !registered %}
+<p>No passkey is registered yet. Run <code>dedodurod passkey code</code> inside the container to register one, or confirm there with:</p>
+<pre>dedodurod confirm {{ id }}</pre>
+{% else %}
+<p><button type="button" data-ceremony="confirm" data-start="{{ id }}/start" data-finish="{{ id }}/finish">Confirm with a passkey</button></p>
+<p id="status" role="status"></p>
+<p>Without a passkey at hand, confirm inside the container: <code>dedodurod confirm {{ id }}</code></p>
+<script src="../static/passkey.js"></script>
+{% endif %}
+</body>
+</html>

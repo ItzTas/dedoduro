@@ -1,11 +1,15 @@
 use crate::admin::{TokenInfo, list_tokens};
 use crate::auth::protect;
+use crate::confirm;
 use crate::mcp::Diary;
+use crate::passkey::{self, Passkeys};
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use dedoduro_core::clock::Clock;
+use dedoduro_core::store::Store;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use sea_orm::DatabaseConnection;
@@ -14,9 +18,23 @@ use url::Url;
 
 #[derive(Clone)]
 pub struct AppState {
-    pub clock: Clock,
-    pub database: DatabaseConnection,
-    pub public_url: Url,
+    pub(crate) clock: Clock,
+    pub(crate) database: DatabaseConnection,
+    pub(crate) public_url: Url,
+    pub(crate) store: Arc<Store>,
+    pub(crate) passkeys: Arc<Passkeys>,
+}
+
+impl AppState {
+    pub fn new(clock: Clock, database: DatabaseConnection, public_url: Url) -> Self {
+        Self {
+            store: Arc::new(Store::new(database.clone(), clock.clone())),
+            passkeys: Arc::new(Passkeys::new(&public_url)),
+            clock,
+            database,
+            public_url,
+        }
+    }
 }
 
 fn mcp_hosts(public_url: &Url) -> Vec<String> {
@@ -36,7 +54,7 @@ fn mcp_hosts(public_url: &Url) -> Vec<String> {
 }
 
 pub fn router(state: AppState) -> Router {
-    let diary = Diary::new(state.database.clone(), state.clock.clone());
+    let diary = Diary::new(&state);
     let mcp = StreamableHttpService::new(
         move || Ok(diary.clone()),
         Arc::new(LocalSessionManager::default()),
@@ -44,10 +62,14 @@ pub fn router(state: AppState) -> Router {
     );
     let protected = Router::new()
         .route("/api/v1/tokens", get(tokens))
+        .merge(confirm::api_routes())
         .route_service("/mcp", mcp)
         .fallback(not_found);
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/static/passkey.js", get(script))
+        .merge(passkey::routes())
+        .merge(confirm::public_routes())
         .merge(protect(protected, state.clone()))
         .with_state(state)
 }
@@ -58,6 +80,13 @@ async fn not_found() -> StatusCode {
 
 async fn healthz() -> &'static str {
     "ok"
+}
+
+async fn script() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../static/passkey.js"),
+    )
 }
 
 async fn tokens(State(state): State<AppState>) -> Result<Json<Vec<TokenInfo>>, StatusCode> {

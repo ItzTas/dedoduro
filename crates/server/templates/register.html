@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Register a passkey: dedoduro</title>
+<style>body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5; } button, input { font-size: 1rem; padding: 0.5rem; }</style>
+</head>
+<body>
+<h1>Register a passkey</h1>
+<p>The passkey confirms deletes, unfreezes and account changes. The server keeps only its public key.</p>
+<p><label for="label">Name for this passkey</label><br><input id="label" type="text" maxlength="100" value="passkey"></p>
+<p><button type="button" data-ceremony="register" data-code="{{ code }}" data-start="register/start" data-finish="register/finish">Register a passkey</button></p>
+<p id="status" role="status"></p>
+<script src="../static/passkey.js"></script>
+</body>
+</html>

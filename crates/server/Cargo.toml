@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+askama.workspace = true
 axum.workspace = true
 base64.workspace = true
 clap.workspace = true
@@ -23,9 +24,12 @@ toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
+uuid.workspace = true
+webauthn-rs.workspace = true
 
 [dev-dependencies]
 dedoduro-test-support.workspace = true
 reqwest.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 tokio = { workspace = true, features = ["io-util", "sync", "time"] }
+webauthn-authenticator-rs.workspace = true

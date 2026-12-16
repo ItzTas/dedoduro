@@ -26,16 +26,22 @@ pub struct Answer {
     pub body: String,
 }
 
+pub const PUBLIC_URL: &str = "https://dedoduro.test";
+
 pub async fn server() -> Option<TestServer> {
+    server_at(PUBLIC_URL).await
+}
+
+pub async fn server_at(public_url: &str) -> Option<TestServer> {
     let db = dedoduro_test_support::database().await?;
     migrate(db.connection()).await.unwrap();
     let elapsed = Arc::new(AtomicI64::new(0));
     let clock = fixed_clock(elapsed.clone());
-    let app = router(AppState {
+    let app = router(AppState::new(
         clock,
-        database: db.connection().clone(),
-        public_url: "https://dedoduro.test".parse().unwrap(),
-    });
+        db.connection().clone(),
+        public_url.parse().unwrap(),
+    ));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await });
@@ -82,6 +88,10 @@ impl TestServer {
             request.push_str(&format!("Authorization: {value}\r\n"));
         }
         request.push_str("\r\n");
+        self.send(&request).await
+    }
+
+    async fn send(&self, request: &str) -> Answer {
         let mut stream = TcpStream::connect(self.address).await.unwrap();
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut text = String::new();
@@ -89,7 +99,7 @@ impl TestServer {
         parse(&text)
     }
 
-    fn clock(&self) -> Clock {
+    pub fn clock(&self) -> Clock {
         fixed_clock(self.elapsed.clone())
     }
 }

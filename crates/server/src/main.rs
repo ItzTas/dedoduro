@@ -2,8 +2,9 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use dedoduro_core::clock::system_clock;
 use dedoduro_core::database::connect;
+use dedoduro_core::ids::PendingId;
 use dedoduro_core::migration::migrate;
-use dedodurod::admin::{create_token, list_tokens, revoke_token};
+use dedodurod::admin::{confirm, create_token, list_tokens, passkey_code, revoke_token};
 use dedodurod::app::{AppState, router};
 use dedodurod::config::Config;
 use std::path::PathBuf;
@@ -27,6 +28,18 @@ enum Command {
         #[command(subcommand)]
         command: TokenCommand,
     },
+    Passkey {
+        #[command(subcommand)]
+        command: PasskeyCommand,
+    },
+    Confirm {
+        id: PendingId,
+    },
+}
+
+#[derive(Subcommand)]
+enum PasskeyCommand {
+    Code,
 }
 
 #[derive(Subcommand)]
@@ -48,6 +61,10 @@ fn main() -> ExitCode {
         Command::Serve => run_blocking(serve),
         Command::Migrate => run_blocking(migrate_only),
         Command::Token { command } => run_blocking(|| token(command)),
+        Command::Passkey {
+            command: PasskeyCommand::Code,
+        } => run_blocking(code),
+        Command::Confirm { id } => run_blocking(|| approve(id)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -90,6 +107,24 @@ async fn migrate_only() -> anyhow::Result<()> {
         .context("cannot migrate the database")
 }
 
+async fn code() -> anyhow::Result<()> {
+    let config = load_config()?;
+    let database = connect(&config.database_url).await?;
+    let (code, link) = passkey_code(&database, &system_clock(), &config.public_url).await?;
+    println!("code: {}", code.expose());
+    println!("register at: {link}");
+    println!("the code works once, for 15 minutes");
+    Ok(())
+}
+
+async fn approve(id: PendingId) -> anyhow::Result<()> {
+    let config = load_config()?;
+    let database = connect(&config.database_url).await?;
+    let outcome = confirm(&database, &system_clock(), id).await?;
+    println!("done: {}", outcome.summary);
+    Ok(())
+}
+
 async fn serve() -> anyhow::Result<()> {
     let config = load_config()?;
     let database = connect(&config.database_url).await?;
@@ -100,11 +135,7 @@ async fn serve() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("cannot bind {}", config.bind))?;
     tracing::info!(bind = %config.bind, "listening");
-    let app = router(AppState {
-        clock: system_clock(),
-        database,
-        public_url: config.public_url,
-    });
+    let app = router(AppState::new(system_clock(), database, config.public_url));
     axum::serve(listener, app)
         .await
         .context("the server stopped")

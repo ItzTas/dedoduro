@@ -8,11 +8,11 @@ use tokio::net::{TcpListener, TcpStream};
 async fn healthz_answers_ok() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let app = router(AppState {
-        clock: system_clock(),
-        database: DatabaseConnection::default(),
-        public_url: "https://dedoduro.test".parse().unwrap(),
-    });
+    let app = router(AppState::new(
+        system_clock(),
+        DatabaseConnection::default(),
+        "https://dedoduro.test".parse().unwrap(),
+    ));
     tokio::spawn(async move { axum::serve(listener, app).await });
 
     let mut stream = TcpStream::connect(address).await.unwrap();

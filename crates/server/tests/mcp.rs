@@ -650,12 +650,8 @@ async fn report_view_refuses_list_only_fields() {
 async fn unfinished_features_answer_not_available_yet() {
     let Some(server) = server().await else { return };
     let client = client(&server).await;
-    let (id, _) = add_note(&client, "evidence").await;
-    ok(&client, "set", json!({"id": id, "frozen": true})).await;
 
     let answers = [
-        refused(&client, "delete", json!({"id": id})).await,
-        refused(&client, "set", json!({"id": id, "frozen": false})).await,
         refused(&client, "request_upload", json!({})).await,
         refused(
             &client,
@@ -680,8 +676,6 @@ async fn unfinished_features_answer_not_available_yet() {
     for answer in answers {
         assert!(answer.contains("not available yet"), "{answer}");
     }
-    let read = record(&ok(&client, "get", json!({"id": id})).await);
-    assert_eq!(read["frozen"], true);
 }
 
 #[tokio::test]
