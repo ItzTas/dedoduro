@@ -65,6 +65,7 @@ pub fn public_routes() -> Router<AppState> {
         .route("/confirm/{id}", get(confirm_page))
         .route("/confirm/{id}/start", post(confirm_start))
         .route("/confirm/{id}/finish", post(confirm_finish))
+        .route("/confirm/{id}/decline", post(confirm_decline))
 }
 
 pub fn api_routes() -> Router<AppState> {
@@ -189,6 +190,17 @@ async fn confirm_finish(
         .await
         .map_err(refusal)?;
     Ok(Json(json!({"message": outcome.summary})))
+}
+
+async fn confirm_decline(
+    State(state): State<AppState>,
+    Path(id): Path<PendingId>,
+) -> Result<Json<Value>, Refusal> {
+    state.store.decline(id).await.map_err(refusal)?;
+    let (pending, _) = state.store.pending(id).await.map_err(refusal)?;
+    Ok(Json(
+        json!({"message": format!("declined: nothing ran; {}", pending.summary)}),
+    ))
 }
 
 fn context(principal: &Principal) -> CallContext {

@@ -18,9 +18,10 @@
 <pre>dedodurod confirm {{ id }}</pre>
 {% else %}
 <p><button type="button" data-ceremony="confirm" data-start="{{ id }}/start" data-finish="{{ id }}/finish">Confirm with a passkey</button></p>
-<p id="status" role="status"></p>
 <p>Without a passkey at hand, confirm inside the container: <code>dedodurod confirm {{ id }}</code></p>
-<script src="../static/passkey.js"></script>
 {% endif %}
+<p><button type="button" data-ceremony="decline" data-start="{{ id }}/decline">Decline</button> Nothing runs, and this link stops working.</p>
+<p id="status" role="status"></p>
+<script src="../static/passkey.js"></script>
 </body>
 </html>

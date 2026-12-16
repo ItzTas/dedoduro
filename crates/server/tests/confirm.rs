@@ -732,6 +732,66 @@ async fn changed_target_runs_nothing_and_says_so() {
 }
 
 #[tokio::test]
+async fn decline_button_declines_the_action() {
+    let Some(server) = server().await else { return };
+    register(&server, &owner()).await;
+    let token = server.token("laptop").await;
+    let id = add_note(&server, token.expose(), "evidence").await;
+    let pending = pending_of(&api_delete(&server, token.expose(), &id).await);
+    let page = server.get(&format!("/confirm/{pending}"), None).await;
+
+    let declined = post(
+        server.address,
+        &format!("/confirm/{pending}/decline"),
+        None,
+        None,
+    )
+    .await;
+    let again = post(
+        server.address,
+        &format!("/confirm/{pending}/decline"),
+        None,
+        None,
+    )
+    .await;
+    let approved = admin::confirm(
+        server.db.connection(),
+        &server.clock(),
+        pending.parse().unwrap(),
+    )
+    .await
+    .unwrap_err();
+    let after = server.get(&format!("/confirm/{pending}"), None).await;
+
+    assert!(
+        page.body.contains(&format!(
+            "data-ceremony=\"decline\" data-start=\"{pending}/decline\""
+        )),
+        "{}",
+        page.body
+    );
+    assert_eq!(declined.status, 200, "{}", declined.body);
+    assert_eq!(
+        json(&declined)["message"],
+        format!("declined: nothing ran; deletes note \"evidence\" ({id})")
+    );
+    assert_eq!(again.status, 409, "{}", again.body);
+    assert!(matches!(approved, CoreError::PendingDecided(_)));
+    assert!(
+        after
+            .body
+            .contains("the owner declined this action; nothing ran"),
+        "{}",
+        after.body
+    );
+    assert_eq!(
+        state(&server, token.expose(), &pending).await["state"],
+        "declined"
+    );
+    assert!(exists(&server, &id).await);
+}
+
+#[tokio::test]
 async fn container_confirm_runs_action() {
     let Some(server) = server().await else { return };
     let token = server.token("laptop").await;

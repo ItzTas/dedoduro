@@ -77,15 +77,28 @@ const confirm = async (button) => {
   });
 };
 
-const ceremonies = { register, confirm };
+const decline = (button) => post(button.dataset.start, {});
 
-document.querySelectorAll("button[data-ceremony]").forEach((button) => {
+const ceremonies = { register, confirm, decline };
+
+const waiting = {
+  register: "Waiting for the passkey...",
+  confirm: "Waiting for the passkey...",
+  decline: "Declining...",
+};
+
+const buttons = document.querySelectorAll("button[data-ceremony]");
+
+buttons.forEach((button) => {
   button.addEventListener("click", async () => {
     const status = document.getElementById("status");
     button.disabled = true;
-    status.textContent = "Waiting for the passkey...";
+    status.textContent = waiting[button.dataset.ceremony];
     try {
       const answer = await ceremonies[button.dataset.ceremony](button);
+      buttons.forEach((each) => {
+        each.disabled = true;
+      });
       status.textContent = answer.message;
     } catch (error) {
       status.textContent = error instanceof Error ? error.message : String(error);
