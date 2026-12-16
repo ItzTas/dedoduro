@@ -86,13 +86,9 @@ async fn seeds_builtin_kinds_statuses_and_link_kinds() {
 
 #[tokio::test]
 async fn missing_extension_is_named() {
-    let Some(admin) = support::admin_url() else {
-        eprintln!("skipping: TEST_DATABASE_URL is not set");
+    let Some(scratch) = support::scratch_database().await else {
         return;
     };
-    let scratch = support::scratch_database_from_template0(&admin)
-        .await
-        .unwrap();
     let connection = Database::connect(scratch.url()).await.unwrap();
     connection
         .execute_unprepared(

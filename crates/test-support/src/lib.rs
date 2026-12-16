@@ -24,17 +24,22 @@ impl TestDb {
 }
 
 pub async fn database() -> Option<TestDb> {
-    let admin = match env::var("TEST_DATABASE_URL") {
-        Ok(url) if !url.is_empty() => url,
-        _ => return unavailable("TEST_DATABASE_URL is not set"),
-    };
+    let admin = admin_url()?;
     match create(&admin).await {
         Ok(database) => Some(database),
         Err(reason) => unavailable(&reason),
     }
 }
 
-pub async fn scratch_database_from_template0(admin: &str) -> Result<Scratch, String> {
+pub async fn scratch_database() -> Option<Scratch> {
+    let admin = admin_url()?;
+    match create_scratch(&admin).await {
+        Ok(scratch) => Some(scratch),
+        Err(reason) => unavailable(&reason),
+    }
+}
+
+async fn create_scratch(admin: &str) -> Result<Scratch, String> {
     let name = unique_name();
     execute(admin, &format!("CREATE DATABASE {name} TEMPLATE template0")).await?;
     Ok(Scratch {
@@ -62,13 +67,14 @@ impl Drop for Scratch {
     }
 }
 
-pub fn admin_url() -> Option<String> {
-    env::var("TEST_DATABASE_URL")
-        .ok()
-        .filter(|url| !url.is_empty())
+fn admin_url() -> Option<String> {
+    match env::var("TEST_DATABASE_URL") {
+        Ok(url) if !url.is_empty() => Some(url),
+        _ => unavailable("TEST_DATABASE_URL is not set"),
+    }
 }
 
-fn unavailable(reason: &str) -> Option<TestDb> {
+fn unavailable<T>(reason: &str) -> Option<T> {
     if env::var_os("CI").is_some_and(|value| !value.is_empty()) {
         panic!("Postgres is required when CI is set: {reason}");
     }
