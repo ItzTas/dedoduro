@@ -22,15 +22,9 @@ The plugin's hook fills in the session, folder and git remote on every call. Lea
 
 ## Errors and solutions
 
-1. `search` for the message first. A near duplicate is refused anyway, and the existing error
-   may already hold the fix.
-2. If it exists and came back, add a `log` linked to it with `seen_again`. Pass `distinct: true`
-   only when it is really a different error.
-3. If it is new, add an `error` with the message as it appeared, as one line someone would paste
-   into search. Put the command and the stack trace in the body.
-4. Write each fix as a `solution` linked to the error with `solves`. A fix that did not work is
-   still worth a `solution` with status `failed`, so nobody tries it twice.
-5. Put the commit or issue that fixed it in `refs`.
+`search` for the message before adding an `error`: the existing record may already hold the fix,
+and the commit or issue that fixed it belongs in `refs`. Record the fixes that did not work as
+well, so nobody tries them twice.
 
 ## Handoff
 

@@ -9,10 +9,22 @@ terminal with `dedo`, and the next agent session picks up where the last one sto
   and runs the Claude Code hooks.
 - `plugin/`: a Claude Code plugin that connects the two.
 
+## Build
+
+No image is published yet, so build from source with a Rust toolchain (`rust-toolchain.toml` pins it):
+
+```sh
+cargo build --release -p dedodurod      # the server, at target/release/dedodurod
+cargo install --path crates/cli         # the dedo command
+```
+
 ## Run the server
 
-You need Postgres with the `pg_trgm`, `unaccent`, `pg_textsearch` and `vector` extensions. For
-development, `compose.yaml` starts one on `127.0.0.1:5433`:
+The server needs Postgres 18 with the `pg_trgm`, `unaccent`, `pg_textsearch` and `vector`
+extensions. For development, `compose.yaml` starts one on `127.0.0.1:5433`. It builds the image
+from a `postgres-search` Dockerfile that has to sit next to this repository
+(`build.context: ../../Dockerfiles/postgres-search`), and `compose/initdb` creates the
+`dedoduro_template` database with the extensions installed.
 
 ```sh
 cp .env.example .env   # then set POSTGRES_PASSWORD
@@ -27,12 +39,14 @@ public_url = "http://127.0.0.1:8080"
 database_url_file = "/path/to/file/holding/the/database/url"
 ```
 
-`DATABASE_URL` in the environment works instead of `database_url_file`. Then:
+`DATABASE_URL` in the environment works instead of `database_url_file`; `.env.example` has a
+value for the compose database. Then:
 
 ```sh
 export DEDODUROD_CONFIG=/path/to/dedodurod.toml
-cargo run -p dedodurod -- serve                       # migrates, then listens
-cargo run -p dedodurod -- token create --label laptop # prints the token once
+dedodurod migrate                  # `serve` also migrates, but `token create` does not
+dedodurod token create --label laptop   # prints the token once
+dedodurod serve
 ```
 
 ## Log in
@@ -56,15 +70,11 @@ export DEDODURO_URL=http://127.0.0.1:8080
 claude --plugin-dir plugin
 ```
 
-What it adds:
-
-- The MCP server `dedoduro`, authenticated with the token from `dedo login`.
-- A `PreToolUse` hook that adds the session id, folder and git remote to every dedoduro tool
-  call, so the server knows which project and which session wrote a record.
-- A `SessionStart` hook that prints the project panel into the agent's context.
-- A `Stop` hook that asks for a handoff once, when the session wrote records and left none.
-- A skill that tells the agent when to write a log, a note, an error and its solution, and the
-  handoff.
+The plugin adds the MCP server `dedoduro`, which authenticates with the token from `dedo login`.
+Three hooks call `dedo`. Before each dedoduro tool call, one adds the session id, folder and git
+remote, so the server knows which project and session wrote a record. At session start, one puts
+the project panel into the agent's context. At stop, one asks for a handoff, once, if the session
+wrote records and left none. A skill tells the agent when to write each kind of record.
 
 A folder matches a project by its path or its git remote. Add a `project` record to register one.
 Without a match, the agent writes to the personal diary only when it passes `project: none`.
@@ -72,8 +82,10 @@ Without a match, the agent writes to the personal diary only when it passes `pro
 ## Develop
 
 ```sh
-export TEST_DATABASE_URL=postgres://dedoduro:<password>@127.0.0.1:5433/postgres
+export TEST_DATABASE_URL='postgres://dedoduro:<password>@127.0.0.1:5433/dedoduro?sslmode=disable'
 make check
 ```
 
-Without `TEST_DATABASE_URL`, the tests that need Postgres skip themselves.
+The tests need the compose Postgres up, with the `dedoduro_template` database that
+`compose/initdb` creates. `.env.example` has the same URL; use your `POSTGRES_PASSWORD` in it. They make one scratch database per test from it. Without
+`TEST_DATABASE_URL`, the tests that need Postgres skip themselves.
