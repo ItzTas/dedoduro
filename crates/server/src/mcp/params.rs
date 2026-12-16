@@ -187,9 +187,8 @@ pub struct ListParams {
 #[schemars(crate = "rmcp::schemars")]
 pub struct SearchParams {
     pub query: String,
-    #[serde(default)]
     #[schemars(with = "Option<String>")]
-    pub project: ProjectArg,
+    pub project: Option<ProjectArg>,
     pub kind: Option<String>,
     #[schemars(with = "Option<String>")]
     pub status: Option<Category>,

@@ -774,3 +774,41 @@ async fn kinds_lists_kinds_and_describes_one() {
     assert!(!links.contains(&"solves"), "{links:?}");
     assert!(task["type_rules"].is_array());
 }
+
+#[tokio::test]
+async fn search_without_project_covers_every_project() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+    add_project(&client, "alpha", "~/Workspace/alpha").await;
+    add_project(&client, "beta", "~/Workspace/beta").await;
+    let beta_note = field(
+        &ok(
+            &client,
+            "add",
+            json!({"kind": "note", "project": "beta", "title": "linker cc missing", "body": "install base-devel"}),
+        )
+        .await,
+        "id",
+    );
+
+    let from_alpha = record(
+        &ok(
+            &client,
+            "search",
+            json!({"query": "linker", "cwd": "~/Workspace/alpha/src", "session": "session-1"}),
+        )
+        .await,
+    );
+    let only_alpha = record(
+        &ok(
+            &client,
+            "search",
+            json!({"query": "linker", "project": "alpha", "cwd": "~/Workspace/alpha"}),
+        )
+        .await,
+    );
+
+    assert_eq!(from_alpha[0]["id"], beta_note);
+    assert_eq!(from_alpha[0]["project"], "beta");
+    assert_eq!(only_alpha, json!([]));
+}

@@ -953,3 +953,28 @@ async fn records_after_the_handoff_still_need_one_when_the_session_ends() {
 
     assert_eq!(handoff(&api, "session-1").await["needs_handoff"], true);
 }
+
+#[tokio::test]
+async fn search_from_an_ambiguous_folder_covers_every_project() {
+    let Some(server) = server().await else { return };
+    let api = api(&server).await;
+    api.project("alpha", "~/Workspace/shared").await;
+    api.project("beta", "~/Workspace/shared").await;
+    let gamma = api.project("gamma", "~/Workspace/gamma").await;
+    let added = api
+        .ok(
+            "/api/v1/add",
+            json!({"kind": "note", "project": gamma, "title": "linker cc missing"}),
+        )
+        .await;
+
+    let hits = api
+        .ok(
+            "/api/v1/search",
+            json!({"query": "linker", "cwd": "~/Workspace/shared", "session": "s-1"}),
+        )
+        .await;
+
+    assert_eq!(hits[0]["id"], added["id"]);
+    assert_eq!(hits[0]["project"], "gamma");
+}

@@ -139,7 +139,7 @@ async fn search(
     Extension(principal): Extension<Principal>,
     ApiJson(params): ApiJson<SearchParams>,
 ) -> Result<Response, ApiError> {
-    let ctx = caller(&principal, &params.hook, params.project.clone());
+    let ctx = caller(&principal, &params.hook, ProjectArg::FromContext);
     Ok(Json(state.ops.search(&ctx, params).await?).into_response())
 }
 

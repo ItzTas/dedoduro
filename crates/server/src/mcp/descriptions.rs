@@ -21,8 +21,7 @@ pub const HISTORY: &str = "A record's versions and events.";
 
 pub const LIST: &str = "List records by project, kind, path (like ls), status category, tags or period. view report with since builds the project's report.";
 
-pub const SEARCH: &str =
-    "Ranked search of titles, bodies, error messages and refs (SEI numbers, uuids, commits).";
+pub const SEARCH: &str = "Ranked search of titles, bodies, error messages and refs (SEI numbers, uuids, commits) across every project, or only in project.";
 
 pub const DELETE: &str = "Delete a record once the owner confirms.";
 

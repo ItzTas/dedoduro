@@ -253,14 +253,19 @@ async fn error_hit_carries_working_solution() {
 }
 
 #[tokio::test]
-async fn searches_all_projects_by_default_and_names_project() {
+async fn searches_all_projects_by_default_from_inside_a_project_and_names_project() {
     let Some((_db, store)) = setup().await else {
         return;
     };
     for name in ["alpha", "beta"] {
         add(
             &store,
-            json!({"kind": "project", "project": "none", "title": name}),
+            json!({
+                "kind": "project",
+                "project": "none",
+                "title": name,
+                "refs": [{"kind": "path", "value": format!("~/Workspace/{name}")}]
+            }),
         )
         .await;
     }
@@ -275,12 +280,16 @@ async fn searches_all_projects_by_default_and_names_project() {
     )
     .await;
     let personal = note(&store, "Gargalo", "gargalo em casa").await;
+    let inside_alpha = CallContext {
+        cwd: Some("~/Workspace/alpha/src".to_string()),
+        ..ctx()
+    };
 
-    let everywhere = search(&store, query("gargalo")).await;
+    let everywhere = store.search(&inside_alpha, query("gargalo")).await.unwrap();
     let only_alpha = search(
         &store,
         SearchQuery {
-            project: ProjectArg::Named("alpha".to_string()),
+            project: Some(ProjectArg::Named("alpha".to_string())),
             ..query("gargalo")
         },
     )

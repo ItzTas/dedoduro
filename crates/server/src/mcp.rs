@@ -273,7 +273,7 @@ impl Diary {
         Parameters(params): Parameters<SearchParams>,
         extensions: Extensions,
     ) -> Result<String, Failure> {
-        let ctx = context(&extensions, &params.hook, params.project.clone())?;
+        let ctx = context(&extensions, &params.hook, ProjectArg::FromContext)?;
         encode(&self.ops.search(&ctx, params).await?)
     }
 

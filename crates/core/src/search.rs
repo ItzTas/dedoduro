@@ -20,7 +20,7 @@ const SNIPPET_LEAD: usize = 40;
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchQuery {
     pub query: String,
-    pub project: ProjectArg,
+    pub project: Option<ProjectArg>,
     pub kind: Option<String>,
     pub tags: Vec<Tag>,
     pub since: Option<OffsetDateTime>,
@@ -34,7 +34,7 @@ impl Default for SearchQuery {
     fn default() -> Self {
         Self {
             query: String::new(),
-            project: ProjectArg::FromContext,
+            project: None,
             kind: None,
             tags: Vec::new(),
             since: None,
@@ -214,7 +214,10 @@ impl Store {
                 "query must not be empty".to_string(),
             ));
         }
-        let scope = self.scope(ctx, &search.project).await?;
+        let scope = match &search.project {
+            Some(arg) => self.scope(ctx, arg).await?,
+            None => Scope::Everywhere,
+        };
         let limit = search.limit.clamp(1, LIST_LIMIT as u32) as usize;
         let txn = self.db.begin().await?;
         txn.execute_raw(sql(
