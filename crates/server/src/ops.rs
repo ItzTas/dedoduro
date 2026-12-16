@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use time::OffsetDateTime;
 
+pub const NO_SESSION_RECORD: &str = "this session has no record: the folder is in no project";
+
 #[derive(Debug)]
 pub enum Fault {
     Core(CoreError),

@@ -1,4 +1,4 @@
-use crate::ops::Fault;
+use crate::ops::{Fault, NO_SESSION_RECORD};
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request};
@@ -68,8 +68,7 @@ impl From<Fault> for ApiError {
             Fault::NoSessionRecord => Self::new(
                 StatusCode::NOT_FOUND,
                 "not_found",
-                "the session record does not exist yet (the dedoduro plugin opens it when the session starts)"
-                    .to_string(),
+                NO_SESSION_RECORD.to_string(),
                 json!({}),
             ),
         }

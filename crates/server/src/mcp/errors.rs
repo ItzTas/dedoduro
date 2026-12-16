@@ -1,4 +1,4 @@
-use crate::ops::Fault;
+use crate::ops::{Fault, NO_SESSION_RECORD};
 use dedoduro_core::error::CoreError;
 use dedoduro_core::ids::RecordId;
 use dedoduro_core::model::ErrorMatch;
@@ -47,7 +47,7 @@ impl Failure {
                 INTERNAL.to_string()
             }
             Self::NoSessionRecord => {
-                "not found: the session record does not exist yet (the dedoduro plugin opens it when the session starts)".to_string()
+                format!("not found: {NO_SESSION_RECORD}")
             }
             Self::Encode(error) => {
                 tracing::error!(%error, "cannot encode a tool answer");

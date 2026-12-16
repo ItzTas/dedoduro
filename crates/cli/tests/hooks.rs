@@ -338,9 +338,10 @@ fn session_start_without_a_login_says_so() {
 }
 
 fn needing_handoff(server: &Server, session: &str) {
+    server.project("alpha", "~/alpha");
     server.post(
         "/api/v1/session/start",
-        json!({"session": session, "cwd": "~/elsewhere", "level": "off"}),
+        json!({"session": session, "cwd": "~/alpha", "level": "off"}),
     );
     server.advance(10);
     server.post(

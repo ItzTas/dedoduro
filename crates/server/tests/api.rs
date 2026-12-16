@@ -562,21 +562,43 @@ async fn session_start_defaults_to_the_minimal_panel() {
 }
 
 #[tokio::test]
-async fn session_start_in_folder_without_project_uses_the_personal_diary() {
+async fn session_start_outside_projects_creates_no_record() {
     let Some(server) = server().await else { return };
     let api = api(&server).await;
     api.project("alpha", "~/Workspace/alpha").await;
 
-    let started = api.start("session-1", "~/Elsewhere", "minimal").await;
-
-    assert_eq!(started["project"], Value::Null);
-    assert_eq!(started["project_id"], Value::Null);
-    assert_eq!(started["panel"], "");
-    let record = api
-        .ok("/api/v1/get", json!({"id": started["record"]}))
+    let elsewhere = api.start("session-1", "~/Elsewhere", "minimal").await;
+    let nowhere = api
+        .ok("/api/v1/session/start", json!({"session": "session-2"}))
         .await;
-    assert_eq!(record["project"], Value::Null);
-    assert_eq!(record["version"]["status"], "open");
+    note_from(&api, "session-1").await;
+
+    for started in [&elsewhere, &nowhere] {
+        assert_eq!(started["record"], Value::Null);
+        assert_eq!(started["project"], Value::Null);
+        assert_eq!(started["project_id"], Value::Null);
+        assert_eq!(started["panel"], "");
+    }
+    let current = api
+        .refused(
+            "/api/v1/get",
+            json!({"id": "current", "session": "session-1"}),
+            404,
+        )
+        .await;
+    assert_eq!(error_code(&current), "not_found");
+    assert_eq!(
+        current["message"],
+        "this session has no record: the folder is in no project"
+    );
+    let sessions = api
+        .ok(
+            "/api/v1/list",
+            json!({"project": "none", "kind": "session"}),
+        )
+        .await;
+    assert_eq!(sessions["items"], json!([]));
+    assert_eq!(handoff(&api, "session-1").await["needs_handoff"], false);
 }
 
 #[tokio::test]
@@ -590,6 +612,7 @@ async fn session_start_in_ambiguous_folder_lists_candidates() {
         .start("session-1", "~/Workspace/shared", "minimal")
         .await;
 
+    assert_eq!(started["record"], Value::Null);
     assert_eq!(started["project"], Value::Null);
     assert_eq!(started["project_id"], Value::Null);
     let panel = started["panel"].as_str().unwrap();
@@ -598,23 +621,11 @@ async fn session_start_in_ambiguous_folder_lists_candidates() {
 }
 
 #[tokio::test]
-async fn session_start_without_a_folder_uses_the_personal_diary() {
-    let Some(server) = server().await else { return };
-    let api = api(&server).await;
-
-    let started = api
-        .ok("/api/v1/session/start", json!({"session": "session-1"}))
-        .await;
-
-    assert_eq!(started["project"], Value::Null);
-    assert_eq!(started["panel"], "");
-}
-
-#[tokio::test]
 async fn session_end_closes_the_record() {
     let Some(server) = server().await else { return };
     let api = api(&server).await;
-    let started = api.start("session-1", "~/Elsewhere", "off").await;
+    api.project("alpha", "~/Workspace/alpha").await;
+    let started = api.start("session-1", "~/Workspace/alpha", "off").await;
     server.advance(600);
     let expected = server.now().format(&Rfc3339).unwrap();
 
@@ -636,10 +647,11 @@ async fn session_end_closes_the_record() {
 async fn session_start_reopens_a_closed_session() {
     let Some(server) = server().await else { return };
     let api = api(&server).await;
-    let started = api.start("session-1", "~/Elsewhere", "off").await;
+    api.project("alpha", "~/Workspace/alpha").await;
+    let started = api.start("session-1", "~/Workspace/alpha", "off").await;
     api.ok("/api/v1/session/session-1/end", json!({})).await;
 
-    let resumed = api.start("session-1", "~/Elsewhere", "off").await;
+    let resumed = api.start("session-1", "~/Workspace/alpha", "off").await;
 
     assert_eq!(resumed["record"], started["record"]);
     let record = api
@@ -679,7 +691,8 @@ async fn note_from(api: &Api<'_>, session: &str) {
 async fn handoff_needed_after_new_records() {
     let Some(server) = server().await else { return };
     let api = api(&server).await;
-    let started = api.start("session-1", "~/Elsewhere", "off").await;
+    api.project("alpha", "~/Workspace/alpha").await;
+    let started = api.start("session-1", "~/Workspace/alpha", "off").await;
     server.advance(10);
     assert_eq!(handoff(&api, "session-1").await["needs_handoff"], false);
     note_from(&api, "session-1").await;
@@ -704,7 +717,8 @@ async fn handoff_needed_after_new_records() {
 async fn handoff_not_needed_when_body_is_newer() {
     let Some(server) = server().await else { return };
     let api = api(&server).await;
-    let started = api.start("session-1", "~/Elsewhere", "off").await;
+    api.project("alpha", "~/Workspace/alpha").await;
+    let started = api.start("session-1", "~/Workspace/alpha", "off").await;
     server.advance(10);
     note_from(&api, "session-1").await;
     server.advance(10);
@@ -724,7 +738,8 @@ async fn handoff_not_needed_when_body_is_newer() {
 async fn handoff_not_needed_without_records_or_session() {
     let Some(server) = server().await else { return };
     let api = api(&server).await;
-    api.start("session-1", "~/Elsewhere", "off").await;
+    api.project("alpha", "~/Workspace/alpha").await;
+    api.start("session-1", "~/Workspace/alpha", "off").await;
     note_from(&api, "session-2").await;
 
     assert_eq!(handoff(&api, "session-1").await["needs_handoff"], false);
@@ -912,7 +927,8 @@ async fn tokens_lists_labels_without_hashes() {
 async fn ending_a_session_does_not_count_as_a_handoff() {
     let Some(server) = server().await else { return };
     let api = api(&server).await;
-    let started = api.start("session-1", "~/Elsewhere", "off").await;
+    api.project("alpha", "~/Workspace/alpha").await;
+    let started = api.start("session-1", "~/Workspace/alpha", "off").await;
     server.advance(10);
     note_from(&api, "session-1").await;
     server.advance(10);
@@ -935,7 +951,8 @@ async fn ending_a_session_does_not_count_as_a_handoff() {
 async fn records_after_the_handoff_still_need_one_when_the_session_ends() {
     let Some(server) = server().await else { return };
     let api = api(&server).await;
-    let started = api.start("session-1", "~/Elsewhere", "off").await;
+    api.project("alpha", "~/Workspace/alpha").await;
+    let started = api.start("session-1", "~/Workspace/alpha", "off").await;
     server.advance(10);
     let record = api
         .ok("/api/v1/get", json!({"id": started["record"]}))

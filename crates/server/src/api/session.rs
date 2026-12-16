@@ -26,7 +26,7 @@ pub(super) struct StartParams {
 
 #[derive(Serialize)]
 pub(super) struct Started {
-    record: RecordId,
+    record: Option<RecordId>,
     project: Option<String>,
     project_id: Option<RecordId>,
     panel: String,
@@ -85,7 +85,7 @@ async fn panel_for(
 ) -> Result<(Option<String>, String), ApiError> {
     match place {
         Place::Diary => Ok((None, String::new())),
-        Place::Unclear(reason) => Ok((None, format!("{reason}; the personal diary is in use"))),
+        Place::Unclear(reason) => Ok((None, reason.clone())),
         Place::Project(id) => {
             let panel = state.store.panel(*id, session).await?;
             let text = render(&panel, level);
@@ -107,20 +107,21 @@ pub(super) async fn start(
     };
     let ctx = caller(&principal, &hook, ProjectArg::FromContext);
     let place = locate(&state, &ctx).await?;
-    let target = match &place {
-        Place::Project(id) => ProjectArg::Id(*id),
-        Place::Diary | Place::Unclear(_) => ProjectArg::None,
-    };
-    let record = state
-        .store
-        .start_session(&ctx, &params.session, target)
-        .await?;
-    let (project, panel) =
-        panel_for(&state, &place, Some(&params.session), params.level.into()).await?;
     let project_id = match place {
         Place::Project(id) => Some(id),
         Place::Diary | Place::Unclear(_) => None,
     };
+    let record = match project_id {
+        Some(project) => Some(
+            state
+                .store
+                .start_session(&ctx, &params.session, project)
+                .await?,
+        ),
+        None => None,
+    };
+    let (project, panel) =
+        panel_for(&state, &place, Some(&params.session), params.level.into()).await?;
     Ok(Json(Started {
         record,
         project,

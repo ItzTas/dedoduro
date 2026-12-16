@@ -32,7 +32,7 @@ impl Store {
         &self,
         ctx: &CallContext,
         session: &str,
-        project: ProjectArg,
+        project: RecordId,
     ) -> Result<RecordId, CoreError> {
         if let Some(id) = self.session_record(session).await? {
             self.reopen_session(ctx, id).await?;
@@ -45,7 +45,7 @@ impl Store {
         };
         let input = NewRecord {
             kind: "session".to_string(),
-            project,
+            project: ProjectArg::Id(project),
             path: None,
             name: None,
             title: None,

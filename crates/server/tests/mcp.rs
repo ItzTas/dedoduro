@@ -301,9 +301,9 @@ async fn edit_current_targets_the_session_record() {
         json!({"id": "current", "base_version": RecordId::new().to_string(), "body": "x", "session": "session-9"}),
     )
     .await;
-    assert!(
-        missing.contains("session record does not exist yet"),
-        "{missing}"
+    assert_eq!(
+        missing,
+        "not found: this session has no record: the folder is in no project"
     );
     let added = ok(
         &client,
