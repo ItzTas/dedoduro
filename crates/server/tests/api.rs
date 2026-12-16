@@ -883,8 +883,8 @@ async fn pending_routes_answer_the_error_envelope() {
     assert_eq!(error_code(&json(&pending)), "not_found");
     assert_eq!(bad_path.status, 400);
     assert_eq!(error_code(&json(&bad_path)), "invalid_argument");
-    assert!(revoke.status >= 400);
-    assert!(json(&revoke)["error"].is_string());
+    assert_eq!(revoke.status, 400, "{}", revoke.body);
+    assert_eq!(error_code(&json(&revoke)), "invalid_argument");
     assert!(json(&revoke)["detail"].is_object());
 }
 
