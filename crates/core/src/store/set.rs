@@ -5,7 +5,9 @@ use super::{
 use crate::entity::{record_current, record_refs, record_tags, records};
 use crate::ids::RecordId;
 use crate::model::{ProjectArg, Reference, Tag};
-use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, EntityTrait, FromQueryResult, QueryFilter, QueryOrder,
+};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -176,10 +178,38 @@ async fn project(
             "a project does not belong to another project".to_string(),
         ));
     }
+    if record.kind == "comment" {
+        return Err(CoreError::InvalidArgument(
+            "a comment stays in the project of the record it comments on".to_string(),
+        ));
+    }
     let target = resolve_project(&writer.txn, ctx, arg).await?;
     if target == record.project {
         return Ok(());
     }
+    move_to(writer, record, target).await?;
+    let comments = records::Model::find_by_statement(sql(
+        "WITH RECURSIVE tree AS (
+           SELECT from_id FROM links WHERE to_id = $1 AND kind = 'comments_on'
+           UNION
+           SELECT l.from_id FROM links l JOIN tree t ON l.to_id = t.from_id WHERE l.kind = 'comments_on'
+         )
+         SELECT r.* FROM records r JOIN tree ON tree.from_id = r.id ORDER BY r.id FOR UPDATE OF r",
+        vec![record.id.into()],
+    ))
+    .all(&writer.txn)
+    .await?;
+    for comment in comments {
+        move_to(writer, &comment, target).await?;
+    }
+    Ok(())
+}
+
+async fn move_to(
+    writer: &Writer,
+    record: &records::Model,
+    target: Option<Uuid>,
+) -> Result<(), CoreError> {
     let current = record_current::Entity::find_by_id(record.id)
         .one(&writer.txn)
         .await?

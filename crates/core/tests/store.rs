@@ -382,6 +382,15 @@ async fn frozen_record_refuses_edit_tags_and_refs_but_takes_pin_comment_and_link
     assert_eq!(actions, vec!["freeze", "pin"]);
 }
 
+async fn comment(store: &Store, on: RecordId, body: &str) -> RecordId {
+    add(
+        store,
+        json!({"kind": "comment", "body": body, "links": [{"kind": "comments_on", "to": on.to_string()}]}),
+    )
+    .await
+    .id
+}
+
 #[tokio::test]
 async fn set_project_moves_record_and_event_keeps_origin() {
     let Some((_db, store)) = setup().await else {
@@ -394,37 +403,77 @@ async fn set_project_moves_record_and_event_keeps_origin() {
         json!({"kind": "note", "project": origin.to_string(), "body": "moves"}),
     )
     .await;
+    let comment = comment(&store, note.id, "a comment").await;
+    let reply = self::comment(&store, comment, "a reply").await;
+    let stays = add(
+        &store,
+        json!({"kind": "note", "project": origin.to_string(), "body": "stays"}),
+    )
+    .await;
+    let unrelated = self::comment(&store, stays.id, "stays too").await;
 
     store
         .set(&ctx(), note.id, SetChange::Project(ProjectArg::Id(target)))
         .await
         .unwrap();
+    let refused = store
+        .set(&ctx(), comment, SetChange::Project(ProjectArg::Id(origin)))
+        .await
+        .unwrap_err();
 
     let view = store.get(note.id).await.unwrap();
     assert_eq!(view.project, Some(target));
     assert_eq!(view.version.id, note.version);
-    let history = store.history(note.id).await.unwrap();
-    assert_eq!(
-        events(&history),
-        vec![(
-            "project".to_string(),
-            Some(json!({"old": origin.to_string()}))
-        )]
+    let moved_event = vec![(
+        "project".to_string(),
+        Some(json!({"old": origin.to_string()})),
+    )];
+    for id in [note.id, comment, reply] {
+        assert_eq!(store.get(id).await.unwrap().project, Some(target));
+        assert_eq!(events(&store.history(id).await.unwrap()), moved_event);
+    }
+    assert_eq!(store.get(unrelated).await.unwrap().project, Some(origin));
+    assert!(
+        matches!(refused, CoreError::InvalidArgument(_)),
+        "{refused:?}"
     );
-    let listed = store
-        .list(
-            &ctx(),
-            ListQuery {
-                project: ProjectArg::Id(target),
-                ..ListQuery::default()
-            },
-        )
+    let in_target = |kind: Option<&str>| ListQuery {
+        project: ProjectArg::Id(target),
+        kind: kind.map(str::to_string),
+        ..ListQuery::default()
+    };
+    let listed = store.list(&ctx(), in_target(None)).await.unwrap();
+    let comments = store
+        .list(&ctx(), in_target(Some("comment")))
         .await
         .unwrap();
     assert_eq!(
         listed.items.iter().map(|item| item.id).collect::<Vec<_>>(),
         vec![note.id]
     );
+    assert_eq!(
+        comments
+            .items
+            .iter()
+            .map(|item| item.id)
+            .collect::<Vec<_>>(),
+        vec![reply, comment]
+    );
+}
+
+#[tokio::test]
+async fn comment_on_a_project_belongs_to_that_project() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let dedoduro = project(&store, "dedoduro").await;
+
+    let comment = comment(&store, dedoduro, "v2 deploy went fine").await;
+
+    assert_eq!(store.get(comment).await.unwrap().project, Some(dedoduro));
+    let view = store.get(dedoduro).await.unwrap();
+    assert_eq!(view.project, None);
+    assert_eq!(view.comments[0].id, comment);
 }
 
 #[tokio::test]

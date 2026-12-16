@@ -299,7 +299,11 @@ async fn comment_project<C: ConnectionTrait>(
         .iter()
         .find(|link| link.kind == "comments_on")
         .ok_or(CoreError::CommentWithoutTarget)?;
-    Ok(super::find_record(conn, target.to).await?.project)
+    let record = super::find_record(conn, target.to).await?;
+    if record.kind == "project" {
+        return Ok(Some(record.id));
+    }
+    Ok(record.project)
 }
 
 fn default_title(kind: &str, body: &str) -> Option<String> {
