@@ -158,7 +158,7 @@ fn schema_fields(kind: &KindDef) -> String {
     }
 }
 
-fn fields_of(kind: &KindDef) -> String {
+pub fn fields(kind: &KindDef) -> String {
     if kind.builtin
         && let Some(fields) = builtin_fields(&kind.name)
     {
@@ -171,7 +171,7 @@ fn invalid(kind: &KindDef, errors: Vec<String>) -> InvalidData {
     InvalidData {
         kind: kind.name.clone(),
         errors,
-        fields: fields_of(kind),
+        fields: fields(kind),
     }
 }
 

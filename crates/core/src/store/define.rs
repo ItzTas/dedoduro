@@ -144,7 +144,13 @@ async fn link_kind(
     to_kinds: Option<Vec<String>>,
 ) -> Result<(), CoreError> {
     check_name("link kind", &name)?;
-    for kind in from_kinds.iter().chain(to_kinds.iter()).flatten() {
+    let named: Vec<String> = from_kinds
+        .iter()
+        .chain(to_kinds.iter())
+        .flatten()
+        .cloned()
+        .collect();
+    for kind in &named {
         write::load_kind(&writer.txn, kind).await?;
     }
     let existing = link_kinds::Entity::find_by_id(name.as_str())
