@@ -2,10 +2,12 @@ use crate::admin::{TokenInfo, list_tokens};
 use crate::auth::protect;
 use crate::confirm;
 use crate::mcp::Diary;
+use crate::page::Refusal;
 use crate::passkey::{self, Passkeys};
-use axum::extract::State;
-use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::middleware::{Next, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use dedoduro_core::clock::Clock;
@@ -65,13 +67,35 @@ pub fn router(state: AppState) -> Router {
         .merge(confirm::api_routes())
         .route_service("/mcp", mcp)
         .fallback(not_found);
+    let ceremonies = passkey::routes()
+        .merge(confirm::public_routes())
+        .route_layer(from_fn_with_state(state.clone(), same_origin));
     Router::new()
         .route("/healthz", get(healthz))
         .route("/static/passkey.js", get(script))
-        .merge(passkey::routes())
-        .merge(confirm::public_routes())
+        .merge(ceremonies)
         .merge(protect(protected, state.clone()))
         .with_state(state)
+}
+
+fn cross_site(public_url: &Url, headers: &HeaderMap) -> bool {
+    if headers
+        .get("sec-fetch-site")
+        .is_some_and(|site| site == "cross-site")
+    {
+        return true;
+    }
+    headers.get(header::ORIGIN).is_some_and(|origin| {
+        origin.as_bytes() != public_url.origin().ascii_serialization().as_bytes()
+    })
+}
+
+async fn same_origin(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    if request.method() == Method::POST && cross_site(&state.public_url, request.headers()) {
+        return Refusal::new(StatusCode::FORBIDDEN, "cross-site requests are refused")
+            .into_response();
+    }
+    next.run(request).await
 }
 
 async fn not_found() -> StatusCode {

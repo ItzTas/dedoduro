@@ -37,13 +37,26 @@ async fn post(
     token: Option<&str>,
     body: Option<&Value>,
 ) -> Answer {
+    let headers = token
+        .map(|token| ("Authorization", format!("Bearer {token}")))
+        .into_iter()
+        .collect::<Vec<_>>();
+    post_with(address, path, &headers, body).await
+}
+
+async fn post_with(
+    address: SocketAddr,
+    path: &str,
+    headers: &[(&str, String)],
+    body: Option<&Value>,
+) -> Answer {
     let body = body.map(Value::to_string).unwrap_or_default();
     let mut request = format!(
         "POST {path} HTTP/1.1\r\nHost: dedoduro\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
         body.len()
     );
-    if let Some(token) = token {
-        request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
     }
     request.push_str("\r\n");
     request.push_str(&body);
@@ -789,6 +802,63 @@ async fn decline_button_declines_the_action() {
         "declined"
     );
     assert!(exists(&server, &id).await);
+}
+
+#[tokio::test]
+async fn cross_site_posts_are_refused() {
+    let Some(server) = server().await else { return };
+    let passkey = owner();
+    register(&server, &passkey).await;
+    let (code, _) = admin::passkey_code(server.db.connection(), &server.clock(), &origin())
+        .await
+        .unwrap();
+    let token = server.token("laptop").await;
+    let id = add_note(&server, token.expose(), "evidence").await;
+    let pending = pending_of(&api_delete(&server, token.expose(), &id).await);
+    let evil = [("Origin", "https://evil.example".to_string())];
+    let fetched = [("Sec-Fetch-Site", "cross-site".to_string())];
+    let same = [
+        ("Origin", PUBLIC_URL.to_string()),
+        ("Sec-Fetch-Site", "same-origin".to_string()),
+    ];
+    let start_path = format!("/confirm/{pending}/start");
+
+    let refused = [
+        post_with(
+            server.address,
+            &format!("/confirm/{pending}/decline"),
+            &evil,
+            None,
+        )
+        .await,
+        post_with(server.address, &start_path, &evil, Some(&json!({}))).await,
+        post_with(server.address, &start_path, &fetched, Some(&json!({}))).await,
+        post_with(
+            server.address,
+            "/passkey/register/start",
+            &evil,
+            Some(&json!({"code": code.expose()})),
+        )
+        .await,
+    ];
+    let waiting = state(&server, token.expose(), &pending).await;
+    let started = post_with(server.address, &start_path, &same, Some(&json!({}))).await;
+    let credential = sign(&passkey, &started);
+    let done = post_with(
+        server.address,
+        &format!("/confirm/{pending}/finish"),
+        &same,
+        Some(&serde_json::to_value(&credential).unwrap()),
+    )
+    .await;
+
+    for answer in &refused {
+        assert_eq!(answer.status, 403, "{}", answer.body);
+        assert_eq!(json(answer)["error"], "cross-site requests are refused");
+    }
+    assert_eq!(waiting["state"], "waiting");
+    assert_eq!(done.status, 200, "{}", done.body);
+    assert!(!exists(&server, &id).await);
 }
 
 #[tokio::test]
