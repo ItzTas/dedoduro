@@ -1,5 +1,6 @@
 use dedoduro_core::clock::system_clock;
 use dedodurod::app::{AppState, router};
+use sea_orm::DatabaseConnection;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -9,6 +10,7 @@ async fn healthz_answers_ok() {
     let address = listener.local_addr().unwrap();
     let app = router(AppState {
         clock: system_clock(),
+        database: DatabaseConnection::default(),
     });
     tokio::spawn(async move { axum::serve(listener, app).await });
 

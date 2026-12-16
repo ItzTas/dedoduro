@@ -1,0 +1,95 @@
+use crate::app::AppState;
+use axum::Router;
+use axum::extract::{Request, State};
+use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
+use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{Next, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
+use dedoduro_core::entity::tokens;
+use dedoduro_core::ids::TokenId;
+use sea_orm::prelude::Uuid;
+use sea_orm::sea_query::Expr;
+use sea_orm::{ColumnTrait, Condition, DbErr, EntityTrait, QueryFilter};
+use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
+
+pub const TOKEN_PREFIX: &str = "ddr_";
+const LAST_USED_INTERVAL: Duration = Duration::minutes(1);
+
+#[derive(Clone, Debug)]
+pub struct Principal {
+    pub token: TokenId,
+    pub label: String,
+}
+
+pub fn hash_token(token: &str) -> Vec<u8> {
+    Sha256::digest(token.as_bytes()).to_vec()
+}
+
+pub fn protect(router: Router<AppState>, state: AppState) -> Router<AppState> {
+    router.layer(from_fn_with_state(state, authenticate))
+}
+
+async fn authenticate(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
+    let Some(token) = bearer(request.headers()) else {
+        return unauthorized();
+    };
+    match principal(&state, token).await {
+        Ok(Some(principal)) => {
+            request.extensions_mut().insert(principal);
+            next.run(request).await
+        }
+        Ok(None) => unauthorized(),
+        Err(error) => {
+            tracing::error!(%error, "cannot check the token");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") || !token.starts_with(TOKEN_PREFIX) {
+        return None;
+    }
+    Some(token)
+}
+
+fn unauthorized() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(WWW_AUTHENTICATE, "Bearer")],
+        "unauthorized",
+    )
+        .into_response()
+}
+
+async fn principal(state: &AppState, token: &str) -> Result<Option<Principal>, DbErr> {
+    let found = tokens::Entity::find()
+        .filter(tokens::Column::Hash.eq(hash_token(token)))
+        .one(&state.database)
+        .await?;
+    let Some(found) = found.filter(|row| row.revoked_at.is_none()) else {
+        return Ok(None);
+    };
+    record_use(state, found.id).await?;
+    Ok(Some(Principal {
+        token: found.id.into(),
+        label: found.label,
+    }))
+}
+
+async fn record_use(state: &AppState, id: Uuid) -> Result<(), DbErr> {
+    let now: OffsetDateTime = (state.clock)();
+    let stale = Condition::any()
+        .add(tokens::Column::LastUsedAt.is_null())
+        .add(tokens::Column::LastUsedAt.lte(now - LAST_USED_INTERVAL));
+    tokens::Entity::update_many()
+        .col_expr(tokens::Column::LastUsedAt, Expr::value(now))
+        .filter(tokens::Column::Id.eq(id))
+        .filter(stale)
+        .exec(&state.database)
+        .await?;
+    Ok(())
+}

@@ -3,10 +3,12 @@ use clap::{Parser, Subcommand};
 use dedoduro_core::clock::system_clock;
 use dedoduro_core::database::connect;
 use dedoduro_core::migration::migrate;
+use dedodurod::admin::{create_token, list_tokens, revoke_token};
 use dedodurod::app::{AppState, router};
 use dedodurod::config::Config;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use time::format_description::well_known::Rfc3339;
 
 const DEFAULT_CONFIG_PATH: &str = "/etc/dedoduro/dedodurod.toml";
 
@@ -21,6 +23,23 @@ struct Cli {
 enum Command {
     Serve,
     Migrate,
+    Token {
+        #[command(subcommand)]
+        command: TokenCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum TokenCommand {
+    Create {
+        #[arg(long)]
+        label: String,
+    },
+    List,
+    Revoke {
+        #[arg(long)]
+        label: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -28,6 +47,7 @@ fn main() -> ExitCode {
     let result = match command.unwrap_or(Command::Serve) {
         Command::Serve => run_blocking(serve),
         Command::Migrate => run_blocking(migrate_only),
+        Command::Token { command } => run_blocking(|| token(command)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -45,6 +65,7 @@ where
 {
     tracing_subscriber::fmt()
         .json()
+        .with_writer(std::io::stderr)
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -81,8 +102,45 @@ async fn serve() -> anyhow::Result<()> {
     tracing::info!(bind = %config.bind, "listening");
     let app = router(AppState {
         clock: system_clock(),
+        database,
     });
     axum::serve(listener, app)
         .await
         .context("the server stopped")
+}
+
+async fn token(command: TokenCommand) -> anyhow::Result<()> {
+    let config = load_config()?;
+    let database = connect(&config.database_url).await?;
+    let clock = system_clock();
+    match command {
+        TokenCommand::Create { label } => {
+            let token = create_token(&database, &clock, &label).await?;
+            println!("{}", token.expose());
+        }
+        TokenCommand::Revoke { label } => revoke_token(&database, &clock, &label).await?,
+        TokenCommand::List => {
+            for token in list_tokens(&database).await? {
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    token.label,
+                    token.created_at.format(&Rfc3339)?,
+                    format_optional(token.last_used_at)?,
+                    if token.revoked_at.is_some() {
+                        "revoked"
+                    } else {
+                        "active"
+                    },
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn format_optional(moment: Option<time::OffsetDateTime>) -> anyhow::Result<String> {
+    match moment {
+        Some(moment) => Ok(moment.format(&Rfc3339)?),
+        None => Ok("never".to_owned()),
+    }
 }
