@@ -9,7 +9,7 @@ use dedoduro_core::errors::{DUPLICATE_THRESHOLD, find_duplicates, normalize_mess
 use dedoduro_core::ids::{RecordId, TokenId};
 use dedoduro_core::migration::migrate;
 use dedoduro_core::model::{Author, CallContext, NewRecord, ProjectArg, VersionPatch};
-use dedoduro_core::store::{LinkChange, Store, Written};
+use dedoduro_core::store::{LinkChange, SetChange, Store, Written};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
 use support::TestDb;
@@ -242,28 +242,29 @@ async fn edit_of_an_error_never_checks_for_duplicates() {
 }
 
 #[tokio::test]
-async fn different_errors_are_not_duplicates() {
+async fn corpus_pairs_are_classified_at_the_threshold() {
     let Some((db, _store)) = setup().await else {
         return;
     };
-    let mut report = Vec::new();
-    for block in PAIRS.split("\n\n") {
+    let mut classified = 0;
+    for block in PAIRS
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|block| !block.is_empty())
+    {
         let mut lines = block.lines();
         let verdict = lines.next().unwrap();
         let (left, right) = (lines.next().unwrap(), lines.next().unwrap());
         let score = similarity(&db, &normalize_message(left), &normalize_message(right)).await;
-        println!("{verdict:9} {score:.3} {}", &left[..left.len().min(60)]);
-        report.push((verdict == "same", score, left.to_string()));
-    }
-
-    assert_eq!(report.len(), 20);
-    for (same, score, left) in report {
         assert_eq!(
             score >= DUPLICATE_THRESHOLD,
-            same,
-            "score {score} for {left}"
+            verdict == "same",
+            "{verdict} pair scored {score}: {left}"
         );
+        classified += 1;
     }
+
+    assert_eq!(classified, 20);
 }
 
 #[tokio::test]
@@ -356,4 +357,83 @@ async fn seen_again_counts_logs() {
     let (count, last) = seen(db.connection(), error).await.unwrap();
     assert_eq!(count, 2);
     assert_eq!(last, Some(datetime!(2026-12-14 18:30 UTC)));
+}
+
+#[tokio::test]
+async fn error_title_defaults_to_the_first_line_of_the_message() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let error = add_error(&store, "linker `cc` not found\nnote: in the build script").await;
+
+    let view = store.get(error).await.unwrap();
+    assert_eq!(view.version.title.as_deref(), Some("linker `cc` not found"));
+
+    let patch: VersionPatch =
+        serde_json::from_value(json!({"data": {"message": "disk quota exceeded"}})).unwrap();
+    store
+        .edit(&ctx(), error, view.version.id, patch)
+        .await
+        .unwrap();
+    let edited = store.get(error).await.unwrap();
+    assert_eq!(edited.version.title.as_deref(), Some("disk quota exceeded"));
+}
+
+#[tokio::test]
+async fn untitled_working_solution_is_listed_by_the_first_line_of_its_body() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let error = add_error(&store, "linker `cc` not found").await;
+    let solution = add(
+        &store,
+        json!({"kind": "solution", "project": "none", "status": "works", "body": "install base-devel\nthen retry"}),
+    )
+    .await
+    .id;
+    solve(&store, solution, error).await;
+
+    let refused = duplicate_matches(
+        store
+            .add(
+                &ctx(),
+                record(json!({"kind": "error", "project": "none", "data": {"message": "linker `cc` not found"}})),
+            )
+            .await,
+    );
+
+    assert_eq!(refused[0].working_solutions, vec!["install base-devel"]);
+}
+
+#[tokio::test]
+async fn frozen_error_keeps_its_status_and_version() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let error = add_error(&store, "linker `cc` not found").await;
+    let before = store.get(error).await.unwrap().version.id;
+    store.set(&ctx(), error, SetChange::Freeze).await.unwrap();
+    let solution = add_solution(&store, "install base-devel", "works").await;
+
+    solve(&store, solution, error).await;
+
+    let after = store.get(error).await.unwrap();
+    assert_eq!(after.version.id, before);
+    assert_eq!(after.version.status.as_deref(), Some("open"));
+}
+
+#[tokio::test]
+async fn distinct_applies_only_to_errors() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+
+    let log = add(
+        &store,
+        json!({"kind": "log", "project": "none", "distinct": true, "data": {"level": "info"}}),
+    )
+    .await;
+
+    let view = store.get(log.id).await.unwrap();
+    assert!(view.version.data.get("distinct").is_none());
 }

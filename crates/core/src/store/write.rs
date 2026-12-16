@@ -44,6 +44,7 @@ impl Store {
         let kind = load_kind(&writer.txn, &input.kind).await?;
         let mut data = input.data.clone();
         if input.distinct
+            && input.kind == "error"
             && let Some(fields) = data.as_object_mut()
         {
             fields.insert("distinct".to_string(), Value::Bool(true));
@@ -59,9 +60,10 @@ impl Store {
             None => None,
         };
         let body = writer.text(&input.body);
+        let data = writer.value(data);
         let title = writer
             .optional(input.title.as_deref())
-            .or_else(|| default_title(&input.kind, &body));
+            .or_else(|| default_title(&input.kind, &body, &data));
         let mut draft = Draft {
             path: writer.optional(path.as_deref()),
             name: writer.optional(input.name.as_deref()),
@@ -69,7 +71,7 @@ impl Store {
             status: input.status,
             type_name: writer.optional(input.r#type.as_deref()),
             body,
-            data: writer.value(data),
+            data,
         };
         reject_duplicate_error(&writer, &input.kind, &draft.data).await?;
         let argument = draft.type_name.take();
@@ -209,9 +211,9 @@ pub(crate) async fn revise(
     draft.title = match patch.title {
         Some(title) => writer
             .optional(title.as_deref())
-            .or_else(|| default_title(&record.kind, &draft.body)),
-        None if previous.title == default_title(&record.kind, &previous.body) => {
-            default_title(&record.kind, &draft.body)
+            .or_else(|| default_title(&record.kind, &draft.body, &draft.data)),
+        None if previous.title == default_title(&record.kind, &previous.body, &previous.data) => {
+            default_title(&record.kind, &draft.body, &draft.data)
         }
         None => previous.title.clone(),
     };
@@ -346,10 +348,22 @@ async fn comment_project<C: ConnectionTrait>(
     Ok(record.project)
 }
 
-fn default_title(kind: &str, body: &str) -> Option<String> {
-    if kind != "document" {
-        return None;
+fn default_title(kind: &str, body: &str, data: &Value) -> Option<String> {
+    match kind {
+        "document" => first_heading(body),
+        "error" => first_line(data.get("message").and_then(Value::as_str)?),
+        _ => None,
     }
+}
+
+fn first_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
+}
+
+fn first_heading(body: &str) -> Option<String> {
     body.lines()
         .find_map(|line| line.strip_prefix("# "))
         .map(|heading| heading.trim().to_string())
