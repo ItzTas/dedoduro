@@ -15,6 +15,7 @@ pub enum Command {
         #[arg(long)]
         label: Option<String>,
     },
+    Logout,
     Auth {
         #[command(subcommand)]
         command: AuthCommand,

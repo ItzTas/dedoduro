@@ -36,6 +36,27 @@ fn auth_header_json_prints_the_headers_object() {
 }
 
 #[test]
+fn logout_deletes_the_stored_token() {
+    let sandbox = Sandbox::logged_in(OFFLINE, "ddr_secret");
+
+    let outcome = sandbox.run(&["logout"], "");
+
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, format!("Logged out of {OFFLINE}\n"));
+    assert_eq!(stored_token(&sandbox, OFFLINE), None);
+}
+
+#[test]
+fn logout_without_a_login_says_so() {
+    let sandbox = Sandbox::new();
+
+    let outcome = sandbox.run(&["logout"], "");
+
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "Not logged in\n");
+}
+
+#[test]
 fn auth_header_without_a_token_fails() {
     let sandbox = Sandbox::new();
 

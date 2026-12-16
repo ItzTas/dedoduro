@@ -53,6 +53,7 @@ pub fn hook(agent: HookAgent, context: &Context, streams: &mut Streams) {
 pub fn execute(command: Command, context: &Context, streams: &mut Streams) -> anyhow::Result<()> {
     match command {
         Command::Login { server, label } => login(context, streams, server, label),
+        Command::Logout => logout(context, streams),
         Command::Auth {
             command: AuthCommand::Header { json },
         } => auth_header(context, streams, json),
@@ -135,6 +136,16 @@ fn login(
     }
     config.save(context.dirs)?;
     writeln!(streams.stdout, "Logged in to {server}")?;
+    Ok(())
+}
+
+fn logout(context: &Context, streams: &mut Streams) -> anyhow::Result<()> {
+    let Some(config) = Config::load(context.dirs)? else {
+        writeln!(streams.stdout, "Not logged in")?;
+        return Ok(());
+    };
+    context.store.delete(&config.server)?;
+    writeln!(streams.stdout, "Logged out of {}", config.server)?;
     Ok(())
 }
 
