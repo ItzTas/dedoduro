@@ -5,12 +5,15 @@ use dedoduro_core::database::connect;
 use dedoduro_core::ids::PendingId;
 use dedoduro_core::migration::migrate;
 use dedodurod::admin::{confirm, create_token, list_tokens, passkey_code, revoke_token};
-use dedodurod::app::{AppState, router};
+use dedodurod::app::AppState;
 use dedodurod::config::Config;
+use dedodurod::serve::serve as serve_until;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 use time::format_description::well_known::Rfc3339;
 
+const DRAIN_TIME: Duration = Duration::from_secs(10);
 const DEFAULT_CONFIG_PATH: &str = "/etc/dedoduro/dedodurod.toml";
 
 #[derive(Parser)]
@@ -139,9 +142,8 @@ async fn serve() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("cannot bind {}", config.bind))?;
     tracing::info!(bind = %config.bind, "listening");
-    let app = router(AppState::new(system_clock(), database, config.public_url));
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+    let state = AppState::new(system_clock(), database, config.public_url);
+    serve_until(listener, state, shutdown_signal(), DRAIN_TIME)
         .await
         .context("the server stopped")
 }

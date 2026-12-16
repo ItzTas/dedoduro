@@ -8,3 +8,4 @@ mod mcp;
 mod ops;
 mod page;
 mod passkey;
+pub mod serve;

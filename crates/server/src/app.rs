@@ -18,6 +18,7 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use sea_orm::DatabaseConnection;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
 #[derive(Clone)]
@@ -28,6 +29,7 @@ pub struct AppState {
     pub(crate) store: Arc<Store>,
     pub(crate) passkeys: Arc<Passkeys>,
     pub(crate) ops: Ops,
+    pub(crate) shutdown: CancellationToken,
 }
 
 impl AppState {
@@ -40,7 +42,13 @@ impl AppState {
             clock,
             database,
             public_url,
+            shutdown: CancellationToken::new(),
         }
+    }
+
+    /// Cancelling this token ends the open MCP streams so the server can drain.
+    pub fn shutdown_token(&self) -> CancellationToken {
+        self.shutdown.clone()
     }
 }
 
@@ -65,7 +73,9 @@ pub fn router(state: AppState) -> Router {
     let mcp = StreamableHttpService::new(
         move || Ok(diary.clone()),
         Arc::new(LocalSessionManager::default()),
-        StreamableHttpServerConfig::default().with_allowed_hosts(mcp_hosts(&state.public_url)),
+        StreamableHttpServerConfig::default()
+            .with_allowed_hosts(mcp_hosts(&state.public_url))
+            .with_cancellation_token(state.shutdown.child_token()),
     );
     let protected = Router::new()
         .route("/api/v1/tokens", get(tokens))

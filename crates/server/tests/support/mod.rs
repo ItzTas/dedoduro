@@ -1,16 +1,22 @@
+#![allow(dead_code)]
+
 use dedoduro_core::clock::Clock;
 use dedoduro_core::migration::migrate;
 use dedoduro_core::secret::Secret;
 use dedoduro_test_support::TestDb;
 use dedodurod::admin;
 use dedodurod::app::{AppState, router};
+use dedodurod::serve::serve;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
 use time::OffsetDateTime;
 use time::macros::datetime;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 const START: OffsetDateTime = datetime!(2026-12-15 10:00 UTC);
 
@@ -49,6 +55,44 @@ pub async fn server_at(public_url: &str) -> Option<TestServer> {
         db,
         address,
         elapsed,
+    })
+}
+
+/// A server run through `dedodurod::serve::serve`: send on the channel to stop it.
+pub struct StoppableServer {
+    pub server: TestServer,
+    pub stop: oneshot::Sender<()>,
+    pub finished: JoinHandle<std::io::Result<()>>,
+}
+
+pub async fn stoppable_server(drain: Duration) -> Option<StoppableServer> {
+    let db = dedoduro_test_support::database().await?;
+    migrate(db.connection()).await.unwrap();
+    let elapsed = Arc::new(AtomicI64::new(0));
+    let state = AppState::new(
+        fixed_clock(elapsed.clone()),
+        db.connection().clone(),
+        PUBLIC_URL.parse().unwrap(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = oneshot::channel();
+    let finished = tokio::spawn(serve(
+        listener,
+        state,
+        async move {
+            stopped.await.ok();
+        },
+        drain,
+    ));
+    Some(StoppableServer {
+        server: TestServer {
+            db,
+            address,
+            elapsed,
+        },
+        stop,
+        finished,
     })
 }
 
