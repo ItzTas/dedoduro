@@ -418,7 +418,10 @@ async fn frozen_error_keeps_its_status_and_version() {
     };
     let error = add_error(&store, "linker `cc` not found").await;
     let before = store.get(error).await.unwrap().version.id;
-    store.set(&ctx(), error, SetChange::Freeze).await.unwrap();
+    store
+        .set(&ctx(), error, vec![SetChange::Freeze])
+        .await
+        .unwrap();
     let solution = add_solution(&store, "install base-devel", "works").await;
 
     solve(&store, solution, error).await;

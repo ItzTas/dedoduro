@@ -16,24 +16,27 @@ impl Store {
         &self,
         ctx: &CallContext,
         id: RecordId,
-        change: SetChange,
+        mut changes: Vec<SetChange>,
     ) -> Result<(), CoreError> {
+        changes.sort_by_key(|change| matches!(change, SetChange::Freeze));
         let mut writer = self.writer(ctx).await?;
         let record = lock_record(&writer.txn, id).await?;
-        match change {
-            SetChange::Pin(pinned) => {
-                flag(&writer, &record, "pinned", record.pinned, pinned).await?
+        for change in changes {
+            match change {
+                SetChange::Pin(pinned) => {
+                    flag(&writer, &record, "pinned", record.pinned, pinned).await?
+                }
+                SetChange::Freeze => flag(&writer, &record, "frozen", record.frozen, true).await?,
+                SetChange::Tags { add, remove } => {
+                    refuse_frozen(&record)?;
+                    tags(&mut writer, id, &add, &remove).await?;
+                }
+                SetChange::Refs { add, remove } => {
+                    refuse_frozen(&record)?;
+                    refs(&mut writer, id, &add, &remove).await?;
+                }
+                SetChange::Project(arg) => project(&writer, ctx, &record, &arg).await?,
             }
-            SetChange::Freeze => flag(&writer, &record, "frozen", record.frozen, true).await?,
-            SetChange::Tags { add, remove } => {
-                refuse_frozen(&record)?;
-                tags(&mut writer, id, &add, &remove).await?;
-            }
-            SetChange::Refs { add, remove } => {
-                refuse_frozen(&record)?;
-                refs(&mut writer, id, &add, &remove).await?;
-            }
-            SetChange::Project(arg) => project(&writer, ctx, &record, &arg).await?,
         }
         writer.commit().await?;
         Ok(())

@@ -335,7 +335,11 @@ async fn panel_shows_status_relations_pinned_and_counts() {
         .await;
     fixture
         .store
-        .set(&ctx(), note, dedoduro_core::store::SetChange::Pin(true))
+        .set(
+            &ctx(),
+            note,
+            vec![dedoduro_core::store::SetChange::Pin(true)],
+        )
         .await
         .unwrap();
     fixture

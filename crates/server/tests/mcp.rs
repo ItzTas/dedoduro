@@ -563,6 +563,36 @@ async fn mcp_answers_only_the_public_and_loopback_hosts() {
 }
 
 #[tokio::test]
+async fn set_applies_every_change_or_none() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+    let (evidence, _) = add_note(&client, "sent in SEI").await;
+    let (other, _) = add_note(&client, "draft").await;
+
+    ok(
+        &client,
+        "set",
+        json!({"id": evidence, "frozen": true, "pinned": true, "add_tags": ["sei:37101"]}),
+    )
+    .await;
+    let answer = refused(
+        &client,
+        "set",
+        json!({"id": other, "pinned": true, "add_tags": ["stage:draft"], "project": "nowhere"}),
+    )
+    .await;
+
+    let frozen = record(&ok(&client, "get", json!({"id": evidence})).await);
+    assert_eq!(frozen["frozen"], true);
+    assert_eq!(frozen["pinned"], true);
+    assert_eq!(frozen["tags"], json!(["sei:37101"]));
+    assert!(answer.contains("no project is named nowhere"), "{answer}");
+    let untouched = record(&ok(&client, "get", json!({"id": other})).await);
+    assert_eq!(untouched["pinned"], false);
+    assert_eq!(untouched["tags"], json!([]));
+}
+
+#[tokio::test]
 async fn unfinished_features_answer_not_available_yet() {
     let Some(server) = server().await else { return };
     let client = client(&server).await;

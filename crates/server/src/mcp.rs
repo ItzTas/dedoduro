@@ -470,9 +470,7 @@ impl Diary {
             )
             .into());
         }
-        for change in changes {
-            self.store.set(&ctx, id, change).await?;
-        }
+        self.store.set(&ctx, id, changes).await?;
         Ok(format!("updated: {id}"))
     }
 

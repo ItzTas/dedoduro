@@ -297,7 +297,7 @@ async fn frozen_record_refuses_edit_tags_and_refs_but_takes_pin_comment_and_link
     )
     .await;
     store
-        .set(&ctx(), evidence.id, SetChange::Freeze)
+        .set(&ctx(), evidence.id, vec![SetChange::Freeze])
         .await
         .unwrap();
 
@@ -314,10 +314,10 @@ async fn frozen_record_refuses_edit_tags_and_refs_but_takes_pin_comment_and_link
         .set(
             &ctx(),
             evidence.id,
-            SetChange::Tags {
+            vec![SetChange::Tags {
                 add: vec![tag("sent:yes")],
                 remove: Vec::new(),
-            },
+            }],
         )
         .await
         .unwrap_err();
@@ -325,15 +325,15 @@ async fn frozen_record_refuses_edit_tags_and_refs_but_takes_pin_comment_and_link
         .set(
             &ctx(),
             evidence.id,
-            SetChange::Refs {
+            vec![SetChange::Refs {
                 add: vec![reference("sei", "1")],
                 remove: Vec::new(),
-            },
+            }],
         )
         .await
         .unwrap_err();
     store
-        .set(&ctx(), evidence.id, SetChange::Pin(true))
+        .set(&ctx(), evidence.id, vec![SetChange::Pin(true)])
         .await
         .unwrap();
     let comment = add(
@@ -414,11 +414,19 @@ async fn set_project_moves_record_and_event_keeps_origin() {
     let unrelated = self::comment(&store, stays.id, "stays too").await;
 
     store
-        .set(&ctx(), note.id, SetChange::Project(ProjectArg::Id(target)))
+        .set(
+            &ctx(),
+            note.id,
+            vec![SetChange::Project(ProjectArg::Id(target))],
+        )
         .await
         .unwrap();
     let refused = store
-        .set(&ctx(), comment, SetChange::Project(ProjectArg::Id(origin)))
+        .set(
+            &ctx(),
+            comment,
+            vec![SetChange::Project(ProjectArg::Id(origin))],
+        )
         .await
         .unwrap_err();
 
@@ -870,7 +878,7 @@ async fn move_folder_with_frozen_record_changes_nothing() {
     )
     .await;
     store
-        .set(&ctx(), written[1].id, SetChange::Freeze)
+        .set(&ctx(), written[1].id, vec![SetChange::Freeze])
         .await
         .unwrap();
 
