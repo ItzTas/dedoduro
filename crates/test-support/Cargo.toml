@@ -1,0 +1,14 @@
+[package]
+name = "dedoduro-test-support"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+name = "dedoduro_test_support"
+
+[dependencies]
+sea-orm.workspace = true
+tokio.workspace = true
+url.workspace = true
+uuid.workspace = true
