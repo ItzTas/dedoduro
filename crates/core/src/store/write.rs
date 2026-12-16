@@ -2,7 +2,7 @@ use super::{
     CallContext, CoreError, Store, Writer, Written, links, lock_record, name_taken,
     resolve_project, sql,
 };
-use crate::entity::{kinds as kind_rows, record_versions, records, type_rules};
+use crate::entity::{kinds as kind_rows, record_current, record_versions, records, type_rules};
 use crate::errors;
 use crate::ids::{RecordId, VersionId};
 use crate::kinds::{self, KindDef};
@@ -12,6 +12,8 @@ use sea_orm::{ActiveModelTrait, ActiveValue::Set, ConnectionTrait, EntityTrait, 
 use sea_orm::{ColumnTrait, Condition, QueryOrder};
 use serde_json::Value;
 use uuid::Uuid;
+
+const COMPUTED_ERROR_STATUSES: [&str; 2] = ["open", "solved"];
 
 #[derive(Debug, Clone, PartialEq)]
 struct Draft {
@@ -153,6 +155,8 @@ impl Store {
         if current != base_version {
             return Err(CoreError::StaleVersion { current });
         }
+        let status = current_status(&writer, id).await?;
+        refuse_computed_error_status(&record, status.as_deref(), patch.status.as_deref())?;
         let version = revise(&mut writer, &record, patch).await?;
         if record.kind == "solution" {
             links::refresh_solved_errors(&mut writer, id).await?;
@@ -184,6 +188,14 @@ async fn reject_duplicate_error(
         return Ok(());
     }
     Err(CoreError::DuplicateError { matches })
+}
+
+async fn current_status(writer: &Writer, id: RecordId) -> Result<Option<String>, CoreError> {
+    let current = record_current::Entity::find_by_id(Uuid::from(id))
+        .one(&writer.txn)
+        .await?
+        .ok_or(CoreError::NotFound(id))?;
+    Ok(current.status)
 }
 
 fn current_version(record: &records::Model) -> Result<VersionId, CoreError> {
@@ -497,6 +509,25 @@ async fn settle_status<C: ConnectionTrait>(
         .next();
     draft.status = first.as_ref().map(|(name, _)| name.clone());
     Ok(first.and_then(|(_, category)| Category::parse(&category)))
+}
+
+fn refuse_computed_error_status(
+    record: &records::Model,
+    current: Option<&str>,
+    wanted: Option<&str>,
+) -> Result<(), CoreError> {
+    let Some(wanted) = wanted else {
+        return Ok(());
+    };
+    if record.kind != "error" || wanted == current.unwrap_or_default() {
+        return Ok(());
+    }
+    if !COMPUTED_ERROR_STATUSES.contains(&wanted) {
+        return Ok(());
+    }
+    Err(CoreError::InvalidArgument(format!(
+        "the server sets an error's {wanted} status from its solutions; edit may set ignored or a project status"
+    )))
 }
 
 #[cfg(test)]

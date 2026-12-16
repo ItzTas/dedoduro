@@ -11,8 +11,8 @@ use dedoduro_core::errors::{
 };
 use dedoduro_core::ids::{RecordId, TokenId};
 use dedoduro_core::migration::migrate;
-use dedoduro_core::model::{Author, CallContext, NewRecord, ProjectArg, VersionPatch};
-use dedoduro_core::store::{LinkChange, SetChange, Store, Written};
+use dedoduro_core::model::{Author, CallContext, Category, NewRecord, ProjectArg, VersionPatch};
+use dedoduro_core::store::{Definition, LinkChange, SetChange, Store, Written};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
 use support::TestDb;
@@ -445,4 +445,54 @@ async fn distinct_applies_only_to_errors() {
 
     let view = store.get(log.id).await.unwrap();
     assert!(view.version.data.get("distinct").is_none());
+}
+
+#[tokio::test]
+async fn edit_sets_ignored_or_a_project_status_but_never_open_or_solved() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let alpha = add(
+        &store,
+        json!({"kind": "project", "project": "none", "title": "alpha"}),
+    )
+    .await
+    .id;
+    store
+        .define(
+            &ctx(),
+            Definition::Status {
+                kind: "error".to_string(),
+                project: Some(alpha),
+                name: "investigating".to_string(),
+                category: Category::Active,
+            },
+        )
+        .await
+        .unwrap();
+    let error = add(
+        &store,
+        json!({"kind": "error", "project": "alpha", "data": {"message": "linker `cc` not found"}}),
+    )
+    .await
+    .id;
+
+    let mut refused = Vec::new();
+    for status in ["solved", "open"] {
+        set_status(&store, error, "investigating").await;
+        let view = store.get(error).await.unwrap();
+        let patch: VersionPatch = serde_json::from_value(json!({"status": status})).unwrap();
+        refused.push(store.edit(&ctx(), error, view.version.id, patch).await);
+    }
+    let investigating = status_of(&store, error).await;
+    set_status(&store, error, "ignored").await;
+
+    for answer in refused {
+        let Err(CoreError::InvalidArgument(message)) = answer else {
+            panic!("expected InvalidArgument, got {answer:?}");
+        };
+        assert!(message.contains("ignored"), "{message}");
+    }
+    assert_eq!(investigating, "investigating");
+    assert_eq!(status_of(&store, error).await, "ignored");
 }
