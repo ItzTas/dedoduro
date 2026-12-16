@@ -8,7 +8,7 @@ use dedoduro_core::ids::{RecordId, TokenId};
 use dedoduro_core::migration::migrate;
 use dedoduro_core::model::{Author, CallContext, NewRecord, ProjectArg, Reference, VersionPatch};
 use dedoduro_core::panel::{Limited, Panel, PanelLevel, render};
-use dedoduro_core::report::ReportFilter;
+use dedoduro_core::report::{Report, ReportFilter, ReportSession, render_markdown};
 use dedoduro_core::store::{LinkChange, Store};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
@@ -477,4 +477,87 @@ async fn report_filter_keeps_tagged_and_referenced_records() {
     assert_eq!(by_tag.errors_opened[0].title, "tagged failure");
     assert_eq!(by_ref.errors_opened.len(), 1);
     assert_eq!(by_ref.errors_opened[0].title, "referenced failure");
+}
+
+#[test]
+fn minimal_cuts_the_handoff_line_at_160_chars() {
+    let panel = Panel {
+        project: "alpha".to_string(),
+        handoff: Some("ã".repeat(300)),
+        ..Panel::default()
+    };
+
+    let line = render(&panel, PanelLevel::Minimal);
+
+    let expected = format!(
+        "alpha: {}... | 0 items need attention, use get(project)",
+        "ã".repeat(157)
+    );
+    assert_eq!(line, expected);
+}
+
+#[test]
+fn minimal_without_handoff_says_so() {
+    let panel = Panel {
+        project: "alpha".to_string(),
+        attention: 2,
+        ..Panel::default()
+    };
+
+    assert_eq!(
+        render(&panel, PanelLevel::Minimal),
+        "alpha: no handoff | 2 items need attention, use get(project)"
+    );
+}
+
+fn session(title: Option<&str>, handoff: &str) -> ReportSession {
+    ReportSession {
+        id: RecordId::new(),
+        title: title.map(str::to_string),
+        at: BASE,
+        handoff: handoff.to_string(),
+    }
+}
+
+fn empty_report() -> Report {
+    Report {
+        project: "alpha".to_string(),
+        since: BASE,
+        until: BASE + time::Duration::days(1),
+        sessions: Vec::new(),
+        errors_opened: Vec::new(),
+        errors_solved: Vec::new(),
+        decisions: Vec::new(),
+        tasks_done: Vec::new(),
+    }
+}
+
+#[test]
+fn untitled_session_shows_the_first_line_of_its_handoff() {
+    let report = Report {
+        sessions: vec![
+            session(None, "\n  migrated the schema \nnext: tests"),
+            session(Some("named"), "body"),
+            session(None, "  "),
+        ],
+        ..empty_report()
+    };
+
+    let markdown = render_markdown(&report);
+
+    assert!(markdown.contains(
+        "- 2026-12-15 10:00: migrated the schema\n  migrated the schema\n  next: tests\n"
+    ));
+    assert!(markdown.contains("- 2026-12-15 10:00: named\n  body\n"));
+    assert!(markdown.ends_with("- 2026-12-15 10:00\n"));
+}
+
+#[test]
+fn empty_report_says_nothing_was_recorded() {
+    assert!(render_markdown(&empty_report()).ends_with("\nNothing recorded in this period.\n"));
+    let report = Report {
+        sessions: vec![session(None, "")],
+        ..empty_report()
+    };
+    assert!(!render_markdown(&report).contains("Nothing recorded"));
 }

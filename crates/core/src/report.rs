@@ -25,7 +25,7 @@ pub struct ReportItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReportSession {
     pub id: RecordId,
-    pub title: String,
+    pub title: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     pub at: OffsetDateTime,
     pub handoff: String,
@@ -48,7 +48,7 @@ pub struct Report {
 #[derive(FromQueryResult)]
 struct Row {
     id: Uuid,
-    title: String,
+    title: Option<String>,
     at: OffsetDateTime,
     body: String,
 }
@@ -132,7 +132,7 @@ impl Store {
             query.filter("c.type = {}", type_name.to_string());
         }
         let statement = format!(
-            "SELECT r.id, COALESCE(c.title, c.name, '(untitled)') AS title, r.created_at AS at, v.body
+            "SELECT r.id, COALESCE(c.title, c.name) AS title, r.created_at AS at, v.body
              {FROM} WHERE {} ORDER BY r.created_at, r.id",
             query.sql()
         );
@@ -156,7 +156,7 @@ impl Store {
             category.to_string(),
         );
         let statement = format!(
-            "SELECT r.id, COALESCE(c.title, c.name, '(untitled)') AS title, max(rv.created_at) AS at, '' AS body
+            "SELECT r.id, COALESCE(c.title, c.name) AS title, max(rv.created_at) AS at, '' AS body
              {FROM} JOIN record_versions rv ON rv.record_id = r.id
              WHERE {} GROUP BY r.id, c.title, c.name ORDER BY at, r.id",
             query.sql()
@@ -171,10 +171,24 @@ fn items(rows: Vec<Row>) -> Vec<ReportItem> {
     rows.into_iter()
         .map(|row| ReportItem {
             id: row.id.into(),
-            title: row.title,
+            title: row.title.unwrap_or_else(|| "(untitled)".to_string()),
             at: row.at,
         })
         .collect()
+}
+
+fn first_line(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).find(|line| !line.is_empty())
+}
+
+impl Report {
+    fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
+            && self.errors_opened.is_empty()
+            && self.errors_solved.is_empty()
+            && self.decisions.is_empty()
+            && self.tasks_done.is_empty()
+    }
 }
 
 fn stamp(at: OffsetDateTime) -> String {
@@ -202,20 +216,26 @@ pub fn render_markdown(report: &Report) -> String {
         out.push_str("\n## Sessions\n");
     }
     for session in &report.sessions {
-        out.push_str(&format!("- {}: {}\n", stamp(session.at), session.title));
+        let title = session
+            .title
+            .as_deref()
+            .or_else(|| first_line(&session.handoff))
+            .map(|title| format!(": {title}"))
+            .unwrap_or_default();
+        out.push_str(&format!("- {}{title}\n", stamp(session.at)));
         for line in session
             .handoff
             .lines()
             .filter(|line| !line.trim().is_empty())
         {
-            out.push_str(&format!("  {}\n", line.trim_end()));
+            out.push_str(&format!("  {}\n", line.trim()));
         }
     }
     list(&mut out, "Errors opened", &report.errors_opened);
     list(&mut out, "Errors solved", &report.errors_solved);
     list(&mut out, "Decisions", &report.decisions);
     list(&mut out, "Tasks done", &report.tasks_done);
-    if out.matches("\n## ").count() == 0 {
+    if report.is_empty() {
         out.push_str("\nNothing recorded in this period.\n");
     }
     out
