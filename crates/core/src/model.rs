@@ -13,6 +13,23 @@ pub enum Category {
     Dropped,
 }
 
+impl Category {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Active => "active",
+            Self::Done => "done",
+            Self::Dropped => "dropped",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Open, Self::Active, Self::Done, Self::Dropped]
+            .into_iter()
+            .find(|category| category.as_str() == text)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Author {
     pub token: TokenId,
@@ -134,6 +151,8 @@ pub struct NewRecord {
     pub title: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
+    #[serde(default, rename = "type")]
+    pub r#type: Option<String>,
     #[serde(default)]
     pub body: String,
     #[serde(default = "empty_object")]
@@ -202,6 +221,8 @@ pub enum PathError {
     EmptySegment,
     #[error("path has a . or .. segment")]
     RelativeSegment,
+    #[error("the project root cannot be moved")]
+    Root,
 }
 
 pub fn normalize_path(path: &str) -> Result<Option<String>, PathError> {

@@ -14,6 +14,7 @@ clap = { version = "=4.6.10", features = ["derive"] }
 sea-orm = { version = "=2.0.4", default-features = false, features = ["macros", "runtime-tokio-rustls", "sqlx-postgres", "with-json", "with-uuid", "with-time"] }
 sea-orm-migration = { version = "=2.0.4", default-features = false, features = ["runtime-tokio-rustls", "sqlx-postgres", "with-json", "with-uuid", "with-time"] }
 jsonschema = { version = "=0.63.2", default-features = false }
+globset = { version = "=0.4.22", default-features = false }
 regex = "=1.13.2"
 sha2 = "=0.11.3"
 serde = { version = "=1.0.228", features = ["derive"] }

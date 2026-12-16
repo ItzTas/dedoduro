@@ -1,6 +1,6 @@
 use crate::ids::{PendingId, RecordId, VersionId};
 use crate::kinds::InvalidData;
-use crate::model::ErrorMatch;
+use crate::model::{ErrorMatch, PathError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -44,6 +44,12 @@ pub enum CoreError {
     PendingExpired(PendingId),
     #[error("pending action {0} was already decided")]
     PendingDecided(PendingId),
+    #[error(transparent)]
+    InvalidPath(#[from] PathError),
+    #[error("invalid argument: {0}")]
+    InvalidArgument(String),
+    #[error("a comment needs one comments_on link to the record it comments on")]
+    CommentWithoutTarget,
     #[error(transparent)]
     Db(#[from] sea_orm::DbErr),
 }

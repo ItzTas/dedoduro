@@ -1,0 +1,430 @@
+use super::{
+    CallContext, CoreError, Store, Writer, Written, links, lock_record, name_taken,
+    resolve_project, sql,
+};
+use crate::entity::{kinds as kind_rows, record_versions, records, type_rules};
+use crate::ids::{RecordId, VersionId};
+use crate::kinds::{self, KindDef};
+use crate::model::{Category, NewLink, NewRecord, VersionPatch, normalize_path};
+use globset::GlobBuilder;
+use sea_orm::{ActiveModelTrait, ActiveValue::Set, ConnectionTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, Condition, QueryOrder};
+use serde_json::Value;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq)]
+struct Draft {
+    path: Option<String>,
+    name: Option<String>,
+    title: Option<String>,
+    status: Option<String>,
+    type_name: Option<String>,
+    body: String,
+    data: Value,
+}
+
+impl Draft {
+    fn of(version: &record_versions::Model) -> Self {
+        Self {
+            path: version.path.clone(),
+            name: version.name.clone(),
+            title: version.title.clone(),
+            status: version.status.clone(),
+            type_name: version.type_name.clone(),
+            body: version.body.clone(),
+            data: version.data.clone(),
+        }
+    }
+}
+
+impl Store {
+    pub async fn add(&self, ctx: &CallContext, input: NewRecord) -> Result<Written, CoreError> {
+        let mut writer = self.writer(ctx).await?;
+        let kind = load_kind(&writer.txn, &input.kind).await?;
+        let data = kinds::check(&kind, &input.data, writer.now)?;
+        let project = match input.kind.as_str() {
+            "project" => None,
+            "comment" => comment_project(&writer.txn, &input.links).await?,
+            _ => resolve_project(&writer.txn, ctx, &input.project).await?,
+        };
+        let path = match input.path.as_deref() {
+            Some(path) => normalize_path(path)?,
+            None => None,
+        };
+        let body = writer.text(&input.body);
+        let title = writer
+            .optional(input.title.as_deref())
+            .or_else(|| default_title(&input.kind, &body));
+        let mut draft = Draft {
+            path: writer.optional(path.as_deref()),
+            name: writer.optional(input.name.as_deref()),
+            title,
+            status: input.status,
+            type_name: writer.optional(input.r#type.as_deref()),
+            body,
+            data: writer.value(data),
+        };
+        let argument = draft.type_name.take();
+        draft.type_name = type_of(&writer.txn, &input.kind, project, argument, &draft).await?;
+        let category = settle_status(&writer.txn, &input.kind, project, &mut draft).await?;
+
+        let id = RecordId::new();
+        let version = VersionId::new();
+        let record = records::ActiveModel {
+            id: Set(id.into()),
+            kind: Set(input.kind.clone()),
+            project: Set(project),
+            created_at: Set(writer.now),
+            author: Set(writer.author.clone()),
+            pinned: Set(false),
+            frozen: Set(false),
+            current_version_id: Set(Some(version.into())),
+            claude_session: Set(None),
+        }
+        .insert(&writer.txn)
+        .await?;
+        write_version(&writer, &record, version, &draft, category).await?;
+        for tag in &input.tags {
+            let tag = writer.tag(tag);
+            writer
+                .txn
+                .execute_raw(sql(
+                    "INSERT INTO record_tags (record_id, key, value) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+                    vec![record.id.into(), tag.key.into(), tag.value.into()],
+                ))
+                .await?;
+        }
+        for reference in &input.refs {
+            let reference = writer.reference(reference);
+            links::insert_reference(&writer, record.id, &reference).await?;
+        }
+        for link in &input.links {
+            links::insert_link(&writer, id, link.to, &link.kind).await?;
+        }
+        let redacted = writer.commit().await?;
+        Ok(Written {
+            id,
+            version,
+            redacted,
+        })
+    }
+
+    pub async fn edit(
+        &self,
+        ctx: &CallContext,
+        id: RecordId,
+        base_version: VersionId,
+        patch: VersionPatch,
+    ) -> Result<Written, CoreError> {
+        let mut writer = self.writer(ctx).await?;
+        let record = lock_record(&writer.txn, id).await?;
+        if record.frozen {
+            return Err(CoreError::Frozen(id));
+        }
+        let current = current_version(&record)?;
+        if current != base_version {
+            return Err(CoreError::StaleVersion { current });
+        }
+        let version = revise(&mut writer, &record, patch).await?;
+        let redacted = writer.commit().await?;
+        Ok(Written {
+            id,
+            version,
+            redacted,
+        })
+    }
+}
+
+fn current_version(record: &records::Model) -> Result<VersionId, CoreError> {
+    record
+        .current_version_id
+        .map(VersionId::from)
+        .ok_or(CoreError::NotFound(record.id.into()))
+}
+
+pub(super) async fn revise(
+    writer: &mut Writer,
+    record: &records::Model,
+    patch: VersionPatch,
+) -> Result<VersionId, CoreError> {
+    let current_id = current_version(record)?;
+    let current = record_versions::Entity::find_by_id(Uuid::from(current_id))
+        .one(&writer.txn)
+        .await?
+        .ok_or(CoreError::NotFound(record.id.into()))?;
+    let previous = Draft::of(&current);
+    let mut draft = previous.clone();
+    if let Some(path) = patch.path {
+        let path = match path.as_deref() {
+            Some(path) => normalize_path(path)?,
+            None => None,
+        };
+        draft.path = writer.optional(path.as_deref());
+    }
+    if let Some(name) = patch.name {
+        draft.name = writer.optional(name.as_deref());
+    }
+    if let Some(body) = patch.body {
+        draft.body = writer.text(&body);
+    }
+    if let Some(data) = patch.data {
+        let kind = load_kind(&writer.txn, &record.kind).await?;
+        let data = kinds::check(&kind, &data, writer.now)?;
+        draft.data = writer.value(data);
+    }
+    if let Some(status) = patch.status {
+        draft.status = Some(status);
+    }
+    draft.title = match patch.title {
+        Some(title) => writer
+            .optional(title.as_deref())
+            .or_else(|| default_title(&record.kind, &draft.body)),
+        None if previous.title == default_title(&record.kind, &previous.body) => {
+            default_title(&record.kind, &draft.body)
+        }
+        None => previous.title.clone(),
+    };
+    let explicit = patch.r#type.is_some();
+    let argument = writer.optional(patch.r#type.flatten().as_deref());
+    let worked_out = type_of(&writer.txn, &record.kind, record.project, argument, &draft).await?;
+    draft.type_name = worked_out.or(previous.type_name.clone().filter(|_| !explicit));
+    let category = settle_status(&writer.txn, &record.kind, record.project, &mut draft).await?;
+    if draft == previous {
+        return Ok(current_id);
+    }
+    let version = VersionId::new();
+    write_version(writer, record, version, &draft, category).await?;
+    writer
+        .txn
+        .execute_raw(sql(
+            "UPDATE records SET current_version_id = $2 WHERE id = $1",
+            vec![record.id.into(), Uuid::from(version).into()],
+        ))
+        .await?;
+    Ok(version)
+}
+
+async fn write_version(
+    writer: &Writer,
+    record: &records::Model,
+    version: VersionId,
+    draft: &Draft,
+    category: Option<Category>,
+) -> Result<(), CoreError> {
+    record_versions::ActiveModel {
+        id: Set(version.into()),
+        record_id: Set(record.id),
+        created_at: Set(writer.now),
+        author: Set(writer.author.clone()),
+        path: Set(draft.path.clone()),
+        name: Set(draft.name.clone()),
+        title: Set(draft.title.clone()),
+        status: Set(draft.status.clone()),
+        type_name: Set(draft.type_name.clone()),
+        body: Set(draft.body.clone()),
+        data: Set(draft.data.clone()),
+    }
+    .insert(&writer.txn)
+    .await?;
+    writer
+        .txn
+        .execute_raw(sql(
+            "INSERT INTO record_current (record_id, project, kind, path, name, title, status, category, type, pinned, frozen, updated_at, search_text, trgm_text)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+             ON CONFLICT (record_id) DO UPDATE SET project = excluded.project, kind = excluded.kind,
+               path = excluded.path, name = excluded.name, title = excluded.title, status = excluded.status,
+               category = excluded.category, type = excluded.type, pinned = excluded.pinned,
+               frozen = excluded.frozen, updated_at = excluded.updated_at,
+               search_text = excluded.search_text, trgm_text = excluded.trgm_text",
+            vec![
+                record.id.into(),
+                record.project.into(),
+                record.kind.clone().into(),
+                draft.path.clone().into(),
+                draft.name.clone().into(),
+                draft.title.clone().into(),
+                draft.status.clone().into(),
+                category.map(|category| category.as_str().to_string()).into(),
+                draft.type_name.clone().into(),
+                record.pinned.into(),
+                record.frozen.into(),
+                writer.now.into(),
+                search_text(draft).into(),
+                trgm_text(draft).into(),
+            ],
+        ))
+        .await
+        .map_err(|error| name_taken(error, draft.path.as_deref(), draft.name.as_deref()))?;
+    Ok(())
+}
+
+fn search_text(draft: &Draft) -> String {
+    let fields = ["message", "cause"]
+        .into_iter()
+        .filter_map(|field| draft.data.get(field).and_then(Value::as_str));
+    [draft.title.as_deref(), Some(draft.body.as_str())]
+        .into_iter()
+        .flatten()
+        .chain(fields)
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn trgm_text(draft: &Draft) -> String {
+    draft.title.clone().unwrap_or_default()
+}
+
+pub(super) async fn load_kind<C: ConnectionTrait>(
+    conn: &C,
+    name: &str,
+) -> Result<KindDef, CoreError> {
+    let kind = kind_rows::Entity::find_by_id(name)
+        .one(conn)
+        .await?
+        .ok_or_else(|| CoreError::UnknownKind(name.to_string()))?;
+    Ok(KindDef {
+        name: kind.name,
+        builtin: kind.builtin,
+        summary: kind.summary,
+        schema: kind.schema,
+    })
+}
+
+async fn comment_project<C: ConnectionTrait>(
+    conn: &C,
+    links: &[NewLink],
+) -> Result<Option<Uuid>, CoreError> {
+    let target = links
+        .iter()
+        .find(|link| link.kind == "comments_on")
+        .ok_or(CoreError::CommentWithoutTarget)?;
+    Ok(super::find_record(conn, target.to).await?.project)
+}
+
+fn default_title(kind: &str, body: &str) -> Option<String> {
+    if kind != "document" {
+        return None;
+    }
+    body.lines()
+        .find_map(|line| line.strip_prefix("# "))
+        .map(|heading| heading.trim().to_string())
+        .filter(|heading| !heading.is_empty())
+}
+
+fn front_matter_type(body: &str) -> Option<String> {
+    let mut lines = body.lines();
+    if lines.next()?.trim_end() != "---" {
+        return None;
+    }
+    lines
+        .take_while(|line| line.trim_end() != "---")
+        .find_map(|line| line.strip_prefix("type:"))
+        .map(|value| value.trim().trim_matches(['"', '\'']).to_string())
+        .filter(|value| !value.is_empty())
+}
+
+pub(super) fn glob(pattern: &str) -> Result<globset::GlobMatcher, CoreError> {
+    GlobBuilder::new(pattern)
+        .literal_separator(true)
+        .build()
+        .map(|glob| glob.compile_matcher())
+        .map_err(|error| CoreError::InvalidArgument(format!("pattern {pattern}: {error}")))
+}
+
+async fn type_of<C: ConnectionTrait>(
+    conn: &C,
+    kind: &str,
+    project: Option<Uuid>,
+    argument: Option<String>,
+    draft: &Draft,
+) -> Result<Option<String>, CoreError> {
+    if kind != "document" || argument.is_some() {
+        return Ok(argument);
+    }
+    if let Some(declared) = front_matter_type(&draft.body) {
+        return Ok(Some(declared));
+    }
+    let target = format!(
+        "{}{}",
+        draft.path.as_deref().unwrap_or_default(),
+        draft.name.as_deref().unwrap_or_default()
+    );
+    let rules = type_rules::Entity::find()
+        .filter(
+            Condition::any()
+                .add(type_rules::Column::Project.is_null())
+                .add(type_rules::Column::Project.eq(project)),
+        )
+        .order_by_asc(type_rules::Column::Project.is_null())
+        .order_by_asc(type_rules::Column::Id)
+        .all(conn)
+        .await?;
+    for rule in rules {
+        if glob(&rule.pattern)?.is_match(&target) {
+            return Ok(Some(rule.type_name));
+        }
+    }
+    Ok(None)
+}
+
+async fn settle_status<C: ConnectionTrait>(
+    conn: &C,
+    kind: &str,
+    project: Option<Uuid>,
+    draft: &mut Draft,
+) -> Result<Option<Category>, CoreError> {
+    let rows = conn
+        .query_all_raw(sql(
+            "SELECT name, category FROM statuses WHERE kind = $1 AND (project IS NULL OR project = $2)
+             ORDER BY project IS NOT NULL, position",
+            vec![kind.into(), project.into()],
+        ))
+        .await?;
+    let mut allowed = Vec::with_capacity(rows.len());
+    for row in rows {
+        let name: String = row.try_get_by_index(0)?;
+        let category: String = row.try_get_by_index(1)?;
+        allowed.push((name, category));
+    }
+    let Some(wanted) = draft.status.clone() else {
+        let first = allowed.into_iter().next();
+        draft.status = first.as_ref().map(|(name, _)| name.clone());
+        return Ok(first.and_then(|(_, category)| Category::parse(&category)));
+    };
+    if let Some((_, category)) = allowed.iter().find(|(name, _)| *name == wanted) {
+        return Ok(Category::parse(category));
+    }
+    Err(CoreError::UnknownStatus {
+        kind: kind.to_string(),
+        status: wanted,
+        allowed: allowed.into_iter().map(|(name, _)| name).collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn front_matter_type_reads_only_the_leading_block() {
+        assert_eq!(
+            front_matter_type("---\ntitle: x\ntype: \"plan\"\n---\n# Body"),
+            Some("plan".to_string())
+        );
+        assert_eq!(front_matter_type("# Body\n---\ntype: plan\n---"), None);
+        assert_eq!(front_matter_type("---\ntitle: x\n---\ntype: plan"), None);
+        assert_eq!(front_matter_type("---\ntype:\n---"), None);
+    }
+
+    #[test]
+    fn glob_star_stays_in_one_folder() {
+        let plans = glob("docs/**").unwrap();
+        let markdown = glob("*.md").unwrap();
+
+        assert!(plans.is_match("docs/superpowers/plans/x.md"));
+        assert!(!plans.is_match("notes/docs/x.md"));
+        assert!(markdown.is_match("x.md"));
+        assert!(!markdown.is_match("misc/x.md"));
+    }
+}

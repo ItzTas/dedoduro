@@ -1,0 +1,1104 @@
+mod support;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use dedoduro_core::clock::Clock;
+use dedoduro_core::error::CoreError;
+use dedoduro_core::ids::{RecordId, TokenId, VersionId};
+use dedoduro_core::migration::migrate;
+use dedoduro_core::model::{
+    Author, CallContext, Category, NewRecord, ProjectArg, Reference, Tag, VersionPatch,
+};
+use dedoduro_core::store::{
+    Definition, HistoryEntry, LinkChange, ListQuery, SetChange, Store, Written,
+};
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use serde_json::{Value, json};
+use support::TestDb;
+use time::macros::datetime;
+
+const TOKEN: &str = concat!("ghp_", "aB3aB3aB3aB3aB3aB3aB3aB3aB3aB3aB3aB3");
+
+fn ticking_clock() -> Clock {
+    let ticks = Arc::new(AtomicI64::new(0));
+    Arc::new(move || {
+        datetime!(2026-12-15 10:00 UTC)
+            + time::Duration::seconds(ticks.fetch_add(1, Ordering::SeqCst))
+    })
+}
+
+async fn setup() -> Option<(TestDb, Store)> {
+    let db = support::database().await?;
+    migrate(db.connection()).await.unwrap();
+    let store = Store::new(db.connection().clone(), ticking_clock());
+    Some((db, store))
+}
+
+fn ctx() -> CallContext {
+    CallContext {
+        author: Author {
+            token: "01939a4e-0000-7000-8000-000000000001"
+                .parse::<TokenId>()
+                .unwrap(),
+            label: "laptop".to_string(),
+            session: Some("session-1".to_string()),
+            agent: Some("claude-code".to_string()),
+        },
+        cwd: Some("~/Workspace/dedoduro".to_string()),
+        project: ProjectArg::FromContext,
+    }
+}
+
+fn record(value: Value) -> NewRecord {
+    serde_json::from_value(value).unwrap()
+}
+
+fn patch(value: Value) -> VersionPatch {
+    serde_json::from_value(value).unwrap()
+}
+
+fn tag(text: &str) -> Tag {
+    text.parse().unwrap()
+}
+
+fn reference(kind: &str, value: &str) -> Reference {
+    Reference {
+        kind: kind.to_string(),
+        value: value.to_string(),
+        extra: None,
+    }
+}
+
+async fn add(store: &Store, value: Value) -> Written {
+    store.add(&ctx(), record(value)).await.unwrap()
+}
+
+async fn project(store: &Store, name: &str) -> RecordId {
+    add(
+        store,
+        json!({"kind": "project", "project": "none", "title": name}),
+    )
+    .await
+    .id
+}
+
+async fn count(db: &TestDb, sql: &str) -> i64 {
+    db.connection()
+        .query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index::<i64>(0)
+        .unwrap()
+}
+
+async fn category_of(db: &TestDb, id: RecordId) -> Option<String> {
+    db.connection()
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!("SELECT category FROM record_current WHERE record_id = '{id}'"),
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index::<Option<String>>(0)
+        .unwrap()
+}
+
+fn versions(history: &[HistoryEntry]) -> Vec<VersionId> {
+    history
+        .iter()
+        .filter_map(|entry| match entry {
+            HistoryEntry::Version { id, .. } => Some(*id),
+            HistoryEntry::Event { .. } => None,
+        })
+        .collect()
+}
+
+fn events(history: &[HistoryEntry]) -> Vec<(String, Option<Value>)> {
+    history
+        .iter()
+        .filter_map(|entry| match entry {
+            HistoryEntry::Event { action, detail, .. } => Some((action.clone(), detail.clone())),
+            HistoryEntry::Version { .. } => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn add_then_get_returns_current_version_with_author() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+
+    let written = add(
+        &store,
+        json!({
+            "kind": "note",
+            "project": "none",
+            "title": "Estornos",
+            "body": "Estornos go as zero-value updates.",
+            "tags": ["context:work"],
+            "refs": [{"kind": "sei", "value": "25208650"}]
+        }),
+    )
+    .await;
+    let view = store.get(written.id).await.unwrap();
+
+    assert_eq!(view.id, written.id);
+    assert_eq!(view.kind, "note");
+    assert_eq!(view.project, None);
+    assert_eq!(view.author, ctx().author);
+    assert_eq!(view.version.id, written.version);
+    assert_eq!(view.version.author, view.author);
+    assert_eq!(view.version.title.as_deref(), Some("Estornos"));
+    assert_eq!(view.version.body, "Estornos go as zero-value updates.");
+    assert_eq!(view.version.status, None);
+    assert_eq!(view.tags, vec![tag("context:work")]);
+    assert_eq!(view.refs, vec![reference("sei", "25208650")]);
+    assert!(!view.pinned);
+    assert!(!view.frozen);
+    assert!(written.redacted.is_empty());
+}
+
+#[tokio::test]
+async fn edit_adds_version_and_history_lists_both() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let first = add(
+        &store,
+        json!({"kind": "note", "project": "none", "title": "Deploy", "body": "v1"}),
+    )
+    .await;
+
+    let second = store
+        .edit(
+            &ctx(),
+            first.id,
+            first.version,
+            patch(json!({"body": "v2"})),
+        )
+        .await
+        .unwrap();
+    let unchanged = store
+        .edit(
+            &ctx(),
+            first.id,
+            second.version,
+            patch(json!({"body": "v2"})),
+        )
+        .await
+        .unwrap();
+
+    assert_ne!(second.version, first.version);
+    assert_eq!(unchanged.version, second.version);
+    let view = store.get(first.id).await.unwrap();
+    assert_eq!(view.version.id, second.version);
+    assert_eq!(view.version.body, "v2");
+    assert_eq!(view.version.title.as_deref(), Some("Deploy"));
+    let old = store.get_version(first.id, first.version).await.unwrap();
+    assert_eq!(old.version.body, "v1");
+    let history = store.history(first.id).await.unwrap();
+    assert_eq!(versions(&history), vec![first.version, second.version]);
+}
+
+#[tokio::test]
+async fn stale_base_version_is_refused_with_current() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let original = add(
+        &store,
+        json!({"kind": "note", "project": "none", "body": "original"}),
+    )
+    .await;
+
+    let first = store
+        .edit(
+            &ctx(),
+            original.id,
+            original.version,
+            patch(json!({"body": "first session"})),
+        )
+        .await
+        .unwrap();
+    let second = store
+        .edit(
+            &ctx(),
+            original.id,
+            original.version,
+            patch(json!({"body": "second session"})),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(second, CoreError::StaleVersion { current } if current == first.version),
+        "{second:?}"
+    );
+    let history = store.history(original.id).await.unwrap();
+    assert_eq!(versions(&history), vec![original.version, first.version]);
+    assert_eq!(
+        store.get(original.id).await.unwrap().version.body,
+        "first session"
+    );
+
+    for round in 0..10 {
+        let raced = add(
+            &store,
+            json!({"kind": "note", "project": "none", "body": format!("race {round}")}),
+        )
+        .await;
+        let context = ctx();
+        let (left, right) = tokio::join!(
+            store.edit(
+                &context,
+                raced.id,
+                raced.version,
+                patch(json!({"body": "left"}))
+            ),
+            store.edit(
+                &context,
+                raced.id,
+                raced.version,
+                patch(json!({"body": "right"}))
+            ),
+        );
+        let (winner, loser) = match (left, right) {
+            (Ok(winner), Err(loser)) | (Err(loser), Ok(winner)) => (winner, loser),
+            (left, right) => panic!("round {round}: {left:?} and {right:?}"),
+        };
+        assert!(
+            matches!(loser, CoreError::StaleVersion { current } if current == winner.version),
+            "round {round}: {loser:?}"
+        );
+        let history = store.history(raced.id).await.unwrap();
+        assert_eq!(versions(&history), vec![raced.version, winner.version]);
+    }
+}
+
+#[tokio::test]
+async fn frozen_record_refuses_edit_tags_and_refs_but_takes_pin_comment_and_link() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let evidence_project = project(&store, "transferegov").await;
+    let evidence = add(
+        &store,
+        json!({"kind": "note", "project": evidence_project.to_string(), "body": "evidence"}),
+    )
+    .await;
+    let other = add(
+        &store,
+        json!({"kind": "note", "project": "none", "body": "other"}),
+    )
+    .await;
+    store
+        .set(&ctx(), evidence.id, SetChange::Freeze)
+        .await
+        .unwrap();
+
+    let edit = store
+        .edit(
+            &ctx(),
+            evidence.id,
+            evidence.version,
+            patch(json!({"body": "changed"})),
+        )
+        .await
+        .unwrap_err();
+    let tags = store
+        .set(
+            &ctx(),
+            evidence.id,
+            SetChange::Tags {
+                add: vec![tag("sent:yes")],
+                remove: Vec::new(),
+            },
+        )
+        .await
+        .unwrap_err();
+    let refs = store
+        .set(
+            &ctx(),
+            evidence.id,
+            SetChange::Refs {
+                add: vec![reference("sei", "1")],
+                remove: Vec::new(),
+            },
+        )
+        .await
+        .unwrap_err();
+    store
+        .set(&ctx(), evidence.id, SetChange::Pin(true))
+        .await
+        .unwrap();
+    let comment = add(
+        &store,
+        json!({
+            "kind": "comment",
+            "body": "sent in SEI process X",
+            "links": [{"kind": "comments_on", "to": evidence.id.to_string()}]
+        }),
+    )
+    .await;
+    store
+        .link(
+            &ctx(),
+            LinkChange::Add {
+                from: other.id,
+                to: evidence.id,
+                kind: "relates_to".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(matches!(edit, CoreError::Frozen(id) if id == evidence.id));
+    assert!(matches!(tags, CoreError::Frozen(id) if id == evidence.id));
+    assert!(matches!(refs, CoreError::Frozen(id) if id == evidence.id));
+    let view = store.get(evidence.id).await.unwrap();
+    assert!(view.frozen);
+    assert!(view.pinned);
+    assert!(view.tags.is_empty());
+    assert!(view.refs.is_empty());
+    assert_eq!(view.version.id, evidence.version);
+    assert_eq!(view.comments.len(), 1);
+    assert_eq!(view.comments[0].id, comment.id);
+    assert_eq!(view.comments[0].body, "sent in SEI process X");
+    assert_eq!(view.links_in.len(), 1);
+    assert_eq!(view.links_in[0].record, other.id);
+    assert_eq!(view.links_in[0].kind, "relates_to");
+    let comment_view = store.get(comment.id).await.unwrap();
+    assert_eq!(comment_view.project, Some(evidence_project));
+    assert_eq!(comment_view.links_out[0].record, evidence.id);
+    let history = store.history(evidence.id).await.unwrap();
+    let actions: Vec<String> = events(&history)
+        .into_iter()
+        .map(|(action, _)| action)
+        .collect();
+    assert_eq!(actions, vec!["freeze", "pin"]);
+}
+
+#[tokio::test]
+async fn set_project_moves_record_and_event_keeps_origin() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let origin = project(&store, "origin").await;
+    let target = project(&store, "target").await;
+    let note = add(
+        &store,
+        json!({"kind": "note", "project": origin.to_string(), "body": "moves"}),
+    )
+    .await;
+
+    store
+        .set(&ctx(), note.id, SetChange::Project(ProjectArg::Id(target)))
+        .await
+        .unwrap();
+
+    let view = store.get(note.id).await.unwrap();
+    assert_eq!(view.project, Some(target));
+    assert_eq!(view.version.id, note.version);
+    let history = store.history(note.id).await.unwrap();
+    assert_eq!(
+        events(&history),
+        vec![(
+            "project".to_string(),
+            Some(json!({"old": origin.to_string()}))
+        )]
+    );
+    let listed = store
+        .list(
+            &ctx(),
+            ListQuery {
+                project: ProjectArg::Id(target),
+                ..ListQuery::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        listed.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![note.id]
+    );
+}
+
+#[tokio::test]
+async fn name_is_unique_per_project_and_folder() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let dedoduro = project(&store, "dedoduro").await;
+    add(
+        &store,
+        json!({"kind": "document", "project": dedoduro.to_string(), "path": "plans", "name": "a.md", "body": "# A"}),
+    )
+    .await;
+
+    let taken = store
+        .add(
+            &ctx(),
+            record(
+                json!({"kind": "document", "project": dedoduro.to_string(), "path": "/plans/", "name": "a.md", "body": "# B"}),
+            ),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(&taken, CoreError::NameTaken { path, name } if path == "plans/" && name == "a.md"),
+        "{taken:?}"
+    );
+}
+
+#[tokio::test]
+async fn same_name_in_other_folder_is_fine() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let dedoduro = project(&store, "dedoduro").await;
+    let other = project(&store, "other").await;
+
+    for (project, path) in [(dedoduro, "plans"), (dedoduro, "specs"), (other, "plans")] {
+        add(
+            &store,
+            json!({"kind": "document", "project": project.to_string(), "path": path, "name": "a.md", "body": "# A"}),
+        )
+        .await;
+    }
+    let moved = add(
+        &store,
+        json!({"kind": "document", "project": dedoduro.to_string(), "path": "drafts", "name": "a.md", "body": "# A"}),
+    )
+    .await;
+    let renamed = store
+        .edit(
+            &ctx(),
+            moved.id,
+            moved.version,
+            patch(json!({"path": "plans"})),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(renamed, CoreError::NameTaken { .. }),
+        "{renamed:?}"
+    );
+}
+
+#[tokio::test]
+async fn unknown_status_lists_allowed() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+
+    let refused = store
+        .add(
+            &ctx(),
+            record(json!({"kind": "task", "project": "none", "title": "t", "status": "sovled"})),
+        )
+        .await
+        .unwrap_err();
+    let defaulted = add(
+        &store,
+        json!({"kind": "task", "project": "none", "title": "t"}),
+    )
+    .await;
+
+    assert!(
+        matches!(&refused, CoreError::UnknownStatus { kind, status, allowed }
+            if kind == "task" && status == "sovled" && allowed == &["todo", "doing", "blocked", "done", "dropped"]),
+        "{refused:?}"
+    );
+    let view = store.get(defaulted.id).await.unwrap();
+    assert_eq!(view.version.status.as_deref(), Some("todo"));
+    assert_eq!(
+        category_of(&db, defaulted.id).await.as_deref(),
+        Some("open")
+    );
+}
+
+#[tokio::test]
+async fn project_status_extends_kind_statuses() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+    let board = project(&store, "board").await;
+    let plain = project(&store, "plain").await;
+
+    let changed = store
+        .define(
+            &ctx(),
+            Definition::Status {
+                kind: "task".to_string(),
+                project: Some(board),
+                name: "in-review".to_string(),
+                category: Category::Active,
+            },
+        )
+        .await
+        .unwrap();
+    let reviewed = add(
+        &store,
+        json!({"kind": "task", "project": board.to_string(), "title": "t", "status": "in-review"}),
+    )
+    .await;
+    let refused = store
+        .add(
+            &ctx(),
+            record(
+                json!({"kind": "task", "project": plain.to_string(), "title": "t", "status": "in-review"}),
+            ),
+        )
+        .await
+        .unwrap_err();
+    let wrong = store
+        .add(
+            &ctx(),
+            record(
+                json!({"kind": "task", "project": board.to_string(), "title": "t", "status": "sovled"}),
+            ),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(!changed);
+    assert_eq!(
+        category_of(&db, reviewed.id).await.as_deref(),
+        Some("active")
+    );
+    assert!(
+        matches!(&refused, CoreError::UnknownStatus { allowed, .. } if !allowed.contains(&"in-review".to_string())),
+        "{refused:?}"
+    );
+    assert!(
+        matches!(&wrong, CoreError::UnknownStatus { allowed, .. }
+            if allowed == &["todo", "doing", "blocked", "done", "dropped", "in-review"]),
+        "{wrong:?}"
+    );
+}
+
+#[tokio::test]
+async fn link_direction_is_enforced() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let note = add(
+        &store,
+        json!({"kind": "note", "project": "none", "body": "n"}),
+    )
+    .await;
+    let error = add(
+        &store,
+        json!({"kind": "error", "project": "none", "data": {"message": "linker 'cc' not found"}}),
+    )
+    .await;
+    let solution = add(
+        &store,
+        json!({"kind": "solution", "project": "none", "title": "install base-devel"}),
+    )
+    .await;
+
+    let refused = store
+        .link(
+            &ctx(),
+            LinkChange::Add {
+                from: note.id,
+                to: error.id,
+                kind: "solves".to_string(),
+            },
+        )
+        .await
+        .unwrap_err();
+    store
+        .link(
+            &ctx(),
+            LinkChange::Add {
+                from: solution.id,
+                to: error.id,
+                kind: "solves".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(&refused, CoreError::LinkDirection { kind, from, to }
+            if kind == "solves" && from == "note" && to == "error"),
+        "{refused:?}"
+    );
+    let view = store.get(error.id).await.unwrap();
+    assert_eq!(view.links_in.len(), 1);
+    assert_eq!(view.links_in[0].record, solution.id);
+    assert_eq!(view.links_in[0].kind, "solves");
+}
+
+#[tokio::test]
+async fn unknown_link_kind_is_refused() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let solution = add(
+        &store,
+        json!({"kind": "solution", "project": "none", "title": "s"}),
+    )
+    .await;
+    let error = add(
+        &store,
+        json!({"kind": "error", "project": "none", "data": {"message": "boom"}}),
+    )
+    .await;
+
+    let refused = store
+        .link(
+            &ctx(),
+            LinkChange::Add {
+                from: solution.id,
+                to: error.id,
+                kind: "sovles".to_string(),
+            },
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(&refused, CoreError::UnknownLinkKind(kind) if kind == "sovles"));
+    assert!(store.get(error.id).await.unwrap().links_in.is_empty());
+}
+
+#[tokio::test]
+async fn removed_link_leaves_event() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let from = add(
+        &store,
+        json!({"kind": "note", "project": "none", "body": "a"}),
+    )
+    .await;
+    let to = add(
+        &store,
+        json!({"kind": "note", "project": "none", "body": "b"}),
+    )
+    .await;
+    let context = ctx();
+    let link = |change| store.link(&context, change);
+    link(LinkChange::Add {
+        from: from.id,
+        to: to.id,
+        kind: "relates_to".to_string(),
+    })
+    .await
+    .unwrap();
+
+    link(LinkChange::Remove {
+        from: from.id,
+        to: to.id,
+        kind: "relates_to".to_string(),
+    })
+    .await
+    .unwrap();
+
+    assert!(store.get(from.id).await.unwrap().links_out.is_empty());
+    let history = store.history(from.id).await.unwrap();
+    let removed = events(&history);
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].0, "unlink");
+    let old = removed[0].1.as_ref().unwrap()["old"].clone();
+    assert_eq!(old["kind"], "relates_to");
+    assert_eq!(old["to"], to.id.to_string());
+    assert_eq!(old["author"]["label"], "laptop");
+}
+
+async fn documents(store: &Store, project: RecordId, places: &[(&str, &str)]) -> Vec<Written> {
+    let mut written = Vec::new();
+    for (path, name) in places {
+        written.push(
+            add(
+                store,
+                json!({"kind": "document", "project": project.to_string(), "path": path, "name": name, "body": format!("# {name}")}),
+            )
+            .await,
+        );
+    }
+    written
+}
+
+#[tokio::test]
+async fn move_folder_versions_each_record() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let dedoduro = project(&store, "dedoduro").await;
+    let written = documents(
+        &store,
+        dedoduro,
+        &[("plans", "a.md"), ("plans/old", "b.md"), ("plansx", "c.md")],
+    )
+    .await;
+
+    let moved = store
+        .move_folder(&ctx(), Some(dedoduro), "plans", "archive/plans")
+        .await
+        .unwrap();
+
+    assert_eq!(moved, 2);
+    let mut paths = Vec::new();
+    for document in &written {
+        let view = store.get(document.id).await.unwrap();
+        paths.push(view.version.path.clone());
+        let expected = if view.version.path.as_deref() == Some("plansx/") {
+            1
+        } else {
+            2
+        };
+        assert_eq!(
+            versions(&store.history(document.id).await.unwrap()).len(),
+            expected
+        );
+    }
+    assert_eq!(
+        paths,
+        vec![
+            Some("archive/plans/".to_string()),
+            Some("archive/plans/old/".to_string()),
+            Some("plansx/".to_string())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn move_folder_with_frozen_record_changes_nothing() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let dedoduro = project(&store, "dedoduro").await;
+    let written = documents(
+        &store,
+        dedoduro,
+        &[("plans", "a.md"), ("plans/old", "b.md")],
+    )
+    .await;
+    store
+        .set(&ctx(), written[1].id, SetChange::Freeze)
+        .await
+        .unwrap();
+
+    let refused = store
+        .move_folder(&ctx(), Some(dedoduro), "plans/", "archive/")
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(&refused, CoreError::FrozenInFolder(ids) if ids == &vec![written[1].id]),
+        "{refused:?}"
+    );
+    for (document, path) in written.iter().zip(["plans/", "plans/old/"]) {
+        let view = store.get(document.id).await.unwrap();
+        assert_eq!(view.version.path.as_deref(), Some(path));
+        assert_eq!(view.version.id, document.version);
+    }
+}
+
+#[tokio::test]
+async fn stored_text_is_redacted_everywhere() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+
+    let written = add(
+        &store,
+        json!({
+            "kind": "error",
+            "project": "none",
+            "title": format!("push failed with {TOKEN}"),
+            "body": format!("GITHUB_TOKEN={TOKEN} git push"),
+            "data": {"message": format!("bad credentials {TOKEN}"), "cause": "expired"},
+            "refs": [{"kind": "token", "value": TOKEN}]
+        }),
+    )
+    .await;
+
+    assert_eq!(written.redacted, vec!["github-pat"]);
+    let leaks = count(
+        &db,
+        "SELECT (SELECT count(*) FROM record_versions WHERE concat_ws(' ', path, name, title, type, body, data::text) LIKE '%ghp_%')
+              + (SELECT count(*) FROM record_current WHERE concat_ws(' ', path, name, title, type, search_text, trgm_text) LIKE '%ghp_%')
+              + (SELECT count(*) FROM record_refs WHERE concat_ws(' ', kind, value, extra::text) LIKE '%ghp_%')",
+    )
+    .await;
+    assert_eq!(leaks, 0);
+    let view = store.get(written.id).await.unwrap();
+    assert_eq!(
+        view.version.title.as_deref(),
+        Some("push failed with [REDACTED:github-pat]")
+    );
+    assert_eq!(
+        view.version.data["message"],
+        "bad credentials [REDACTED:github-pat]"
+    );
+    assert_eq!(view.refs, vec![reference("token", "[REDACTED:github-pat]")]);
+    let searchable = count(
+        &db,
+        "SELECT count(*) FROM record_current WHERE search_text LIKE '%bad credentials [REDACTED:github-pat]%expired%'",
+    )
+    .await;
+    assert_eq!(searchable, 1);
+}
+
+#[tokio::test]
+async fn type_comes_from_argument_then_front_matter_then_rules() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let dedoduro = project(&store, "dedoduro").await;
+    for (project, pattern, kind) in [
+        (None, "docs/**", "reference"),
+        (Some(dedoduro), "docs/superpowers/plans/**", "plan"),
+        (None, "*.md", "markdown"),
+    ] {
+        store
+            .define(
+                &ctx(),
+                Definition::TypeRule {
+                    project,
+                    pattern: pattern.to_string(),
+                    r#type: kind.to_string(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let front_matter = "---\ntitle: x\ntype: decision\n---\n# Plan\n";
+    let cases = [
+        (
+            json!({"path": "docs/superpowers/plans", "name": "a.md", "type": "spec", "body": front_matter}),
+            Some("spec"),
+        ),
+        (
+            json!({"path": "docs/superpowers/plans", "name": "b.md", "body": front_matter}),
+            Some("decision"),
+        ),
+        (
+            json!({"path": "docs/superpowers/plans", "name": "c.md", "body": "# Plan"}),
+            Some("plan"),
+        ),
+        (
+            json!({"path": "docs/runbooks", "name": "d.md", "body": "# Runbook"}),
+            Some("reference"),
+        ),
+        (json!({"name": "e.md", "body": "# Root"}), Some("markdown")),
+        (
+            json!({"path": "misc", "name": "f.md", "body": "# Misc"}),
+            None,
+        ),
+    ];
+
+    for (mut input, expected) in cases {
+        input["kind"] = json!("document");
+        input["project"] = json!(dedoduro.to_string());
+        let written = add(&store, input.clone()).await;
+        let view = store.get(written.id).await.unwrap();
+        assert_eq!(view.version.type_name.as_deref(), expected, "{input}");
+    }
+    let titled = store
+        .list(
+            &ctx(),
+            ListQuery {
+                project: ProjectArg::Id(dedoduro),
+                path: Some("docs/superpowers/plans".to_string()),
+                ..ListQuery::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        titled
+            .items
+            .iter()
+            .all(|item| item.title.as_deref() == Some("Plan"))
+    );
+}
+
+#[tokio::test]
+async fn ls_lists_subfolders_with_counts_then_records() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let dedoduro = project(&store, "dedoduro").await;
+    let place = dedoduro.to_string();
+    documents(
+        &store,
+        dedoduro,
+        &[("plans", "a.md"), ("plans/old", "b.md"), ("specs", "c.md")],
+    )
+    .await;
+    add(
+        &store,
+        json!({"kind": "folder", "project": place, "path": "tests/load"}),
+    )
+    .await;
+    let root_note = add(
+        &store,
+        json!({"kind": "note", "project": place, "body": "first line\nsecond"}),
+    )
+    .await;
+    add(
+        &store,
+        json!({"kind": "log", "project": place, "body": "deployed"}),
+    )
+    .await;
+    add(
+        &store,
+        json!({"kind": "comment", "body": "c", "links": [{"kind": "comments_on", "to": root_note.id.to_string()}]}),
+    )
+    .await;
+    let context = ctx();
+    let ls = |path: &str| {
+        store.list(
+            &context,
+            ListQuery {
+                project: ProjectArg::Id(dedoduro),
+                path: Some(path.to_string()),
+                ..ListQuery::default()
+            },
+        )
+    };
+
+    let root = ls("/").await.unwrap();
+    let plans = ls("plans").await.unwrap();
+
+    let folders = |page: &dedoduro_core::store::ListPage| {
+        page.folders
+            .iter()
+            .map(|folder| (folder.path.clone(), folder.count))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        folders(&root),
+        vec![
+            ("plans/".to_string(), 2),
+            ("specs/".to_string(), 1),
+            ("tests/".to_string(), 0)
+        ]
+    );
+    assert_eq!(
+        root.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![root_note.id]
+    );
+    assert_eq!(root.items[0].title.as_deref(), Some("first line"));
+    assert_eq!(folders(&plans), vec![("plans/old/".to_string(), 1)]);
+    assert_eq!(
+        plans
+            .items
+            .iter()
+            .map(|item| item.name.clone())
+            .collect::<Vec<_>>(),
+        vec![Some("a.md".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn list_filters_and_pages_with_cursor() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let mut ids = Vec::new();
+    for title in ["a", "b", "c"] {
+        let written = add(
+            &store,
+            json!({"kind": "task", "project": "none", "title": title, "tags": ["milestone:v1"]}),
+        )
+        .await;
+        ids.push(written.id);
+    }
+    add(
+        &store,
+        json!({"kind": "task", "project": "none", "title": "done", "status": "done", "tags": ["milestone:v1"]}),
+    )
+    .await;
+    add(
+        &store,
+        json!({"kind": "task", "project": "none", "title": "untagged"}),
+    )
+    .await;
+    let query = |cursor: Option<String>| ListQuery {
+        project: ProjectArg::None,
+        kind: Some("task".to_string()),
+        status: Some(Category::Open),
+        tags: vec![tag("milestone:v1")],
+        limit: 2,
+        cursor,
+        ..ListQuery::default()
+    };
+
+    let first = store.list(&ctx(), query(None)).await.unwrap();
+    let second = store
+        .list(&ctx(), query(first.next_cursor.clone()))
+        .await
+        .unwrap();
+
+    let listed: Vec<RecordId> = first
+        .items
+        .iter()
+        .chain(second.items.iter())
+        .map(|item| item.id)
+        .collect();
+    ids.reverse();
+    assert_eq!(listed, ids);
+    assert!(first.next_cursor.is_some());
+    assert_eq!(second.next_cursor, None);
+    assert!(first.folders.is_empty());
+}
+
+#[tokio::test]
+async fn define_kind_then_add_validates_against_schema() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let schema = json!({
+        "type": "object",
+        "required": ["choice"],
+        "properties": {"choice": {"type": "string"}},
+        "additionalProperties": false
+    });
+    let decision = |data: Value| {
+        record(json!({"kind": "decision", "project": "none", "title": "db", "data": data}))
+    };
+
+    let unknown = store
+        .add(&ctx(), decision(json!({"choice": "postgres"})))
+        .await
+        .unwrap_err();
+    let definition = || Definition::Kind {
+        name: "decision".to_string(),
+        summary: "A decision and what was chosen".to_string(),
+        schema: schema.clone(),
+    };
+    let created = store.define(&ctx(), definition()).await.unwrap();
+    let repeated = store.define(&ctx(), definition()).await.unwrap();
+    let invalid = store
+        .add(&ctx(), decision(json!({"choice": 3})))
+        .await
+        .unwrap_err();
+    let valid = store
+        .add(&ctx(), decision(json!({"choice": "postgres"})))
+        .await
+        .unwrap();
+
+    assert!(matches!(&unknown, CoreError::UnknownKind(kind) if kind == "decision"));
+    assert!(created);
+    assert!(!repeated);
+    assert!(
+        matches!(&invalid, CoreError::InvalidData(data) if data.fields.contains("choice")),
+        "{invalid:?}"
+    );
+    assert_eq!(
+        store.get(valid.id).await.unwrap().version.data,
+        json!({"choice": "postgres"})
+    );
+}

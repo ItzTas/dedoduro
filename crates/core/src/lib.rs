@@ -8,3 +8,4 @@ pub mod migration;
 pub mod model;
 pub mod redact;
 pub mod secret;
+pub mod store;
