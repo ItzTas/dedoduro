@@ -1,0 +1,5 @@
+{
+  "name": "dedoduro",
+  "version": "0.1.0",
+  "description": "Connects Claude Code to a dedoduro diary: session and folder on every tool call, the project panel at session start, a handoff reminder at stop."
+}

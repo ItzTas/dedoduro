@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "dedoduro": {
+      "type": "http",
+      "url": "${DEDODURO_URL}/mcp",
+      "headersHelper": "dedo auth header --json"
+    }
+  }
+}
