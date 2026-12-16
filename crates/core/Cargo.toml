@@ -8,9 +8,14 @@ publish.workspace = true
 name = "dedoduro_core"
 
 [dependencies]
+sea-orm.workspace = true
+sea-orm-migration.workspace = true
 serde.workspace = true
+thiserror.workspace = true
 time.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+dedoduro-test-support.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
