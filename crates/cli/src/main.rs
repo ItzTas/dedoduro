@@ -2,6 +2,7 @@ use dedoduro_cli::{Context, Dirs, Streams, SystemKeyring, XdgOpen, run};
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 fn main() -> ExitCode {
     let hook = std::env::args_os()
@@ -25,7 +26,7 @@ fn main() -> ExitCode {
     };
     let context = Context {
         dirs: &dirs,
-        store: &SystemKeyring,
+        store: Arc::new(SystemKeyring),
         opener: &XdgOpen,
         cwd,
         interactive: io::stdin().is_terminal(),

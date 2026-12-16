@@ -1,7 +1,7 @@
 use super::{PanelCache, Place};
 use crate::Context;
 use crate::client::{ClientError, Connection};
-use crate::config::Level;
+use crate::config::{Config, Level};
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -122,20 +122,29 @@ pub fn session_start(text: &str, context: &Context) -> Option<String> {
 }
 
 fn try_session_start(input: Input, context: &Context) -> anyhow::Result<Option<String>> {
-    let Some(connection) = Connection::open(context.dirs, context.store, TIMEOUT)? else {
+    let Some(config) = Config::load(context.dirs)? else {
         return session_context(NOT_LOGGED_IN.to_owned());
     };
+    let level = config.panel.level;
     let place = input
         .cwd
         .as_deref()
         .map(|cwd| Place::of(Path::new(cwd), &context.dirs.home));
     let cache = PanelCache::new(context.dirs.panel_cache());
     let folder = place.as_ref().map(|place| place.folder.as_str());
+    let connection = match Connection::with_config(config, &context.store, TIMEOUT) {
+        Ok(Some(connection)) => connection,
+        Ok(None) => return session_context(NOT_LOGGED_IN.to_owned()),
+        Err(error) => {
+            eprintln!("dedo hook: {error}");
+            return fall_back(level, folder, &cache);
+        }
+    };
     match start(&connection, &input, place.as_ref()) {
         Ok(started) => announce(started, folder, &cache),
         Err(error) => {
             eprintln!("dedo hook: {error}");
-            fall_back(connection.config.panel.level, folder, &cache)
+            fall_back(level, folder, &cache)
         }
     }
 }
@@ -198,7 +207,7 @@ pub fn stop(text: &str, context: &Context) -> anyhow::Result<Option<String>> {
     if input.stop_hook_active {
         return Ok(None);
     }
-    let Some(connection) = Connection::open(context.dirs, context.store, TIMEOUT)? else {
+    let Some(connection) = Connection::open(context.dirs, &context.store, TIMEOUT)? else {
         return Ok(None);
     };
     let handoff: Handoff = connection

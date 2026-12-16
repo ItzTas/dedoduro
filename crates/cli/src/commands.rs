@@ -77,7 +77,7 @@ pub fn execute(command: Command, context: &Context, streams: &mut Streams) -> an
 }
 
 fn connect(context: &Context) -> anyhow::Result<Connection> {
-    Connection::open(context.dirs, context.store, TIMEOUT)?.ok_or_else(not_logged_in)
+    Connection::open(context.dirs, &context.store, TIMEOUT)?.ok_or_else(not_logged_in)
 }
 
 fn not_logged_in() -> anyhow::Error {

@@ -13,12 +13,12 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 pub use config::Dirs;
-pub use keyring::{MemoryStore, SystemKeyring, Token, TokenStore};
+pub use keyring::{MemoryStore, SharedStore, StoreError, SystemKeyring, Token, TokenStore};
 pub use opener::{Opener, XdgOpen};
 
 pub struct Context<'a> {
     pub dirs: &'a Dirs,
-    pub store: &'a dyn TokenStore,
+    pub store: SharedStore,
     pub opener: &'a dyn Opener,
     pub cwd: PathBuf,
     pub interactive: bool,

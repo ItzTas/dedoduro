@@ -1,10 +1,12 @@
 mod support;
 
+use dedoduro_cli::{StoreError, Token, TokenStore};
 use serde_json::{Value, json};
 use std::fs;
 use std::net::TcpListener;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use support::{Sandbox, Server, server};
@@ -491,4 +493,65 @@ fn hooks_exit_zero_without_a_home_folder() {
             "{event}: {stdout}"
         );
     }
+}
+
+struct StuckStore;
+
+impl TokenStore for StuckStore {
+    fn get(&self, _: &str) -> Result<Option<Token>, StoreError> {
+        thread::sleep(Duration::from_secs(30));
+        Ok(None)
+    }
+
+    fn set(&self, _: &str, _: &Token) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    fn delete(&self, _: &str) -> Result<(), StoreError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn session_start_falls_back_to_cache_when_the_keyring_hangs() {
+    let sandbox = Sandbox::logged_in(&refused_server(), "ddr_token");
+    fs::create_dir_all(panel_cache(&sandbox)).unwrap();
+    fs::write(
+        panel_cache(&sandbox).join("folders.json"),
+        r#"{"~/work":"project-1"}"#,
+    )
+    .unwrap();
+    fs::write(
+        panel_cache(&sandbox).join("project-1.txt"),
+        "alpha: no handoff",
+    )
+    .unwrap();
+    let input = session_start_input(&sandbox, "s-1").to_string();
+
+    let started = Instant::now();
+    let outcome = sandbox.run_with(
+        Arc::new(StuckStore),
+        &["hook", "claude-code", "session-start"],
+        &input,
+    );
+
+    assert!(started.elapsed() < Duration::from_millis(2500));
+    assert_eq!(context_of(&outcome), "(stale) alpha: no handoff");
+}
+
+#[test]
+fn stop_is_silent_when_the_keyring_hangs() {
+    let sandbox = Sandbox::logged_in(&refused_server(), "ddr_token");
+    let input = stop_input("s-1", false).to_string();
+
+    let started = Instant::now();
+    let outcome = sandbox.run_with(
+        Arc::new(StuckStore),
+        &["hook", "claude-code", "stop"],
+        &input,
+    );
+
+    assert!(started.elapsed() < Duration::from_millis(2500));
+    assert_eq!(outcome.code, 0);
+    assert_eq!(outcome.stdout, "");
 }

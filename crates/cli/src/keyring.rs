@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
 pub struct Token(String);
@@ -26,6 +26,8 @@ pub enum StoreError {
     #[error("cannot use the system keyring: {0}")]
     Keyring(#[from] keyring::Error),
 }
+
+pub type SharedStore = Arc<dyn TokenStore + Send + Sync>;
 
 pub trait TokenStore {
     fn get(&self, server: &str) -> Result<Option<Token>, StoreError>;

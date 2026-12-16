@@ -38,7 +38,7 @@ impl Opener for Recorder {
 pub struct Sandbox {
     _temp: TempDir,
     pub dirs: Dirs,
-    pub store: MemoryStore,
+    pub store: Arc<MemoryStore>,
     pub opener: Recorder,
     pub cwd: PathBuf,
 }
@@ -57,7 +57,7 @@ impl Sandbox {
         Self {
             _temp: temp,
             dirs,
-            store: MemoryStore::default(),
+            store: Arc::new(MemoryStore::default()),
             opener: Recorder::default(),
             cwd,
         }
@@ -82,9 +82,18 @@ impl Sandbox {
     }
 
     pub fn run(&self, arguments: &[&str], stdin: &str) -> Outcome {
+        self.run_with(self.store.clone(), arguments, stdin)
+    }
+
+    pub fn run_with(
+        &self,
+        store: Arc<dyn TokenStore + Send + Sync>,
+        arguments: &[&str],
+        stdin: &str,
+    ) -> Outcome {
         let context = Context {
             dirs: &self.dirs,
-            store: &self.store,
+            store,
             opener: &self.opener,
             cwd: self.cwd.clone(),
             interactive: false,

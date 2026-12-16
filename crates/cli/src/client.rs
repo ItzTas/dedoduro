@@ -1,9 +1,11 @@
 use crate::config::{Config, ConfigError, Dirs};
-use crate::keyring::{StoreError, Token, TokenStore};
+use crate::keyring::{SharedStore, StoreError, Token};
 use reqwest::blocking::{Client as Http, RequestBuilder};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::time::Duration;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 use url::Url;
 
 #[derive(Debug, thiserror::Error)]
@@ -26,6 +28,8 @@ pub enum ConnectError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Client(#[from] ClientError),
+    #[error("the stored token was not read within the time limit")]
+    Timeout,
 }
 
 pub struct Reply {
@@ -56,18 +60,48 @@ pub struct Connection {
 impl Connection {
     pub fn open(
         dirs: &Dirs,
-        store: &dyn TokenStore,
+        store: &SharedStore,
         timeout: Duration,
     ) -> Result<Option<Self>, ConnectError> {
         let Some(config) = Config::load(dirs)? else {
             return Ok(None);
         };
-        let Some(token) = store.get(&config.server)? else {
+        Self::with_config(config, store, timeout)
+    }
+
+    pub fn with_config(
+        config: Config,
+        store: &SharedStore,
+        timeout: Duration,
+    ) -> Result<Option<Self>, ConnectError> {
+        let started = Instant::now();
+        let Some(token) = read_token(store, &config.server, timeout)? else {
             return Ok(None);
         };
-        let client = Client::new(&config.server, token, timeout)?;
+        let client = Client::new(
+            &config.server,
+            token,
+            timeout.saturating_sub(started.elapsed()),
+        )?;
         Ok(Some(Self { config, client }))
     }
+}
+
+fn read_token(
+    store: &SharedStore,
+    server: &str,
+    timeout: Duration,
+) -> Result<Option<Token>, ConnectError> {
+    let (sender, receiver) = mpsc::channel();
+    let store = SharedStore::clone(store);
+    let server = server.to_owned();
+    thread::spawn(move || {
+        let _ = sender.send(store.get(&server));
+    });
+    receiver
+        .recv_timeout(timeout)
+        .map_err(|_| ConnectError::Timeout)?
+        .map_err(ConnectError::from)
 }
 
 impl Client {
