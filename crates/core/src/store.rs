@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 pub struct Store {
     pub(crate) db: DatabaseConnection,
-    clock: Clock,
+    pub(crate) clock: Clock,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
