@@ -1983,3 +1983,43 @@ async fn moving_a_record_needs_a_status_the_target_project_knows() {
     assert_eq!(store.get(task).await.unwrap().project, Some(strict));
     assert_eq!(category_of(&db, task).await.as_deref(), Some("done"));
 }
+
+#[tokio::test]
+async fn project_needs_a_title() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let alpha = project(&store, "alpha").await;
+
+    let mut refused = Vec::new();
+    for value in [
+        json!({"kind": "project", "project": "none"}),
+        json!({"kind": "project", "project": "none", "title": "  "}),
+    ] {
+        refused.push(
+            store
+                .add(&ctx(), record(value))
+                .await
+                .map(|written| written.id),
+        );
+    }
+    let view = store.get(alpha).await.unwrap();
+    let cleared: VersionPatch = serde_json::from_value(json!({"title": null})).unwrap();
+    refused.push(
+        store
+            .edit(&ctx(), alpha, view.version.id, cleared)
+            .await
+            .map(|written| written.id),
+    );
+
+    for answer in refused {
+        assert!(
+            matches!(&answer, Err(CoreError::InvalidArgument(message)) if message.contains("title")),
+            "{answer:?}"
+        );
+    }
+    assert_eq!(
+        store.get(alpha).await.unwrap().version.title.as_deref(),
+        Some("alpha")
+    );
+}

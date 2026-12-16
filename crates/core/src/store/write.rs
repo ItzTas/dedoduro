@@ -93,6 +93,7 @@ impl Store {
             body,
             data,
         };
+        require_project_title(&input.kind, draft.title.as_deref())?;
         reject_duplicate_error(&writer, &input.kind, &draft.data).await?;
         let argument = draft.type_name.take();
         draft.type_name = type_of(&writer.txn, &input.kind, project, argument, &draft).await?;
@@ -247,6 +248,7 @@ pub(crate) async fn revise(
         }
         None => previous.title.clone(),
     };
+    require_project_title(&record.kind, draft.title.as_deref())?;
     let explicit = patch.r#type.is_some();
     let argument = writer.optional(patch.r#type.flatten().as_deref());
     let worked_out = type_of(&writer.txn, &record.kind, record.project, argument, &draft).await?;
@@ -509,6 +511,15 @@ async fn settle_status<C: ConnectionTrait>(
         .next();
     draft.status = first.as_ref().map(|(name, _)| name.clone());
     Ok(first.and_then(|(_, category)| Category::parse(&category)))
+}
+
+fn require_project_title(kind: &str, title: Option<&str>) -> Result<(), CoreError> {
+    if kind != "project" || title.is_some_and(|title| !title.trim().is_empty()) {
+        return Ok(());
+    }
+    Err(CoreError::InvalidArgument(
+        "a project needs a title: the title is the project's name".to_string(),
+    ))
 }
 
 fn refuse_computed_error_status(
