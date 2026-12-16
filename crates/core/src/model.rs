@@ -148,16 +148,43 @@ pub struct NewRecord {
     pub distinct: bool,
 }
 
+fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct VersionPatch {
-    pub path: Option<String>,
-    pub name: Option<String>,
-    pub title: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub path: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub name: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub title: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(
+        default,
+        rename = "type",
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub r#type: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
-    pub tags: Option<Vec<Tag>>,
-    pub refs: Option<Vec<Reference>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +249,30 @@ mod tests {
         assert_eq!(
             parse(json!({"project": "dedoduro"})),
             ProjectArg::Named("dedoduro".to_string())
+        );
+    }
+
+    #[test]
+    fn version_patch_tells_absent_from_cleared() {
+        let patch: VersionPatch = serde_json::from_value(json!({
+            "title": null,
+            "type": "plan",
+            "body": "text"
+        }))
+        .unwrap();
+
+        assert_eq!(
+            patch,
+            VersionPatch {
+                title: Some(None),
+                r#type: Some(Some("plan".to_string())),
+                body: Some("text".to_string()),
+                ..VersionPatch::default()
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&patch).unwrap(),
+            json!({"title": null, "type": "plan", "body": "text"})
         );
     }
 
