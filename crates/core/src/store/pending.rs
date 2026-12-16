@@ -1,7 +1,7 @@
 use super::delete::{self, Scope, label, title_of};
 use super::{CallContext, CoreError, Store, Writer, find_record, lock_record, set, sql, to_json};
 use crate::entity::{pending_actions, tokens};
-use crate::ids::{PendingId, RecordId};
+use crate::ids::{PendingId, RecordId, TokenId};
 use crate::model::Author;
 use crate::pending::{Action, Approver, LIFETIME, Outcome, Pending, PendingState};
 use sea_orm::{
@@ -16,10 +16,29 @@ const DECLINED: &str = "declined";
 const CHANGED: &str = "changed";
 
 #[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Planned {
+    Delete { record: RecordId, scope: Scope },
+    Unfreeze { record: RecordId },
+    RevokeToken { label: String, token: TokenId },
+}
+
+impl Planned {
+    fn action(&self) -> Action {
+        match self {
+            Self::Delete { record, .. } => Action::Delete { record: *record },
+            Self::Unfreeze { record } => Action::Unfreeze { record: *record },
+            Self::RevokeToken { label, .. } => Action::RevokeToken {
+                label: label.clone(),
+            },
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 struct Stored {
-    action: Action,
+    planned: Planned,
     author: Author,
-    scope: Option<Scope>,
 }
 
 fn stored(row: &pending_actions::Model) -> Result<Stored, CoreError> {
@@ -59,11 +78,17 @@ async fn named<C: ConnectionTrait>(conn: &C, id: RecordId) -> Result<(bool, Stri
 async fn prepare<C: ConnectionTrait>(
     conn: &C,
     action: &Action,
-) -> Result<(String, Option<Scope>), CoreError> {
+) -> Result<(String, Planned), CoreError> {
     match action {
         Action::Delete { record } => {
             let plan = delete::plan(conn, *record).await?;
-            Ok((plan.summary(), Some(plan.scope().clone())))
+            Ok((
+                plan.summary(),
+                Planned::Delete {
+                    record: *record,
+                    scope: plan.scope().clone(),
+                },
+            ))
         }
         Action::Unfreeze { record } => {
             let (frozen, name) = named(conn, *record).await?;
@@ -72,7 +97,10 @@ async fn prepare<C: ConnectionTrait>(
                     "record {record} is not frozen"
                 )));
             }
-            Ok((format!("unfreezes {name}"), None))
+            Ok((
+                format!("unfreezes {name}"),
+                Planned::Unfreeze { record: *record },
+            ))
         }
         Action::RevokeToken { label } => {
             let active = tokens::Entity::find()
@@ -80,12 +108,18 @@ async fn prepare<C: ConnectionTrait>(
                 .filter(tokens::Column::RevokedAt.is_null())
                 .one(conn)
                 .await?;
-            if active.is_none() {
+            let Some(active) = active else {
                 return Err(CoreError::InvalidArgument(format!(
                     "no active token is labelled {label}"
                 )));
-            }
-            Ok((format!("revokes the token labelled \"{label}\""), None))
+            };
+            Ok((
+                format!("revokes the token labelled \"{label}\""),
+                Planned::RevokeToken {
+                    label: label.clone(),
+                    token: active.id.into(),
+                },
+            ))
         }
     }
 }
@@ -98,24 +132,20 @@ fn present<T>(result: Result<T, CoreError>) -> Result<Option<T>, CoreError> {
     }
 }
 
-async fn run(
-    writer: &mut Writer,
-    action: Action,
-    scope: Option<Scope>,
-) -> Result<Option<String>, CoreError> {
-    match action {
-        Action::Delete { record } => {
+async fn run(writer: &mut Writer, planned: Planned) -> Result<Option<String>, CoreError> {
+    match planned {
+        Planned::Delete { record, scope } => {
             if present(lock_record(&writer.txn, record).await)?.is_none() {
                 return Ok(None);
             }
             let plan = delete::plan(&writer.txn, record).await?;
-            if scope.as_ref() != Some(plan.scope()) {
+            if *plan.scope() != scope {
                 return Ok(None);
             }
             delete::delete(writer, &plan).await?;
             Ok(Some(plan.outcome()))
         }
-        Action::Unfreeze { record } => {
+        Planned::Unfreeze { record } => {
             let Some(locked) = present(lock_record(&writer.txn, record).await)? else {
                 return Ok(None);
             };
@@ -126,12 +156,12 @@ async fn run(
             let (_, name) = named(&writer.txn, record).await?;
             Ok(Some(format!("unfroze {name}")))
         }
-        Action::RevokeToken { label } => {
+        Planned::RevokeToken { label, token } => {
             let revoked = writer
                 .txn
                 .execute_raw(sql(
-                    "UPDATE tokens SET revoked_at = $2 WHERE label = $1 AND revoked_at IS NULL",
-                    vec![label.clone().into(), writer.now.into()],
+                    "UPDATE tokens SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL",
+                    vec![Uuid::from(token).into(), writer.now.into()],
                 ))
                 .await?;
             if revoked.rows_affected() == 0 {
@@ -177,14 +207,13 @@ async fn decide(
 
 impl Store {
     pub async fn request(&self, ctx: &CallContext, action: Action) -> Result<Pending, CoreError> {
-        let (summary, scope) = prepare(&self.db, &action).await?;
+        let (summary, planned) = prepare(&self.db, &action).await?;
         let now = (self.clock)();
         let row = pending_actions::ActiveModel {
             id: Set(Uuid::from(PendingId::new())),
             action: Set(to_json(&Stored {
-                action: action.clone(),
+                planned,
                 author: ctx.author.clone(),
-                scope,
             })?),
             summary: Set(summary),
             requested_by: Set(Some(ctx.author.token.into())),
@@ -201,11 +230,7 @@ impl Store {
     pub async fn approve(&self, id: PendingId, by: Approver) -> Result<Outcome, CoreError> {
         let txn = self.db.begin().await?;
         let row = waiting(&txn, id, (self.clock)()).await?;
-        let Stored {
-            action,
-            author,
-            scope,
-        } = stored(&row)?;
+        let Stored { planned, author } = stored(&row)?;
         let mut writer = self.writer_in(txn, &author).await?;
         if let Approver::Passkey(passkey) = by {
             writer
@@ -216,7 +241,7 @@ impl Store {
                 ))
                 .await?;
         }
-        let Some(summary) = run(&mut writer, action, scope).await? else {
+        let Some(summary) = run(&mut writer, planned).await? else {
             decide(&writer.txn, id, writer.now, CHANGED).await?;
             writer.commit().await?;
             return Err(CoreError::PendingChanged(id));
@@ -240,8 +265,8 @@ impl Store {
             .one(&self.db)
             .await?
             .ok_or(CoreError::PendingNotFound(id))?;
-        let Stored { action, .. } = stored(&row)?;
-        Ok((view(&row, action), state(&row, (self.clock)())))
+        let Stored { planned, .. } = stored(&row)?;
+        Ok((view(&row, planned.action()), state(&row, (self.clock)())))
     }
 
     pub async fn pending_status(&self, id: PendingId) -> Result<PendingState, CoreError> {

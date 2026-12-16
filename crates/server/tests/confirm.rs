@@ -862,6 +862,44 @@ async fn cross_site_posts_are_refused() {
 }
 
 #[tokio::test]
+async fn revoke_spares_a_token_reissued_under_the_same_label() {
+    let Some(server) = server().await else { return };
+    let laptop = server.token("laptop").await;
+    server.token("phone").await;
+    let requested = post(
+        server.address,
+        "/api/v1/tokens/phone/revoke",
+        Some(laptop.expose()),
+        None,
+    )
+    .await;
+    let pending = pending_of(&json(&requested));
+    server.revoke("phone").await;
+    let reissued = server.token("phone").await;
+
+    let approved = admin::confirm(
+        server.db.connection(),
+        &server.clock(),
+        pending.parse().unwrap(),
+    )
+    .await
+    .unwrap_err();
+    let still_open = server
+        .get(
+            "/api/v1/tokens",
+            Some(&format!("Bearer {}", reissued.expose())),
+        )
+        .await;
+
+    assert!(matches!(approved, CoreError::PendingChanged(_)));
+    assert_eq!(still_open.status, 200);
+    assert_eq!(
+        state(&server, laptop.expose(), &pending).await["state"],
+        "changed"
+    );
+}
+
+#[tokio::test]
 async fn container_confirm_runs_action() {
     let Some(server) = server().await else { return };
     let token = server.token("laptop").await;
