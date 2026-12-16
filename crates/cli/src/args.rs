@@ -78,4 +78,5 @@ pub enum ClaudeCodeEvent {
     PreToolUse,
     SessionStart,
     Stop,
+    SessionEnd,
 }

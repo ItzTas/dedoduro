@@ -556,3 +556,92 @@ fn stop_is_silent_when_the_keyring_hangs() {
     assert_eq!(outcome.code, 0);
     assert_eq!(outcome.stdout, "");
 }
+
+fn session_end_input(session: &str) -> Value {
+    let mut input = fixture("session-end", None);
+    input["session_id"] = json!(session);
+    input
+}
+
+#[test]
+fn session_end_closes_the_session_record_silently() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/alpha");
+    server.post(
+        "/api/v1/session/start",
+        json!({"session": "s-1", "cwd": "~/alpha", "level": "off"}),
+    );
+    server.advance(60);
+
+    let outcome = hook(&sandbox, "session-end", &session_end_input("s-1"));
+
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "");
+    let record = server.post("/api/v1/get", json!({"id": "current", "session": "s-1"}));
+    assert_eq!(record["version"]["status"], "closed");
+    assert_eq!(
+        record["version"]["data"]["ended_at"],
+        "2026-12-15T10:01:00Z"
+    );
+}
+
+#[test]
+fn session_end_is_silent_without_a_session_record() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+
+    let outcome = hook(&sandbox, "session-end", &session_end_input("s-1"));
+
+    assert_eq!(outcome.code, 0);
+    assert_eq!(outcome.stdout, "");
+}
+
+#[test]
+fn session_end_is_silent_when_the_server_is_unreachable() {
+    let sandbox = Sandbox::logged_in(&refused_server(), "ddr_token");
+
+    let outcome = hook(&sandbox, "session-end", &session_end_input("s-1"));
+
+    assert_eq!(outcome.code, 0);
+    assert_eq!(outcome.stdout, "");
+}
+
+#[test]
+fn session_end_is_silent_for_input_that_is_not_json() {
+    let sandbox = Sandbox::logged_in(&refused_server(), "ddr_token");
+
+    let outcome = sandbox.run(&["hook", "claude-code", "session-end"], "not json");
+
+    assert_eq!(outcome.code, 0);
+    assert_eq!(outcome.stdout, "");
+}
+
+#[test]
+fn session_end_gives_up_when_the_keyring_hangs() {
+    let sandbox = Sandbox::logged_in(&silent_server(), "ddr_token");
+    let input = session_end_input("s-1").to_string();
+
+    let started = Instant::now();
+    let outcome = sandbox.run_with(
+        Arc::new(StuckStore),
+        &["hook", "claude-code", "session-end"],
+        &input,
+    );
+
+    assert!(started.elapsed() < Duration::from_millis(2500));
+    assert_eq!(outcome.code, 0);
+    assert_eq!(outcome.stdout, "");
+}
+
+#[test]
+fn session_end_gives_up_when_the_server_hangs() {
+    let sandbox = Sandbox::logged_in(&silent_server(), "ddr_token");
+
+    let started = Instant::now();
+    let outcome = hook(&sandbox, "session-end", &session_end_input("s-1"));
+
+    assert!(started.elapsed() < Duration::from_millis(2500));
+    assert_eq!(outcome.code, 0);
+    assert_eq!(outcome.stdout, "");
+}

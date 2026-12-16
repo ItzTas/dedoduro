@@ -71,10 +71,11 @@ claude --plugin-dir plugin
 ```
 
 The plugin adds the MCP server `dedoduro`, which authenticates with the token from `dedo login`.
-Three hooks call `dedo`. Before each dedoduro tool call, one adds the session id, folder and git
+Four hooks call `dedo`. Before each dedoduro tool call, one adds the session id, folder and git
 remote, so the server knows which project and session wrote a record. At session start, one puts
 the project panel into the agent's context. At stop, one asks for a handoff, once, if the session
-wrote records and left none. A skill tells the agent when to write each kind of record.
+wrote records and left none. When the session ends, one closes its session record. A skill tells
+the agent when to write each kind of record.
 
 A folder matches a project by its path or its git remote. Add a `project` record to register one.
 Without a match, the agent writes to the personal diary only when it passes `project: none`.

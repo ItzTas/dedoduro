@@ -223,3 +223,15 @@ pub fn stop(text: &str, context: &Context) -> anyhow::Result<Option<String>> {
     })
     .map(Some)
 }
+
+pub fn session_end(text: &str, context: &Context) -> anyhow::Result<()> {
+    let input = parse(text)?;
+    let Some(connection) = Connection::open(context.dirs, &context.store, TIMEOUT)? else {
+        return Ok(());
+    };
+    connection.client.post(
+        &["api", "v1", "session", &input.session_id, "end"],
+        &json!({}),
+    )?;
+    Ok(())
+}
