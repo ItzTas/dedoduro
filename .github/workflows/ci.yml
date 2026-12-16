@@ -18,23 +18,6 @@ jobs:
   check:
     name: Lint, test and audit
     runs-on: ubuntu-24.04
-    services:
-      postgres:
-        image: ghcr.io/${{ github.repository_owner }}/postgres-search:latest
-        credentials:
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-        env:
-          POSTGRES_DB: dedoduro
-          POSTGRES_USER: dedoduro
-          POSTGRES_PASSWORD: dedoduro
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U dedoduro -d dedoduro"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     env:
       CI: "1"
       TEST_DATABASE_URL: postgres://dedoduro:dedoduro@localhost:5432/dedoduro?sslmode=disable
@@ -48,6 +31,29 @@ jobs:
 
       - name: Install cargo-deny
         run: cargo install cargo-deny --locked --version 0.20.2
+
+      - name: Log in to ghcr.io
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Start Postgres
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          docker run -d --name postgres \
+            --env POSTGRES_DB=dedoduro \
+            --env POSTGRES_USER=dedoduro \
+            --env POSTGRES_PASSWORD=dedoduro \
+            --publish 5432:5432 \
+            "ghcr.io/${owner}/postgres-search:latest"
+          for _ in $(seq 1 40); do
+            if docker exec postgres pg_isready -h 127.0.0.1 -U dedoduro -d dedoduro; then
+              exit 0
+            fi
+            sleep 3
+          done
+          docker logs postgres
+          exit 1
 
       - name: Create the template database
         run: psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f compose/initdb/00-template.sql

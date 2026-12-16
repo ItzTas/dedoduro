@@ -6,6 +6,10 @@
 #                         database_url_file = "/run/secrets/database_url"
 #   database_url.secret   postgres://dedoduro:<password>@postgres:5432/dedoduro?sslmode=disable
 #   postgres.env          POSTGRES_PASSWORD=<password>
+#
+# dedodurod runs as uid 65532, so both mounted files must be readable by it:
+#   chown 65532:65532 dedodurod.toml database_url.secret
+#   chmod 0440 dedodurod.toml database_url.secret
 
 services:
   postgres:

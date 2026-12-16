@@ -4,7 +4,8 @@ target
 .githooks
 .superpowers
 .claude
-.env
+**/.env*
+!**/.env.example
 plugin
 deploy
 compose

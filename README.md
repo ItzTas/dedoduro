@@ -97,4 +97,6 @@ non-root user, listens on port 8080 and reads its config from `/etc/dedoduro/ded
 checks itself against `/healthz` on that port, so a different `bind` port needs a matching `healthcheck` override in compose.
 
 `deploy/compose.example.yaml` shows it next to the Postgres image, with the config file and the
-file named by `database_url_file` mounted read-only. Fill in the placeholders first.
+file named by `database_url_file` mounted read-only. Fill in the placeholders first. The server
+runs as uid 65532, so give that user read access to both mounted files, for example with
+`chown 65532:65532` and `chmod 0440`.
