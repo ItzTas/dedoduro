@@ -16,7 +16,7 @@ use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use support::{Answer, PUBLIC_URL, TestServer, server, server_at};
+use support::{Advancer, Answer, PUBLIC_URL, TestServer, server, server_at};
 use time::format_description::well_known::Rfc3339;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -223,10 +223,18 @@ fn pending_of(answer: &Value) -> String {
 }
 
 #[derive(Clone)]
+enum AfterAccept {
+    Nothing,
+    Confirm,
+    Advance(Advancer),
+}
+
+#[derive(Clone)]
 struct Browser {
     address: SocketAddr,
     passkey: Option<Arc<Mutex<SoftPasskey>>>,
     reply: ElicitationAction,
+    after_accept: AfterAccept,
     legacy: bool,
     url_elicitation: bool,
     seen: Arc<Mutex<Vec<(String, String, String)>>>,
@@ -242,6 +250,7 @@ impl Browser {
             address: server.address,
             passkey,
             reply,
+            after_accept: AfterAccept::Nothing,
             legacy: false,
             url_elicitation: true,
             seen: Arc::new(Mutex::new(Vec::new())),
@@ -272,10 +281,21 @@ impl ClientHandler for Browser {
             .lock()
             .unwrap()
             .push((message, url.clone(), elicitation_id));
-        if let Some(passkey) = &self.passkey {
-            let pending = url.rsplit('/').next().unwrap();
-            let done = confirm(self.address, passkey, pending).await;
-            assert_eq!(done.status, 200, "{}", done.body);
+        let pending = url.rsplit('/').next().unwrap().to_string();
+        match (&self.after_accept, &self.passkey) {
+            (AfterAccept::Advance(advance), _) => advance(121),
+            (AfterAccept::Confirm, Some(passkey)) => {
+                let (address, passkey) = (self.address, passkey.clone());
+                tokio::spawn(async move {
+                    let done = confirm(address, &passkey, &pending).await;
+                    assert_eq!(done.status, 200, "{}", done.body);
+                });
+            }
+            (_, Some(passkey)) => {
+                let done = confirm(self.address, passkey, &pending).await;
+                assert_eq!(done.status, 200, "{}", done.body);
+            }
+            (_, None) => {}
         }
         Ok(ElicitResult::new(self.reply.clone()))
     }
@@ -500,6 +520,40 @@ async fn legacy_client_waits_on_url_elicitation() {
     assert_eq!(answer, format!("done: deleted note \"evidence\" ({id})"));
     assert_eq!(browser.seen().len(), 1);
     assert!(!exists(&server, &id).await);
+}
+
+#[tokio::test]
+async fn legacy_client_waits_for_the_owner_after_accepting() {
+    let Some(server) = server().await else { return };
+    let passkey = owner();
+    register(&server, &passkey).await;
+    let token = server.token("laptop").await;
+    let id = add_note(&server, token.expose(), "evidence").await;
+    let mut browser = Browser::new(&server, Some(passkey), ElicitationAction::Accept);
+    browser.legacy = true;
+    browser.after_accept = AfterAccept::Confirm;
+    let client = connect(&server, token.expose(), browser).await;
+
+    let answer = ok(&client, "delete", json!({"id": id})).await;
+
+    assert_eq!(answer, format!("done: deleted note \"evidence\" ({id})"));
+    assert!(!exists(&server, &id).await);
+}
+
+#[tokio::test]
+async fn legacy_client_stops_waiting_after_two_minutes() {
+    let Some(server) = server().await else { return };
+    let token = server.token("laptop").await;
+    let id = add_note(&server, token.expose(), "evidence").await;
+    let mut browser = Browser::new(&server, None, ElicitationAction::Accept);
+    browser.legacy = true;
+    browser.after_accept = AfterAccept::Advance(server.advancer());
+    let client = connect(&server, token.expose(), browser).await;
+
+    let answer = ok(&client, "delete", json!({"id": id})).await;
+
+    assert!(answer.starts_with("pending: confirm at "), "{answer}");
+    assert!(exists(&server, &id).await);
 }
 
 #[tokio::test]

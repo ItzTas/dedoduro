@@ -32,10 +32,12 @@ use rmcp::{ErrorData, Peer, RoleServer, ServerHandler, tool, tool_handler, tool_
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
+use time::OffsetDateTime;
 use url::Url;
 
 const CONFIRM: &str = "confirm";
 const ELICITATION_TIMEOUT: Duration = Duration::from_secs(120);
+const OWNER_POLL: Duration = Duration::from_millis(250);
 
 #[derive(Clone)]
 pub struct Diary {
@@ -127,15 +129,29 @@ impl Diary {
                 InputRequiredResult::new(Some(requests), Some(pending.id.to_string())).into(),
             );
         }
+        let deadline = (self.ops.clock)() + ELICITATION_TIMEOUT;
         match request
             .peer
             .create_elicitation_with_timeout(params, Some(ELICITATION_TIMEOUT))
             .await
         {
+            Ok(result) if result.action == ElicitationAction::Accept => {
+                self.wait_for_owner(pending.id, deadline).await?;
+            }
             Ok(result) => self.react(pending.id, &result.action).await?,
             Err(error) => tracing::warn!(%error, "the confirmation dialog got no answer"),
         }
         Ok(complete(self.answer(pending.id).await?))
+    }
+
+    async fn wait_for_owner(&self, id: PendingId, deadline: OffsetDateTime) -> Result<(), Failure> {
+        loop {
+            let (_, state) = self.store.pending(id).await?;
+            if state != PendingState::Waiting || (self.ops.clock)() >= deadline {
+                return Ok(());
+            }
+            tokio::time::sleep(OWNER_POLL).await;
+        }
     }
 
     async fn react(&self, id: PendingId, action: &ElicitationAction) -> Result<(), Failure> {

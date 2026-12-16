@@ -32,6 +32,8 @@ pub struct Answer {
     pub body: String,
 }
 
+pub type Advancer = Arc<dyn Fn(i64) + Send + Sync>;
+
 pub const PUBLIC_URL: &str = "https://dedoduro.test";
 
 pub async fn server() -> Option<TestServer> {
@@ -107,6 +109,13 @@ impl TestServer {
 
     pub fn advance(&self, seconds: i64) {
         self.elapsed.fetch_add(seconds, Ordering::SeqCst);
+    }
+
+    pub fn advancer(&self) -> Advancer {
+        let elapsed = self.elapsed.clone();
+        Arc::new(move |seconds| {
+            elapsed.fetch_add(seconds, Ordering::SeqCst);
+        })
     }
 
     pub async fn token(&self, label: &str) -> Secret {
