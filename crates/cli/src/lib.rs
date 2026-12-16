@@ -1,0 +1,64 @@
+mod args;
+mod client;
+mod commands;
+mod config;
+mod hook;
+mod keyring;
+mod opener;
+mod render;
+
+use args::{Cli, Command};
+use clap::Parser;
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+
+pub use config::Dirs;
+pub use keyring::{MemoryStore, SystemKeyring, Token, TokenStore};
+pub use opener::{Opener, XdgOpen};
+
+pub struct Context<'a> {
+    pub dirs: &'a Dirs,
+    pub store: &'a dyn TokenStore,
+    pub opener: &'a dyn Opener,
+    pub cwd: PathBuf,
+    pub interactive: bool,
+}
+
+pub struct Streams<'a> {
+    pub stdin: &'a mut dyn BufRead,
+    pub stdout: &'a mut dyn Write,
+    pub stderr: &'a mut dyn Write,
+}
+
+pub fn run<I, S>(arguments: I, context: &Context, streams: &mut Streams) -> u8
+where
+    I: IntoIterator<Item = S>,
+    S: Into<std::ffi::OsString> + Clone,
+{
+    let cli = match Cli::try_parse_from(arguments) {
+        Ok(cli) => cli,
+        Err(error) => return usage(&error, streams),
+    };
+    if let Command::Hook { agent } = cli.command {
+        commands::hook(agent, context, streams);
+        return 0;
+    }
+    match commands::execute(cli.command, context, streams) {
+        Ok(()) => 0,
+        Err(error) => {
+            let _ = writeln!(streams.stderr, "dedo: {error:#}");
+            1
+        }
+    }
+}
+
+fn usage(error: &clap::Error, streams: &mut Streams) -> u8 {
+    let text = error.render().to_string();
+    let sink = if error.use_stderr() {
+        &mut streams.stderr
+    } else {
+        &mut streams.stdout
+    };
+    let _ = write!(sink, "{text}");
+    u8::try_from(error.exit_code()).unwrap_or(2)
+}

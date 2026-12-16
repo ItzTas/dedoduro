@@ -1,0 +1,159 @@
+pub mod claude_code;
+
+use serde_json::{Map, Value};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub struct Place {
+    pub folder: String,
+    pub git_remote: Option<String>,
+}
+
+impl Place {
+    pub fn of(cwd: &Path, home: &Path) -> Self {
+        Self {
+            folder: tilde(&cwd.to_string_lossy(), home),
+            git_remote: git_remote(cwd),
+        }
+    }
+
+    pub fn describe(&self, body: &mut Map<String, Value>) {
+        body.insert("cwd".into(), Value::String(self.folder.clone()));
+        if let Some(remote) = &self.git_remote {
+            body.insert("git_remote".into(), Value::String(remote.clone()));
+        }
+    }
+
+    pub fn query(&self) -> Vec<(&'static str, &str)> {
+        let mut pairs = vec![("cwd", self.folder.as_str())];
+        if let Some(remote) = &self.git_remote {
+            pairs.push(("git_remote", remote.as_str()));
+        }
+        pairs
+    }
+}
+
+pub fn tilde(path: &str, home: &Path) -> String {
+    let Ok(rest) = Path::new(path).strip_prefix(home) else {
+        return path.to_owned();
+    };
+    if rest.as_os_str().is_empty() {
+        return "~".to_owned();
+    }
+    format!("~/{}", rest.display())
+}
+
+pub fn git_remote(cwd: &Path) -> Option<String> {
+    let dot_git = cwd
+        .ancestors()
+        .map(|directory| directory.join(".git"))
+        .find(|candidate| candidate.exists())?;
+    let config = fs::read_to_string(config_path(&dot_git)?).ok()?;
+    origin_url(&config).map(|url| without_credentials(&url))
+}
+
+fn config_path(dot_git: &Path) -> Option<PathBuf> {
+    if dot_git.is_dir() {
+        return Some(dot_git.join("config"));
+    }
+    let pointer = fs::read_to_string(dot_git).ok()?;
+    let target = pointer
+        .lines()
+        .find_map(|line| line.strip_prefix("gitdir:"))?
+        .trim();
+    let gitdir = dot_git.parent()?.join(target);
+    let Ok(common) = fs::read_to_string(gitdir.join("commondir")) else {
+        return Some(gitdir.join("config"));
+    };
+    Some(gitdir.join(common.trim()).join("config"))
+}
+
+fn origin_url(config: &str) -> Option<String> {
+    let mut in_origin = false;
+    for line in config.lines().map(str::trim) {
+        if let Some(header) = line.strip_prefix('[') {
+            in_origin = is_origin(header);
+            continue;
+        }
+        if !in_origin {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("url") {
+            return Some(value.trim().trim_matches('"').to_owned());
+        }
+    }
+    None
+}
+
+fn is_origin(header: &str) -> bool {
+    let Some((section, name)) = header.split(']').next().and_then(|h| h.split_once(' ')) else {
+        return false;
+    };
+    section.eq_ignore_ascii_case("remote") && name.trim() == "\"origin\""
+}
+
+fn without_credentials(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let Some(at) = rest[..authority_end].rfind('@') else {
+        return url.to_owned();
+    };
+    format!("{scheme}://{}", &rest[at + 1..])
+}
+
+fn is_file_stem(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-')
+}
+
+pub struct PanelCache {
+    dir: PathBuf,
+}
+
+impl PanelCache {
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    fn folders(&self) -> PathBuf {
+        self.dir.join("folders.json")
+    }
+
+    pub fn remember(&self, folder: &str, project_id: &str, panel: &str) -> io::Result<()> {
+        if !is_file_stem(project_id) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the project id is not a plain identifier",
+            ));
+        }
+        fs::create_dir_all(&self.dir)?;
+        let mut known = self.known_folders();
+        known.insert(folder.to_owned(), Value::String(project_id.to_owned()));
+        fs::write(self.folders(), Value::Object(known).to_string())?;
+        fs::write(self.dir.join(format!("{project_id}.txt")), panel)
+    }
+
+    pub fn recall(&self, folder: &str) -> Option<String> {
+        let known = self.known_folders();
+        let project_id = known.get(folder)?.as_str()?;
+        if !is_file_stem(project_id) {
+            return None;
+        }
+        fs::read_to_string(self.dir.join(format!("{project_id}.txt"))).ok()
+    }
+
+    fn known_folders(&self) -> Map<String, Value> {
+        let Ok(text) = fs::read_to_string(self.folders()) else {
+            return Map::new();
+        };
+        serde_json::from_str(&text).unwrap_or_default()
+    }
+}
