@@ -477,6 +477,42 @@ async fn comment_on_a_project_belongs_to_that_project() {
 }
 
 #[tokio::test]
+async fn personal_diary_lists_no_projects() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let projects = [
+        project(&store, "dedoduro").await,
+        project(&store, "other").await,
+    ];
+    let note = add(
+        &store,
+        json!({"kind": "note", "project": "none", "body": "diary"}),
+    )
+    .await;
+    let diary = |kind: Option<&str>, path: Option<&str>| ListQuery {
+        project: ProjectArg::None,
+        kind: kind.map(str::to_string),
+        path: path.map(str::to_string),
+        ..ListQuery::default()
+    };
+
+    let listed = store.list(&ctx(), diary(None, None)).await.unwrap();
+    let root = store.list(&ctx(), diary(None, Some("/"))).await.unwrap();
+    let listed_projects = store
+        .list(&ctx(), diary(Some("project"), None))
+        .await
+        .unwrap();
+
+    let ids = |page: &dedoduro_core::store::ListPage| {
+        page.items.iter().map(|item| item.id).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&listed), vec![note.id]);
+    assert_eq!(ids(&root), vec![note.id]);
+    assert_eq!(ids(&listed_projects), vec![projects[1], projects[0]]);
+}
+
+#[tokio::test]
 async fn name_is_unique_per_project_and_folder() {
     let Some((_db, store)) = setup().await else {
         return;

@@ -229,6 +229,9 @@ impl Store {
             Some(kind) => filters.filter("c.kind = {}", kind.clone()),
             None => filters.conditions.push("c.kind <> 'comment'".to_string()),
         }
+        if project.is_none() && query.kind.is_none() {
+            filters.conditions.push("c.kind <> 'project'".to_string());
+        }
         if let Some(status) = query.status {
             filters.filter("c.category = {}", status.as_str());
         }
