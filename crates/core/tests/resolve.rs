@@ -436,3 +436,27 @@ async fn path_and_git_for_the_same_project_resolve_to_it() {
 
     assert_eq!(project_of(&db, id).await, Some(both.to_string()));
 }
+
+#[tokio::test]
+async fn git_reference_stored_normalised_matches_other_remote_forms() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+    let repo = project(
+        &store,
+        "repo",
+        json!([{"kind": "git", "value": "github.com/x/y"}]),
+    )
+    .await;
+
+    for remote in ["https://github.com/x/y.git", "git@github.com:x/y.git"] {
+        let id = note(&store, &ctx("s", "~/anywhere", Some(remote)), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            project_of(&db, id).await,
+            Some(repo.to_string()),
+            "{remote}"
+        );
+    }
+}

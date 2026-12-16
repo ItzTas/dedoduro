@@ -12,7 +12,10 @@ pub fn normalize_remote(url: &str) -> Option<String> {
     let url = url.trim();
     let (host, path) = match url.split_once("://") {
         Some((_, rest)) => rest.split_once('/')?,
-        None => url.split_once(':')?,
+        None => match url.split_once(':') {
+            Some((host, path)) if !host.contains('/') => (host, path),
+            _ => url.split_once('/').filter(|(host, _)| host.contains('.'))?,
+        },
     };
     let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
     let host = match host.split_once(':') {
