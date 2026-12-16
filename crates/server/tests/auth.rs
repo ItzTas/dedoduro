@@ -301,3 +301,28 @@ async fn token_revoke_cuts_access() {
         401
     );
 }
+
+#[tokio::test]
+async fn revoked_label_can_be_created_again() {
+    let Some(server) = server().await else { return };
+    let setup = Setup::new(server.db.url());
+    let first = setup.run(&["token", "create", "--label", "laptop"]);
+    let revoked = setup.run(&["token", "revoke", "--label", "laptop"]);
+
+    let second = setup.run(&["token", "create", "--label", "laptop"]);
+    let third = setup.run(&["token", "create", "--label", "laptop"]);
+    let listed = setup.run(&["token", "list"]);
+
+    assert!(first.status.success());
+    assert!(revoked.status.success());
+    assert!(second.status.success());
+    assert!(!third.status.success());
+    let listing = String::from_utf8(listed.stdout).unwrap();
+    let rows: Vec<&str> = listing
+        .lines()
+        .filter(|line| line.starts_with("laptop\t"))
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.iter().filter(|r| r.ends_with("\trevoked")).count(), 1);
+    assert_eq!(rows.iter().filter(|r| r.ends_with("\tactive")).count(), 1);
+}
