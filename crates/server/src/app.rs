@@ -2,6 +2,7 @@ use crate::admin::{TokenInfo, list_tokens};
 use crate::auth::protect;
 use crate::confirm;
 use crate::mcp::Diary;
+use crate::ops::Ops;
 use crate::page::Refusal;
 use crate::passkey::{self, Passkeys};
 use axum::extract::{Request, State};
@@ -25,12 +26,15 @@ pub struct AppState {
     pub(crate) public_url: Url,
     pub(crate) store: Arc<Store>,
     pub(crate) passkeys: Arc<Passkeys>,
+    pub(crate) ops: Ops,
 }
 
 impl AppState {
     pub fn new(clock: Clock, database: DatabaseConnection, public_url: Url) -> Self {
+        let store = Arc::new(Store::new(database.clone(), clock.clone()));
         Self {
-            store: Arc::new(Store::new(database.clone(), clock.clone())),
+            ops: Ops::new(store.clone(), database.clone(), clock.clone()),
+            store,
             passkeys: Arc::new(Passkeys::new(&public_url)),
             clock,
             database,

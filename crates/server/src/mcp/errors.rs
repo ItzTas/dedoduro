@@ -1,3 +1,4 @@
+use crate::ops::Fault;
 use dedoduro_core::error::CoreError;
 use dedoduro_core::ids::RecordId;
 use dedoduro_core::model::ErrorMatch;
@@ -14,6 +15,15 @@ pub enum Failure {
     Unauthenticated,
     NoSessionRecord,
     Encode(serde_json::Error),
+}
+
+impl From<Fault> for Failure {
+    fn from(fault: Fault) -> Self {
+        match fault {
+            Fault::Core(error) => Self::Core(error),
+            Fault::NoSessionRecord => Self::NoSessionRecord,
+        }
+    }
 }
 
 impl From<CoreError> for Failure {
