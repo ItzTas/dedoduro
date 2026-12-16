@@ -11,6 +11,7 @@ async fn healthz_answers_ok() {
     let app = router(AppState {
         clock: system_clock(),
         database: DatabaseConnection::default(),
+        public_url: "https://dedoduro.test".parse().unwrap(),
     });
     tokio::spawn(async move { axum::serve(listener, app).await });
 

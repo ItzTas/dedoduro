@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 use support::{TestServer, server};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
 const TOOLS: [&str; 13] = [
@@ -34,7 +36,6 @@ const TOOLS: [&str; 13] = [
     "set",
 ];
 const HOOK_FIELDS: [&str; 4] = ["session", "agent", "cwd", "git_remote"];
-const HOOK_DESCRIPTION: &str = "filled in by the dedoduro plugin; leave empty";
 const GITHUB_PAT: &str = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
 
 #[derive(Clone, Default)]
@@ -147,6 +148,24 @@ async fn add_note(client: &Client, body: &str) -> (String, String) {
     (field(&answer, "id"), field(&answer, "version"))
 }
 
+async fn initialize_status(server: &TestServer, host: &str, token: &str) -> u16 {
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"host-check","version":"1"}}}"#;
+    let request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut line = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !line.ends_with(b"\r\n") {
+        stream.read_exact(&mut byte).await.unwrap();
+        line.push(byte[0]);
+    }
+    let line = String::from_utf8(line).unwrap();
+    line.split(' ').nth(1).unwrap().parse().unwrap()
+}
+
 fn record(answer: &str) -> Value {
     serde_json::from_str(answer).unwrap_or_else(|_| panic!("not JSON: {answer}"))
 }
@@ -162,19 +181,14 @@ async fn lists_thirteen_tools() {
     names.sort_unstable();
     assert_eq!(names, TOOLS);
     for tool in &tools {
-        let properties = tool.input_schema["properties"].as_object().unwrap();
-        for hook in HOOK_FIELDS {
-            assert_eq!(
-                properties[hook]["description"], HOOK_DESCRIPTION,
-                "{} {hook}",
-                tool.name
-            );
-        }
-        let required = tool.input_schema.get("required").and_then(Value::as_array);
+        let properties = tool
+            .input_schema
+            .get("properties")
+            .and_then(Value::as_object);
         for hook in HOOK_FIELDS {
             assert!(
-                required.is_none_or(|required| !required.contains(&json!(hook))),
-                "{} requires {hook}",
+                properties.is_none_or(|properties| !properties.contains_key(hook)),
+                "{} shows {hook}, which the dedoduro plugin fills in",
                 tool.name
             );
         }
@@ -201,25 +215,10 @@ async fn tool_list_is_under_budget() {
 
     let listed = client.list_tools(None).await.unwrap();
 
-    let whole = serde_json::to_value(&listed).unwrap();
-    let mut written_by_agents = whole.clone();
-    for tool in written_by_agents["tools"].as_array_mut().unwrap() {
-        let properties = tool["inputSchema"]["properties"].as_object_mut().unwrap();
-        for hook in HOOK_FIELDS {
-            properties.remove(hook);
-        }
-    }
-    let tokens = |value: &Value| serde_json::to_string(value).unwrap().chars().count() / 4;
-    println!(
-        "tools/list: about {} tokens, {} without the plugin-filled fields",
-        tokens(&whole),
-        tokens(&written_by_agents)
-    );
-    assert!(
-        tokens(&written_by_agents) < 2_000,
-        "{} tokens",
-        tokens(&written_by_agents)
-    );
+    let characters = serde_json::to_string(&listed).unwrap().chars().count();
+    let tokens = characters / 4;
+    println!("tools/list: {characters} characters, about {tokens} tokens");
+    assert!(tokens < 2_000, "{tokens} tokens");
 }
 
 #[tokio::test]
@@ -547,6 +546,20 @@ async fn call_without_token_is_rejected() {
     assert_eq!(raw.status, 401);
     assert!(raw.headers.contains("www-authenticate: bearer"));
     assert_eq!(raw.body, "unauthorized");
+}
+
+#[tokio::test]
+async fn mcp_answers_only_the_public_and_loopback_hosts() {
+    let Some(server) = server().await else { return };
+    let token = server.token("laptop").await;
+
+    let evil = initialize_status(&server, "evil.example", token.expose()).await;
+    let public = initialize_status(&server, "dedoduro.test", token.expose()).await;
+    let loopback = initialize_status(&server, &server.address.to_string(), token.expose()).await;
+
+    assert_eq!(evil, 403);
+    assert_eq!(public, 200);
+    assert_eq!(loopback, 200);
 }
 
 #[tokio::test]

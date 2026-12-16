@@ -10,11 +10,29 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use sea_orm::DatabaseConnection;
 use std::sync::Arc;
+use url::Url;
 
 #[derive(Clone)]
 pub struct AppState {
     pub clock: Clock,
     pub database: DatabaseConnection,
+    pub public_url: Url,
+}
+
+fn mcp_hosts(public_url: &Url) -> Vec<String> {
+    let mut hosts = vec![
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+        "[::1]".to_string(),
+    ];
+    let Some(host) = public_url.host_str() else {
+        return hosts;
+    };
+    hosts.push(match public_url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    });
+    hosts
 }
 
 pub fn router(state: AppState) -> Router {
@@ -22,7 +40,7 @@ pub fn router(state: AppState) -> Router {
     let mcp = StreamableHttpService::new(
         move || Ok(diary.clone()),
         Arc::new(LocalSessionManager::default()),
-        StreamableHttpServerConfig::default().disable_allowed_hosts(),
+        StreamableHttpServerConfig::default().with_allowed_hosts(mcp_hosts(&state.public_url)),
     );
     let protected = Router::new()
         .route("/api/v1/tokens", get(tokens))

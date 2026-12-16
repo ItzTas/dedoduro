@@ -103,6 +103,7 @@ async fn serve() -> anyhow::Result<()> {
     let app = router(AppState {
         clock: system_clock(),
         database,
+        public_url: config.public_url,
     });
     axum::serve(listener, app)
         .await

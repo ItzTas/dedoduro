@@ -34,6 +34,7 @@ pub async fn server() -> Option<TestServer> {
     let app = router(AppState {
         clock,
         database: db.connection().clone(),
+        public_url: "https://dedoduro.test".parse().unwrap(),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

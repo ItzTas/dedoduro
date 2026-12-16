@@ -7,18 +7,11 @@ use serde_json::Value;
 use std::sync::Arc;
 use time::OffsetDateTime;
 
-const HOOK: &str = "filled in by the dedoduro plugin; leave empty";
-
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-#[schemars(crate = "rmcp::schemars")]
+#[derive(Debug, Default, Deserialize)]
 pub struct Hook {
-    #[schemars(description = HOOK)]
     pub session: Option<String>,
-    #[schemars(description = HOOK)]
     pub agent: Option<String>,
-    #[schemars(description = HOOK)]
     pub cwd: Option<String>,
-    #[schemars(description = HOOK)]
     pub git_remote: Option<String>,
 }
 
@@ -77,6 +70,7 @@ pub struct AddParams {
     #[serde(default)]
     pub distinct: bool,
     #[serde(flatten)]
+    #[schemars(skip)]
     pub hook: Hook,
 }
 
@@ -131,6 +125,7 @@ pub struct EditParams {
     pub body: Option<String>,
     pub data: Option<Value>,
     #[serde(flatten)]
+    #[schemars(skip)]
     pub hook: Hook,
 }
 
@@ -141,6 +136,7 @@ pub struct GetParams {
     #[schemars(with = "Option<String>")]
     pub version: Option<VersionId>,
     #[serde(flatten)]
+    #[schemars(skip)]
     pub hook: Hook,
 }
 
@@ -149,6 +145,7 @@ pub struct GetParams {
 pub struct IdParams {
     pub id: String,
     #[serde(flatten)]
+    #[schemars(skip)]
     pub hook: Hook,
 }
 
@@ -182,6 +179,7 @@ pub struct ListParams {
     pub cursor: Option<String>,
     pub view: Option<View>,
     #[serde(flatten)]
+    #[schemars(skip)]
     pub hook: Hook,
 }
 
@@ -208,6 +206,7 @@ pub struct SearchParams {
     pub history: bool,
     pub limit: Option<u32>,
     #[serde(flatten)]
+    #[schemars(skip)]
     pub hook: Hook,
 }
 
@@ -222,6 +221,7 @@ pub struct LinkParams {
     #[serde(default)]
     pub remove: bool,
     #[serde(flatten)]
+    #[schemars(skip)]
     pub hook: Hook,
 }
 
@@ -244,6 +244,7 @@ pub struct SetParams {
     #[schemars(with = "Option<String>")]
     pub project: Option<ProjectArg>,
     #[serde(flatten)]
+    #[schemars(skip)]
     pub hook: Hook,
 }
 
@@ -278,6 +279,7 @@ pub struct MoveParams {
     pub from: String,
     pub to: String,
     #[serde(flatten)]
+    #[schemars(skip)]
     pub hook: Hook,
 }
 
@@ -289,6 +291,7 @@ pub struct KindsParams {
     #[schemars(with = "Option<String>")]
     pub project: ProjectArg,
     #[serde(flatten)]
+    #[schemars(skip)]
     pub hook: Hook,
 }
 
@@ -323,6 +326,7 @@ pub struct DefineParams {
     pub rule: Option<String>,
     pub value: Option<String>,
     #[serde(flatten)]
+    #[schemars(skip)]
     pub hook: Hook,
 }
 
@@ -330,6 +334,7 @@ pub struct DefineParams {
 #[schemars(crate = "rmcp::schemars")]
 pub struct HookParams {
     #[serde(flatten)]
+    #[schemars(skip)]
     pub hook: Hook,
 }
 
