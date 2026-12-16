@@ -105,7 +105,7 @@ pub struct EmptyData {}
 pub type SolutionData = EmptyData;
 pub type DocumentData = EmptyData;
 
-const UNAVAILABLE: [&str; 3] = ["reminder", "test_run", "file"];
+pub const UNAVAILABLE: [&str; 3] = ["reminder", "test_run", "file"];
 
 fn typed<T: DeserializeOwned + Serialize>(data: &Value) -> Result<Value, String> {
     let parsed: T = serde_json::from_value(data.clone()).map_err(|error| error.to_string())?;

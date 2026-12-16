@@ -1,6 +1,7 @@
 use dedoduro_core::error::CoreError;
 use dedoduro_core::ids::RecordId;
 use dedoduro_core::model::ErrorMatch;
+use dedoduro_core::redact::Redactor;
 use rmcp::ErrorData;
 use rmcp::handler::server::tool::IntoCallToolResult;
 use rmcp::model::{CallToolResponse, CallToolResult, ContentBlock};
@@ -56,6 +57,10 @@ fn ids(ids: &[RecordId]) -> String {
 fn duplicate(found: &ErrorMatch) -> String {
     let title = found.title.as_deref().unwrap_or("(untitled)");
     let status = found.status.as_deref().unwrap_or("no status");
+    let status = match found.solved_at {
+        Some(at) => format!("{status} {}", at.date()),
+        None => status.to_string(),
+    };
     let place = found.project.as_deref().unwrap_or("personal diary");
     let solutions = if found.working_solutions.is_empty() {
         "no working solution yet".to_string()
@@ -80,7 +85,9 @@ fn explain(error: CoreError) -> String {
         CoreError::InvalidData(invalid) => format!(
             "invalid data for kind {}: {}. Fields: {}",
             invalid.kind,
-            invalid.errors.join("; "),
+            Redactor::new(Vec::new())
+                .redact(&invalid.errors.join("; "))
+                .text,
             invalid.fields
         ),
         CoreError::UnknownKind(kind) => {

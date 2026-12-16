@@ -148,10 +148,12 @@ async fn add_note(client: &Client, body: &str) -> (String, String) {
     (field(&answer, "id"), field(&answer, "version"))
 }
 
-async fn initialize_status(server: &TestServer, host: &str, token: &str) -> u16 {
+async fn initialize_status(server: &TestServer, host: Option<&str>, token: &str) -> u16 {
     let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"host-check","version":"1"}}}"#;
     let request = format!(
-        "POST /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST /mcp HTTP/1.1\r\n{}Authorization: Bearer {token}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        host.map(|host| format!("Host: {host}\r\n"))
+            .unwrap_or_default(),
         body.len()
     );
     let mut stream = TcpStream::connect(server.address).await.unwrap();
@@ -434,7 +436,7 @@ async fn duplicate_error_answer_shows_solution() {
     .await;
 
     assert!(
-        answer.contains("exists: linker 'cc' not found (solved"),
+        answer.contains("exists: linker 'cc' not found (solved 2026-12-15)"),
         "{answer}"
     );
     assert!(answer.contains("install base-devel"), "{answer}");
@@ -553,11 +555,14 @@ async fn mcp_answers_only_the_public_and_loopback_hosts() {
     let Some(server) = server().await else { return };
     let token = server.token("laptop").await;
 
-    let evil = initialize_status(&server, "evil.example", token.expose()).await;
-    let public = initialize_status(&server, "dedoduro.test", token.expose()).await;
-    let loopback = initialize_status(&server, &server.address.to_string(), token.expose()).await;
+    let evil = initialize_status(&server, Some("evil.example"), token.expose()).await;
+    let missing = initialize_status(&server, None, token.expose()).await;
+    let public = initialize_status(&server, Some("dedoduro.test"), token.expose()).await;
+    let address = server.address.to_string();
+    let loopback = initialize_status(&server, Some(&address), token.expose()).await;
 
     assert_eq!(evil, 403);
+    assert_eq!(missing, 400);
     assert_eq!(public, 200);
     assert_eq!(loopback, 200);
 }
@@ -593,6 +598,55 @@ async fn set_applies_every_change_or_none() {
 }
 
 #[tokio::test]
+async fn invalid_data_answer_redacts_secrets() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+    ok(
+        &client,
+        "define",
+        json!({
+            "what": "kind",
+            "name": "decision",
+            "summary": "A choice and the reason for it",
+            "schema": {"type": "object", "properties": {"votes": {"type": "integer"}}}
+        }),
+    )
+    .await;
+
+    let answer = refused(
+        &client,
+        "add",
+        json!({"kind": "decision", "project": "none", "data": {"votes": GITHUB_PAT}}),
+    )
+    .await;
+
+    assert!(answer.contains("[REDACTED:github-pat]"), "{answer}");
+    assert!(!answer.contains(GITHUB_PAT), "{answer}");
+}
+
+#[tokio::test]
+async fn report_view_refuses_list_only_fields() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+    add_project(&client, "alpha", "~/Workspace/alpha").await;
+
+    let answer = refused(
+        &client,
+        "list",
+        json!({
+            "project": "alpha",
+            "view": "report",
+            "since": "2026-12-01T00:00:00Z",
+            "kind": "note",
+            "limit": 5
+        }),
+    )
+    .await;
+
+    assert!(answer.contains("kind, limit"), "{answer}");
+}
+
+#[tokio::test]
 async fn unfinished_features_answer_not_available_yet() {
     let Some(server) = server().await else { return };
     let client = client(&server).await;
@@ -607,6 +661,18 @@ async fn unfinished_features_answer_not_available_yet() {
             &client,
             "add",
             json!({"kind": "reminder", "project": "none", "title": "check CI"}),
+        )
+        .await,
+        refused(
+            &client,
+            "add",
+            json!({"kind": "test_run", "project": "none", "title": "nextest"}),
+        )
+        .await,
+        refused(
+            &client,
+            "add",
+            json!({"kind": "file", "project": "none", "name": "out.txt"}),
         )
         .await,
     ];
@@ -682,6 +748,14 @@ async fn kinds_lists_kinds_and_describes_one() {
         all.contains("task: Work that must outlive the session"),
         "{all}"
     );
+    for kind in ["reminder", "test_run", "file"] {
+        let line = all
+            .lines()
+            .find(|line| line.starts_with(&format!("{kind}: ")))
+            .unwrap();
+        assert!(line.ends_with("(not available yet)"), "{line}");
+    }
+    assert!(!all.contains("note: A free-form note (not"), "{all}");
     assert!(task["fields"].as_str().unwrap().contains("priority"));
     let statuses: Vec<&str> = task["statuses"]
         .as_array()

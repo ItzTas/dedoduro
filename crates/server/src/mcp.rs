@@ -147,7 +147,13 @@ impl Diary {
             .map_err(CoreError::from)?;
         Ok(rows
             .into_iter()
-            .map(|row| format!("{}: {}", row.name, row.summary))
+            .map(|row| {
+                if row.builtin && kinds::UNAVAILABLE.contains(&row.name.as_str()) {
+                    format!("{}: {} (not available yet)", row.name, row.summary)
+                } else {
+                    format!("{}: {}", row.name, row.summary)
+                }
+            })
             .collect::<Vec<_>>()
             .join("\n"))
     }
@@ -223,6 +229,24 @@ impl Diary {
     }
 
     async fn report(&self, params: ListParams, ctx: &CallContext) -> Result<String, Failure> {
+        let refused = [
+            ("kind", params.kind.is_some()),
+            ("path", params.path.is_some()),
+            ("status", params.status.is_some()),
+            ("limit", params.limit.is_some()),
+            ("cursor", params.cursor.is_some()),
+        ]
+        .into_iter()
+        .filter(|(_, given)| *given)
+        .map(|(name, _)| name)
+        .collect::<Vec<_>>();
+        if !refused.is_empty() {
+            return Err(CoreError::InvalidArgument(format!(
+                "a report does not take {}",
+                refused.join(", ")
+            ))
+            .into());
+        }
         let project = resolve_arg(&self.database, ctx, &ctx.project)
             .await?
             .ok_or_else(|| CoreError::InvalidArgument("a report needs a project".to_string()))?;

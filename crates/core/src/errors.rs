@@ -113,7 +113,14 @@ pub async fn find_duplicates<C: ConnectionTrait>(
                               JOIN records sr ON sr.id = s.record_id
                               JOIN record_versions sv ON sv.id = sr.current_version_id
                               WHERE l.to_id = c.record_id AND l.kind = 'solves'
-                                AND s.status = 'works'), '{}')
+                                AND s.status = 'works'), '{}'),
+                    (SELECT l.created_at
+                       FROM links l
+                       JOIN record_current s ON s.record_id = l.from_id
+                      WHERE l.to_id = c.record_id AND l.kind = 'solves'
+                        AND s.status = 'works'
+                      ORDER BY s.updated_at DESC
+                      LIMIT 1)
              FROM record_current c
              LEFT JOIN record_current p ON p.record_id = c.project
              WHERE c.kind = 'error' AND similarity(c.trgm_text, $1) >= $2::real
@@ -139,6 +146,7 @@ pub async fn find_duplicates<C: ConnectionTrait>(
             title: row.try_get_by_index(2)?,
             status: row.try_get_by_index(3)?,
             working_solutions: row.try_get_by_index(5)?,
+            solved_at: row.try_get_by_index(6)?,
         });
         if matches.len() == MAX_MATCHES {
             break;

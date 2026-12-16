@@ -3,6 +3,7 @@ use serde::de::{Deserializer, Error as _};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use std::str::FromStr;
+use time::OffsetDateTime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -216,6 +217,8 @@ pub struct ErrorMatch {
     pub title: Option<String>,
     pub status: Option<String>,
     pub working_solutions: Vec<String>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub solved_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
