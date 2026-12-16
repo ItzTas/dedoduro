@@ -32,6 +32,8 @@ pub enum CoreError {
     NameTaken { path: String, name: String },
     #[error("no project for cwd {}", .cwd.as_deref().unwrap_or("(none)"))]
     NoProject { cwd: Option<String> },
+    #[error("no project is named {name}, known: {}", .known.join(", "))]
+    UnknownProject { name: String, known: Vec<String> },
     #[error("ambiguous project, {} candidates", .candidates.len())]
     AmbiguousProject { candidates: Vec<(RecordId, String)> },
     #[error("a similar error already exists ({} matches)", .matches.len())]

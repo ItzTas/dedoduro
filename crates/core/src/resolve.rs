@@ -43,7 +43,18 @@ fn inside(folder: &str, cwd: &str) -> bool {
 struct Candidate {
     id: Uuid,
     title: String,
-    specificity: usize,
+    folder: Option<usize>,
+    git: bool,
+}
+
+fn winners(found: Vec<Candidate>) -> Vec<Candidate> {
+    let best = found.iter().filter_map(|candidate| candidate.folder).max();
+    let mut winners: Vec<Candidate> = found
+        .into_iter()
+        .filter(|candidate| candidate.git || (best.is_some() && candidate.folder == best))
+        .collect();
+    winners.sort_by_key(|candidate| candidate.id);
+    winners
 }
 
 async fn candidates<C: ConnectionTrait>(
@@ -66,17 +77,23 @@ async fn candidates<C: ConnectionTrait>(
         let title: String = row.try_get_by_index(1)?;
         let kind: String = row.try_get_by_index(2)?;
         let value: String = row.try_get_by_index(3)?;
-        let specificity = match kind.as_str() {
-            "path" if cwd.is_some_and(|cwd| inside(&value, cwd)) => trim_folder(&value).len(),
-            "git" if remote.is_some() && normalize_remote(&value) == remote => usize::MAX,
+        let (folder, git) = match kind.as_str() {
+            "path" if cwd.is_some_and(|cwd| inside(&value, cwd)) => {
+                (Some(trim_folder(&value).len()), false)
+            }
+            "git" if remote.is_some() && normalize_remote(&value) == remote => (None, true),
             _ => continue,
         };
         match found.iter_mut().find(|candidate| candidate.id == id) {
-            Some(candidate) => candidate.specificity = candidate.specificity.max(specificity),
+            Some(candidate) => {
+                candidate.folder = candidate.folder.max(folder);
+                candidate.git |= git;
+            }
             None => found.push(Candidate {
                 id,
                 title,
-                specificity,
+                folder,
+                git,
             }),
         }
     }
@@ -125,24 +142,18 @@ async fn from_context<C: ConnectionTrait>(
     {
         return Ok(Some(project.into()));
     }
-    let found = candidates(conn, ctx.cwd.as_deref(), ctx.git_remote.as_deref()).await?;
-    let Some(best) = found.iter().map(|candidate| candidate.specificity).max() else {
-        return Err(no_project());
-    };
-    let mut winners: Vec<&Candidate> = found
-        .iter()
-        .filter(|candidate| candidate.specificity == best)
-        .collect();
-    if winners.len() == 1 {
-        return Ok(Some(winners[0].id.into()));
+    let mut winners =
+        winners(candidates(conn, ctx.cwd.as_deref(), ctx.git_remote.as_deref()).await?);
+    match winners.len() {
+        0 => Err(no_project()),
+        1 => Ok(Some(winners.remove(0).id.into())),
+        _ => Err(CoreError::AmbiguousProject {
+            candidates: winners
+                .into_iter()
+                .map(|candidate| (candidate.id.into(), candidate.title))
+                .collect(),
+        }),
     }
-    winners.sort_by_key(|candidate| candidate.id);
-    Err(CoreError::AmbiguousProject {
-        candidates: winners
-            .into_iter()
-            .map(|candidate| (candidate.id.into(), candidate.title.clone()))
-            .collect(),
-    })
 }
 
 async fn by_id<C: ConnectionTrait>(conn: &C, id: RecordId) -> Result<RecordId, CoreError> {
@@ -163,11 +174,27 @@ async fn by_name<C: ConnectionTrait>(conn: &C, name: &str) -> Result<RecordId, C
         ))
         .await?;
     let Some(row) = row else {
-        return Err(CoreError::InvalidArgument(format!(
-            "no project is named {name}"
-        )));
+        return Err(unknown_project(conn, name).await?);
     };
     Ok(Uuid::into(row.try_get_by_index(0)?))
+}
+
+async fn unknown_project<C: ConnectionTrait>(conn: &C, name: &str) -> Result<CoreError, CoreError> {
+    let rows = conn
+        .query_all_raw(sql(
+            "SELECT title FROM record_current WHERE kind = 'project' AND title IS NOT NULL
+             ORDER BY title LIMIT 20",
+            vec![],
+        ))
+        .await?;
+    let known = rows
+        .iter()
+        .map(|row| row.try_get_by_index(0))
+        .collect::<Result<Vec<String>, _>>()?;
+    Ok(CoreError::UnknownProject {
+        name: name.to_string(),
+        known,
+    })
 }
 
 async fn remember_choice<C: ConnectionTrait>(
@@ -178,8 +205,8 @@ async fn remember_choice<C: ConnectionTrait>(
     let (Some(session), Some(cwd)) = (ctx.author.session.as_deref(), ctx.cwd.as_deref()) else {
         return Ok(());
     };
-    let found = candidates(conn, Some(cwd), ctx.git_remote.as_deref()).await?;
-    let ambiguous = found.len() > 1 && found.iter().any(|c| c.id == Uuid::from(project));
+    let tied = winners(candidates(conn, Some(cwd), ctx.git_remote.as_deref()).await?);
+    let ambiguous = tied.len() > 1 && tied.iter().any(|c| c.id == Uuid::from(project));
     if !ambiguous {
         return Ok(());
     }

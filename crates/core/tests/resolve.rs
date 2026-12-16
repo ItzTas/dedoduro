@@ -297,7 +297,10 @@ async fn project_name_is_case_insensitive() {
     let missing = note(&store, &ctx("s", "~/elsewhere", None), Some("nothing")).await;
 
     assert_eq!(project_of(&db, id).await, Some(named.to_string()));
-    assert!(matches!(missing, Err(CoreError::InvalidArgument(_))));
+    assert!(matches!(
+        missing,
+        Err(CoreError::UnknownProject { ref name, ref known }) if name == "nothing" && known == &["Dedoduro"]
+    ));
 }
 
 #[tokio::test]
@@ -342,4 +345,94 @@ async fn list_from_unmatched_folder_covers_every_project() {
     let mut expected = vec![one, two];
     expected.sort();
     assert_eq!(ids, expected);
+}
+
+#[tokio::test]
+async fn explicit_project_is_not_remembered_without_a_tie() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+    let wide = project(
+        &store,
+        "wide",
+        json!([{"kind": "path", "value": "~/Workspace"}]),
+    )
+    .await;
+    let narrow = project(
+        &store,
+        "narrow",
+        json!([{"kind": "path", "value": "~/Workspace/a"}]),
+    )
+    .await;
+    let here = ctx("s", "~/Workspace/a/src", None);
+
+    let explicit = note(&store, &here, Some("wide")).await.unwrap();
+    let implicit = note(&store, &here, None).await.unwrap();
+
+    assert_eq!(project_of(&db, explicit).await, Some(wide.to_string()));
+    assert_eq!(project_of(&db, implicit).await, Some(narrow.to_string()));
+}
+
+#[tokio::test]
+async fn path_and_git_for_different_projects_are_ambiguous() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let by_path = project(
+        &store,
+        "by-path",
+        json!([{"kind": "path", "value": "~/Workspace/a"}]),
+    )
+    .await;
+    let by_git = project(
+        &store,
+        "by-git",
+        json!([{"kind": "git", "value": "https://github.com/x/y"}]),
+    )
+    .await;
+
+    let error = note(
+        &store,
+        &ctx("s", "~/Workspace/a", Some("git@github.com:x/y.git")),
+        None,
+    )
+    .await
+    .unwrap_err();
+
+    let CoreError::AmbiguousProject { mut candidates } = error else {
+        panic!("expected AmbiguousProject, got {error:?}");
+    };
+    candidates.sort();
+    let mut expected = vec![
+        (by_path, "by-path".to_string()),
+        (by_git, "by-git".to_string()),
+    ];
+    expected.sort();
+    assert_eq!(candidates, expected);
+}
+
+#[tokio::test]
+async fn path_and_git_for_the_same_project_resolve_to_it() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+    let both = project(
+        &store,
+        "both",
+        json!([
+            {"kind": "path", "value": "~/Workspace/a"},
+            {"kind": "git", "value": "https://github.com/x/y"}
+        ]),
+    )
+    .await;
+
+    let id = note(
+        &store,
+        &ctx("s", "~/Workspace/a", Some("https://github.com/x/y")),
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(project_of(&db, id).await, Some(both.to_string()));
 }
