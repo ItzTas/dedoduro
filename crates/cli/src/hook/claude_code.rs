@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
+const SESSION_END_TIMEOUT: Duration = Duration::from_secs(1);
 const NOT_LOGGED_IN: &str = "dedoduro: not logged in (run dedo login)";
 const UNREACHABLE: &str = "dedoduro: server unreachable";
 const HANDOFF_REASON: &str = "Write the dedoduro handoff: edit(id: \"current\") with what was done, where you stopped and the next step.";
@@ -226,7 +227,8 @@ pub fn stop(text: &str, context: &Context) -> anyhow::Result<Option<String>> {
 
 pub fn session_end(text: &str, context: &Context) -> anyhow::Result<()> {
     let input = parse(text)?;
-    let Some(connection) = Connection::open(context.dirs, &context.store, TIMEOUT)? else {
+    let Some(connection) = Connection::open(context.dirs, &context.store, SESSION_END_TIMEOUT)?
+    else {
         return Ok(());
     };
     connection.client.post(

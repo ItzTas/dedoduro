@@ -629,7 +629,7 @@ fn session_end_gives_up_when_the_keyring_hangs() {
         &input,
     );
 
-    assert!(started.elapsed() < Duration::from_millis(2500));
+    assert!(started.elapsed() < Duration::from_millis(1500));
     assert_eq!(outcome.code, 0);
     assert_eq!(outcome.stdout, "");
 }
@@ -641,7 +641,7 @@ fn session_end_gives_up_when_the_server_hangs() {
     let started = Instant::now();
     let outcome = hook(&sandbox, "session-end", &session_end_input("s-1"));
 
-    assert!(started.elapsed() < Duration::from_millis(2500));
+    assert!(started.elapsed() < Duration::from_millis(1500));
     assert_eq!(outcome.code, 0);
     assert_eq!(outcome.stdout, "");
 }
