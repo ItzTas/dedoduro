@@ -164,17 +164,13 @@ pub(crate) async fn refresh_status(writer: &mut Writer, error: RecordId) -> Resu
     let row = writer
         .txn
         .query_one_raw(sql(
-            "SELECT status, EXISTS (
-                 SELECT 1 FROM links l JOIN record_current s ON s.record_id = l.from_id
-                 WHERE l.to_id = $1 AND l.kind = 'solves' AND s.status = 'works')
-             FROM record_current WHERE record_id = $1",
+            "SELECT status FROM record_current WHERE record_id = $1",
             vec![Uuid::from(error).into()],
         ))
         .await?
         .ok_or(CoreError::NotFound(error))?;
     let current: Option<String> = row.try_get_by_index(0)?;
-    let solved: bool = row.try_get_by_index(1)?;
-    let wanted = if solved { "solved" } else { "open" };
+    let wanted = computed_status(&writer.txn, error).await?;
     if current.as_deref() == Some("ignored") || current.as_deref() == Some(wanted) {
         return Ok(());
     }
@@ -184,6 +180,23 @@ pub(crate) async fn refresh_status(writer: &mut Writer, error: RecordId) -> Resu
     };
     revise(writer, &record, patch).await?;
     Ok(())
+}
+
+pub(crate) async fn computed_status<C: ConnectionTrait>(
+    db: &C,
+    error: RecordId,
+) -> Result<&'static str, CoreError> {
+    let row = db
+        .query_one_raw(sql(
+            "SELECT EXISTS (
+                 SELECT 1 FROM links l JOIN record_current s ON s.record_id = l.from_id
+                 WHERE l.to_id = $1 AND l.kind = 'solves' AND s.status = 'works')",
+            vec![Uuid::from(error).into()],
+        ))
+        .await?
+        .ok_or(CoreError::NotFound(error))?;
+    let solved: bool = row.try_get_by_index(0)?;
+    Ok(if solved { "solved" } else { "open" })
 }
 
 pub async fn seen<C: ConnectionTrait>(

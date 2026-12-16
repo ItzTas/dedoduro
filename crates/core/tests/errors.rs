@@ -345,6 +345,41 @@ async fn ignored_error_stays_ignored() {
 }
 
 #[tokio::test]
+async fn editing_an_ignored_error_to_open_stops_ignoring_it() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let error = add_error(&store, "linker `cc` not found").await;
+    set_status(&store, error, "ignored").await;
+
+    set_status(&store, error, "open").await;
+
+    assert_eq!(status_of(&store, error).await, "open");
+}
+
+#[tokio::test]
+async fn an_ignored_error_with_a_working_solution_is_solved_when_no_longer_ignored() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let error = add_error(&store, "linker `cc` not found").await;
+    set_status(&store, error, "ignored").await;
+    let solution = add_solution(&store, "install base-devel", "works").await;
+    solve(&store, solution, error).await;
+    let view = store.get(error).await.unwrap();
+    let patch: VersionPatch = serde_json::from_value(json!({"status": "solved"})).unwrap();
+    let by_hand = store.edit(&ctx(), error, view.version.id, patch).await;
+
+    set_status(&store, error, "open").await;
+
+    let Err(CoreError::InvalidArgument(message)) = by_hand else {
+        panic!("expected InvalidArgument, got {by_hand:?}");
+    };
+    assert!(message.contains("ignored"), "{message}");
+    assert_eq!(status_of(&store, error).await, "solved");
+}
+
+#[tokio::test]
 async fn seen_again_counts_logs() {
     let Some((db, store)) = setup().await else {
         return;

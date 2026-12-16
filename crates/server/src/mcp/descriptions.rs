@@ -13,7 +13,7 @@ const ADD_KINDS: &str = "Create a record; answers its id and version. kind is on
 const ADD_FOOTER: &str =
     "kinds(name) lists every field. project: name, id or none (default: from the folder).";
 
-pub const EDIT: &str = "Add a version with what changes (path, name, title, status, type, body, data; null clears). base_version is the version you read. id current is this session's record, whose body is the handoff.";
+pub const EDIT: &str = "Add a version with what changes (path, name, title, status, type, body, data; null clears). base_version is the version you read. id current is this session's record, whose body is the handoff. An error's open and solved come from its solutions; status open on an ignored error stops ignoring it.";
 
 pub const GET: &str = "Read a record with links and comments, or one version. On a project, its panel. id current is this session's record.";
 

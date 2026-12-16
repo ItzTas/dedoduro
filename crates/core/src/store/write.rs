@@ -156,8 +156,7 @@ impl Store {
         if current != base_version {
             return Err(CoreError::StaleVersion { current });
         }
-        let status = current_status(&writer, id).await?;
-        refuse_computed_error_status(&record, status.as_deref(), patch.status.as_deref())?;
+        let patch = settle_error_status(&writer, &record, patch).await?;
         let version = revise(&mut writer, &record, patch).await?;
         if record.kind == "solution" {
             links::refresh_solved_errors(&mut writer, id).await?;
@@ -522,22 +521,28 @@ fn require_project_title(kind: &str, title: Option<&str>) -> Result<(), CoreErro
     ))
 }
 
-fn refuse_computed_error_status(
+async fn settle_error_status(
+    writer: &Writer,
     record: &records::Model,
-    current: Option<&str>,
-    wanted: Option<&str>,
-) -> Result<(), CoreError> {
-    let Some(wanted) = wanted else {
-        return Ok(());
+    mut patch: VersionPatch,
+) -> Result<VersionPatch, CoreError> {
+    let Some(wanted) = patch.status.as_deref() else {
+        return Ok(patch);
     };
-    if record.kind != "error" || wanted == current.unwrap_or_default() {
-        return Ok(());
+    if record.kind != "error" || !COMPUTED_ERROR_STATUSES.contains(&wanted) {
+        return Ok(patch);
     }
-    if !COMPUTED_ERROR_STATUSES.contains(&wanted) {
-        return Ok(());
+    let id = RecordId::from(record.id);
+    let current = current_status(writer, id).await?;
+    if current.as_deref() == Some(wanted) {
+        return Ok(patch);
+    }
+    if current.as_deref() == Some("ignored") && wanted == "open" {
+        patch.status = Some(errors::computed_status(&writer.txn, id).await?.to_string());
+        return Ok(patch);
     }
     Err(CoreError::InvalidArgument(format!(
-        "the server sets an error's {wanted} status from its solutions; edit may set ignored or a project status"
+        "the server sets an error's {wanted} status from its solutions; edit may set ignored, open on an ignored error, or a project status"
     )))
 }
 
