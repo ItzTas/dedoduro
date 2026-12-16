@@ -1,5 +1,6 @@
 use super::{CallContext, CoreError, LinkChange, Store, Writer, events, find_record, sql};
 use crate::entity::link_kinds;
+use crate::errors;
 use crate::ids::{LinkId, RecordId};
 use crate::model::Reference;
 use sea_orm::{ConnectionTrait, EntityTrait};
@@ -8,10 +9,12 @@ use uuid::Uuid;
 
 impl Store {
     pub async fn link(&self, ctx: &CallContext, change: LinkChange) -> Result<(), CoreError> {
-        let writer = self.writer(ctx).await?;
+        let mut writer = self.writer(ctx).await?;
         match change {
-            LinkChange::Add { from, to, kind } => insert_link(&writer, from, to, &kind).await?,
-            LinkChange::Remove { from, to, kind } => remove_link(&writer, from, to, &kind).await?,
+            LinkChange::Add { from, to, kind } => insert_link(&mut writer, from, to, &kind).await?,
+            LinkChange::Remove { from, to, kind } => {
+                remove_link(&mut writer, from, to, &kind).await?
+            }
         }
         writer.commit().await?;
         Ok(())
@@ -30,7 +33,7 @@ fn allows(kinds: Option<&Vec<String>>, kind: &str) -> bool {
 }
 
 pub(super) async fn insert_link(
-    writer: &Writer,
+    writer: &mut Writer,
     from: RecordId,
     to: RecordId,
     kind: &str,
@@ -62,11 +65,32 @@ pub(super) async fn insert_link(
             ],
         ))
         .await?;
+    if kind == "solves" {
+        errors::refresh_status(writer, to).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn refresh_solved_errors(
+    writer: &mut Writer,
+    solution: RecordId,
+) -> Result<(), CoreError> {
+    let rows = writer
+        .txn
+        .query_all_raw(sql(
+            "SELECT to_id FROM links WHERE from_id = $1 AND kind = 'solves'",
+            vec![Uuid::from(solution).into()],
+        ))
+        .await?;
+    for row in rows {
+        let error: Uuid = row.try_get_by_index(0)?;
+        errors::refresh_status(writer, error.into()).await?;
+    }
     Ok(())
 }
 
 async fn remove_link(
-    writer: &Writer,
+    writer: &mut Writer,
     from: RecordId,
     to: RecordId,
     kind: &str,
@@ -90,7 +114,11 @@ async fn remove_link(
         "author": author,
         "created_at": events::stamp(created_at)?,
     });
-    events::record(writer, from, "unlink", old).await
+    events::record(writer, from, "unlink", old).await?;
+    if kind == "solves" {
+        errors::refresh_status(writer, to).await?;
+    }
+    Ok(())
 }
 
 pub(super) async fn insert_reference(

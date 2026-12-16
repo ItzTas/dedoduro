@@ -6,6 +6,8 @@ mod read;
 mod set;
 mod write;
 
+pub(crate) use write::revise;
+
 use crate::clock::Clock;
 use crate::entity::{records, secret_exceptions};
 use crate::error::CoreError;
@@ -256,8 +258,8 @@ impl Store {
     }
 }
 
-struct Writer {
-    txn: DatabaseTransaction,
+pub(crate) struct Writer {
+    pub(crate) txn: DatabaseTransaction,
     author: Value,
     now: OffsetDateTime,
     redactor: Redactor,
@@ -318,7 +320,7 @@ fn author_of(value: Value) -> Result<Author, CoreError> {
     serde_json::from_value(value).map_err(|error| DbErr::Json(error.to_string()).into())
 }
 
-fn sql(text: &str, values: Vec<sea_orm::Value>) -> Statement {
+pub(crate) fn sql(text: &str, values: Vec<sea_orm::Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, text, values)
 }
 
@@ -332,7 +334,10 @@ async fn find_record<C: ConnectionTrait>(
         .ok_or(CoreError::NotFound(id))
 }
 
-async fn lock_record(txn: &DatabaseTransaction, id: RecordId) -> Result<records::Model, CoreError> {
+pub(crate) async fn lock_record(
+    txn: &DatabaseTransaction,
+    id: RecordId,
+) -> Result<records::Model, CoreError> {
     records::Entity::find_by_id(Uuid::from(id))
         .lock_exclusive()
         .one(txn)

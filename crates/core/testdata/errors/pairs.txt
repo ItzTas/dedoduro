@@ -1,0 +1,79 @@
+same
+error[E0382]: borrow of moved value: `config` --> /home/ana/work/billing/src/main.rs:31:20
+error[E0382]: borrow of moved value: `config` --> /home/bruno/code/ledger/src/app.rs:112:9
+
+same
+error: failed to run custom build command for `openssl-sys v0.9.102`
+error: failed to run custom build command for `openssl-sys v0.9.104`
+
+same
+/home/ana/go/src/shop/cmd/server/main.go:57:2: undefined: NewRouter
+/home/bruno/go/src/market/internal/http/serve.go:210:14: undefined: NewRouter
+
+same
+/srv/app/src/pages/index.tsx(23,14): error TS2339: Property 'user' does not exist on type 'Session'.
+/home/carla/web/storefront/src/pages/cart.tsx(87,5): error TS2339: Property 'user' does not exist on type 'Session'.
+
+same
+Error: ENOENT: no such file or directory, open '/tmp/build-4f9a2c1/manifest.json'
+Error: ENOENT: no such file or directory, open '/tmp/build-91be07d/manifest.json'
+
+same
+File "/home/ana/proj/venv/lib/python3.12/site-packages/requests/adapters.py", line 519, in send: requests.exceptions.SSLError: HTTPSConnectionPool(host='api.example.test', port=443): Max retries exceeded with url: /v1/items (Caused by SSLError(SSLCertVerificationError(1, '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1000)')))
+File "/home/bruno/work/crawler/.venv/lib/python3.11/site-packages/requests/adapters.py", line 517, in send: requests.exceptions.SSLError: HTTPSConnectionPool(host='api.example.test', port=443): Max retries exceeded with url: /v1/items (Caused by SSLError(SSLCertVerificationError(1, '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1007)')))
+
+same
+psql:/home/ana/migrations/0042_add_index.sql:7: ERROR:  deadlock detected DETAIL: Process 18342 waits for ShareLock on transaction 9173452; blocked by process 18377.
+psql:/srv/deploy/migrations/0107_backfill.sql:31: ERROR:  deadlock detected DETAIL: Process 4410 waits for ShareLock on transaction 77120; blocked by process 4452.
+
+same
+Error response from daemon: driver failed programming external connectivity on endpoint web_1 (3f9c2a7d41be0c55e1a8): Bind for 0.0.0.0:5432 failed: port is already allocated
+Error response from daemon: driver failed programming external connectivity on endpoint web_1 (a91d03be77c2f4408d6e): Bind for 0.0.0.0:5432 failed: port is already allocated
+
+same
+thread 'tokio-runtime-worker' panicked at /home/ana/.cargo/registry/src/index.crates.io-6f17d22bba15001f/sqlx-core-0.7.4/src/pool/inner.rs:211:9: pool timed out while waiting for an open connection
+thread 'tokio-runtime-worker' panicked at /home/bruno/.cargo/registry/src/index.crates.io-1949cf8c6b95a5f9/sqlx-core-0.7.3/src/pool/inner.rs:205:9: pool timed out while waiting for an open connection
+
+same
+2026-12-03T14:22:05Z ERROR job 7c1f2a90-3b4e-4d5f-8a6b-1c2d3e4f5a6b failed: connection refused (os error 111)
+2026-12-09T08:41:57Z ERROR job e3b0c442-98fc-4c14-9afb-f4c8996fb924 failed: connection refused (os error 111)
+
+different
+error[E0382]: borrow of moved value: `config` --> /home/ana/work/billing/src/main.rs:31:20
+error[E0599]: no method named `connect` found for struct `Pool` in the current scope --> /home/ana/work/billing/src/db.rs:58:14
+
+different
+error: failed to run custom build command for `openssl-sys v0.9.102`
+error: could not compile `serde_derive` (lib) due to 1 previous error
+
+different
+/home/ana/go/src/shop/cmd/server/main.go:57:2: undefined: NewRouter
+/home/ana/go/src/shop/cmd/server/main.go:61:14: cannot use handler (variable of type http.HandlerFunc) as http.Handler value in argument to mux.Handle
+
+different
+/srv/app/src/pages/index.tsx(23,14): error TS2339: Property 'user' does not exist on type 'Session'.
+/srv/app/src/pages/index.tsx(40,9): error TS2322: Type 'string' is not assignable to type 'number'.
+
+different
+Error: ENOENT: no such file or directory, open '/tmp/build-4f9a2c1/manifest.json'
+Error: listen EADDRINUSE: address already in use :::3000
+
+different
+File "/home/ana/proj/venv/lib/python3.12/site-packages/requests/adapters.py", line 519, in send: requests.exceptions.SSLError: HTTPSConnectionPool(host='api.example.test', port=443): Max retries exceeded with url: /v1/items (Caused by SSLError(SSLCertVerificationError(1, '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1000)')))
+ModuleNotFoundError: No module named 'pydantic_settings'
+
+different
+psql:/home/ana/migrations/0042_add_index.sql:7: ERROR:  deadlock detected DETAIL: Process 18342 waits for ShareLock on transaction 9173452; blocked by process 18377.
+psql:/home/ana/migrations/0042_add_index.sql:7: ERROR:  duplicate key value violates unique constraint "users_email_key" DETAIL: Key (email)=(ana@example.test) already exists.
+
+different
+Error response from daemon: driver failed programming external connectivity on endpoint web_1 (3f9c2a7d41be0c55e1a8): Bind for 0.0.0.0:5432 failed: port is already allocated
+Error response from daemon: pull access denied for registry.example.test/team/api, repository does not exist or may require 'docker login'
+
+different
+thread 'tokio-runtime-worker' panicked at /home/ana/.cargo/registry/src/index.crates.io-6f17d22bba15001f/sqlx-core-0.7.4/src/pool/inner.rs:211:9: pool timed out while waiting for an open connection
+thread 'main' panicked at src/config.rs:14:33: called `Result::unwrap()` on an `Err` value: NotPresent
+
+different
+2026-12-03T14:22:05Z ERROR job 7c1f2a90-3b4e-4d5f-8a6b-1c2d3e4f5a6b failed: connection refused (os error 111)
+2026-12-03T14:22:09Z ERROR job 7c1f2a90-3b4e-4d5f-8a6b-1c2d3e4f5a6b failed: permission denied for table payments

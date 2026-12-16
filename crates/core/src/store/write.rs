@@ -3,6 +3,7 @@ use super::{
     resolve_project, sql,
 };
 use crate::entity::{kinds as kind_rows, record_versions, records, type_rules};
+use crate::errors;
 use crate::ids::{RecordId, VersionId};
 use crate::kinds::{self, KindDef};
 use crate::model::{Category, NewLink, NewRecord, VersionPatch, normalize_path};
@@ -41,7 +42,13 @@ impl Store {
     pub async fn add(&self, ctx: &CallContext, input: NewRecord) -> Result<Written, CoreError> {
         let mut writer = self.writer(ctx).await?;
         let kind = load_kind(&writer.txn, &input.kind).await?;
-        let data = kinds::check(&kind, &input.data, writer.now)?;
+        let mut data = input.data.clone();
+        if input.distinct
+            && let Some(fields) = data.as_object_mut()
+        {
+            fields.insert("distinct".to_string(), Value::Bool(true));
+        }
+        let data = kinds::check(&kind, &data, writer.now)?;
         let project = match input.kind.as_str() {
             "project" => None,
             "comment" => comment_project(&writer.txn, &input.links).await?,
@@ -64,6 +71,7 @@ impl Store {
             body,
             data: writer.value(data),
         };
+        reject_duplicate_error(&writer, &input.kind, &draft.data).await?;
         let argument = draft.type_name.take();
         draft.type_name = type_of(&writer.txn, &input.kind, project, argument, &draft).await?;
         let category = settle_status(&writer.txn, &input.kind, project, &mut draft).await?;
@@ -99,7 +107,7 @@ impl Store {
             links::insert_reference(&writer, record.id, &reference).await?;
         }
         for link in &input.links {
-            links::insert_link(&writer, id, link.to, &link.kind).await?;
+            links::insert_link(&mut writer, id, link.to, &link.kind).await?;
         }
         let redacted = writer.commit().await?;
         Ok(Written {
@@ -126,6 +134,9 @@ impl Store {
             return Err(CoreError::StaleVersion { current });
         }
         let version = revise(&mut writer, &record, patch).await?;
+        if record.kind == "solution" {
+            links::refresh_solved_errors(&mut writer, id).await?;
+        }
         let redacted = writer.commit().await?;
         Ok(Written {
             id,
@@ -135,6 +146,26 @@ impl Store {
     }
 }
 
+async fn reject_duplicate_error(
+    writer: &Writer,
+    kind: &str,
+    data: &Value,
+) -> Result<(), CoreError> {
+    let distinct = data.get("distinct").and_then(Value::as_bool) == Some(true);
+    if kind != "error" || distinct {
+        return Ok(());
+    }
+    let message = data
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let matches = errors::find_duplicates(&writer.txn, message).await?;
+    if matches.is_empty() {
+        return Ok(());
+    }
+    Err(CoreError::DuplicateError { matches })
+}
+
 fn current_version(record: &records::Model) -> Result<VersionId, CoreError> {
     record
         .current_version_id
@@ -142,7 +173,7 @@ fn current_version(record: &records::Model) -> Result<VersionId, CoreError> {
         .ok_or(CoreError::NotFound(record.id.into()))
 }
 
-pub(super) async fn revise(
+pub(crate) async fn revise(
     writer: &mut Writer,
     record: &records::Model,
     patch: VersionPatch,
@@ -250,7 +281,7 @@ async fn write_version(
                 record.frozen.into(),
                 writer.now.into(),
                 search_text(draft).into(),
-                trgm_text(draft).into(),
+                trgm_text(&record.kind, draft).into(),
             ],
         ))
         .await
@@ -276,8 +307,12 @@ fn search_text(draft: &Draft) -> String {
         .join("\n")
 }
 
-fn trgm_text(draft: &Draft) -> String {
-    draft.title.clone().unwrap_or_default()
+fn trgm_text(kind: &str, draft: &Draft) -> String {
+    let message = draft.data.get("message").and_then(Value::as_str);
+    match (kind, message) {
+        ("error", Some(message)) => errors::normalize_message(message),
+        _ => draft.title.clone().unwrap_or_default(),
+    }
 }
 
 pub(super) async fn load_kind<C: ConnectionTrait>(
