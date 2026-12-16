@@ -14,9 +14,11 @@ terminal with `dedo`, and the next agent session picks up where the last one sto
 No image is published yet, so build from source with a Rust toolchain (`rust-toolchain.toml` pins it):
 
 ```sh
-cargo build --release -p dedodurod      # the server, at target/release/dedodurod
-cargo install --path crates/cli         # the dedo command
+cargo install --path crates/server   # the dedodurod server
+cargo install --path crates/cli      # the dedo command
 ```
+
+Both land in `~/.cargo/bin`, which has to be on your `PATH`.
 
 ## Run the server
 
@@ -52,8 +54,6 @@ dedodurod serve
 ## Log in
 
 ```sh
-cargo build
-export PATH="$PWD/target/debug:$PATH"
 dedo login --server http://127.0.0.1:8080   # paste the token when asked
 dedo status                                  # the panel for the current folder
 ```
@@ -77,8 +77,49 @@ the project panel into the agent's context. At stop, one asks for a handoff, onc
 wrote records and left none. When the session ends, one closes its session record. A skill tells
 the agent when to write each kind of record.
 
-A folder matches a project by its path or its git remote. Add a `project` record to register one.
-Without a match, the agent writes to the personal diary only when it passes `project: none`.
+A folder matches a project by its path or its git remote. Without a match, the agent writes to the
+personal diary only when it passes `project: none`.
+
+## Register a project
+
+A project is a `project` record. Its title is the project's name, and its refs say which folders
+belong to it. Write a `path` ref relative to your home folder (`~/...`), because the hooks send
+the folder in that form; the server refuses `/home/...` and `/Users/...`. A `git` ref takes the
+remote URL, so every clone of the repository matches. Ask the agent to `add` it, or send it to the
+API yourself:
+
+```sh
+curl -H "$(dedo auth header)" -H 'Content-Type: application/json' \
+  -d '{"kind": "project", "title": "billing",
+       "refs": [{"kind": "path", "value": "~/Workspace/billing"},
+                {"kind": "git", "value": "git@github.com:example/billing.git"}]}' \
+  http://127.0.0.1:8080/api/v1/add
+```
+
+## Confirming deletes
+
+Deleting a record, unfreezing one and revoking a token all need your confirmation. The agent's
+tool call, or `dedo token revoke`, answers with a pending action and a link to `/confirm/<id>`.
+Nothing runs until you confirm, and the pending action expires after 10 minutes.
+
+Confirm with a passkey. Register one first:
+
+```sh
+dedodurod passkey code   # prints a one-time code and the registration link
+```
+
+Open the link in a browser within 15 minutes and create the passkey. After that, `dedo confirm
+<id>` opens the confirmation page for a pending action, where you confirm with the passkey or
+decline.
+
+Browsers allow passkeys only over HTTPS or on `localhost`. If `public_url` is plain HTTP on any
+other host, including an IP address such as `127.0.0.1`, the page shows no passkey button, so use
+`http://localhost:8080` as `public_url` for a local server. Without a usable passkey, confirm where
+the server runs, with the same config. In the container:
+
+```sh
+docker compose exec dedodurod dedodurod confirm <id>
+```
 
 ## Develop
 
