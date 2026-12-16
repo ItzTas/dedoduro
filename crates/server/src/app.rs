@@ -1,4 +1,5 @@
 use crate::admin::{TokenInfo, list_tokens};
+use crate::api;
 use crate::auth::protect;
 use crate::confirm;
 use crate::mcp::Diary;
@@ -68,6 +69,7 @@ pub fn router(state: AppState) -> Router {
     );
     let protected = Router::new()
         .route("/api/v1/tokens", get(tokens))
+        .merge(api::routes())
         .merge(confirm::api_routes())
         .route_service("/mcp", mcp)
         .fallback(not_found);

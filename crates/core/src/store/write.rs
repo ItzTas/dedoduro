@@ -40,6 +40,24 @@ impl Draft {
 
 impl Store {
     pub async fn add(&self, ctx: &CallContext, input: NewRecord) -> Result<Written, CoreError> {
+        self.add_record(ctx, input, None).await
+    }
+
+    pub(super) async fn add_for_session(
+        &self,
+        ctx: &CallContext,
+        input: NewRecord,
+        session: &str,
+    ) -> Result<Written, CoreError> {
+        self.add_record(ctx, input, Some(session.to_string())).await
+    }
+
+    async fn add_record(
+        &self,
+        ctx: &CallContext,
+        input: NewRecord,
+        claude_session: Option<String>,
+    ) -> Result<Written, CoreError> {
         let mut writer = self.writer(ctx).await?;
         let kind = load_kind(&writer.txn, &input.kind).await?;
         let mut data = input.data.clone();
@@ -89,7 +107,7 @@ impl Store {
             pinned: Set(false),
             frozen: Set(false),
             current_version_id: Set(Some(version.into())),
-            claude_session: Set(None),
+            claude_session: Set(claude_session),
         }
         .insert(&writer.txn)
         .await?;

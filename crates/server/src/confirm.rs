@@ -11,7 +11,7 @@ use axum::{Extension, Json, Router};
 use dedoduro_core::error::CoreError;
 use dedoduro_core::ids::{PendingId, RecordId};
 use dedoduro_core::model::{Author, CallContext, ProjectArg};
-use dedoduro_core::pending::{Action, Approver, PendingState};
+use dedoduro_core::pending::{Action, Approver, Pending, PendingState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -42,12 +42,23 @@ struct Target {
 }
 
 #[derive(Serialize)]
-struct Requested {
+pub(crate) struct Requested {
     id: PendingId,
     summary: String,
     url: String,
     #[serde(with = "time::serde::rfc3339")]
     expires_at: OffsetDateTime,
+}
+
+impl Requested {
+    pub(crate) fn new(public_url: &Url, pending: Pending) -> Self {
+        Self {
+            id: pending.id,
+            url: confirm_url(public_url, pending.id),
+            summary: pending.summary,
+            expires_at: pending.expires_at,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -229,12 +240,7 @@ async fn request(
         .map_err(refusal)?;
     Ok((
         StatusCode::ACCEPTED,
-        Json(Requested {
-            id: pending.id,
-            url: confirm_url(&state.public_url, pending.id),
-            summary: pending.summary,
-            expires_at: pending.expires_at,
-        }),
+        Json(Requested::new(&state.public_url, pending)),
     ))
 }
 

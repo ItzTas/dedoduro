@@ -5,6 +5,7 @@ mod folders;
 mod links;
 mod pending;
 mod read;
+mod session;
 mod set;
 mod write;
 
