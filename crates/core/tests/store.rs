@@ -46,6 +46,7 @@ fn ctx() -> CallContext {
             agent: Some("claude-code".to_string()),
         },
         cwd: Some("~/Workspace/dedoduro".to_string()),
+        git_remote: None,
         project: ProjectArg::FromContext,
     }
 }

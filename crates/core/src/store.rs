@@ -12,6 +12,7 @@ use crate::error::CoreError;
 use crate::ids::{EventId, RecordId, VersionId};
 use crate::model::{Author, CallContext, Category, ProjectArg, Reference, Tag};
 use crate::redact::Redactor;
+use crate::resolve;
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, EntityTrait,
     QuerySelect, SqlErr, Statement, TransactionTrait,
@@ -356,19 +357,15 @@ async fn resolve_project<C: ConnectionTrait>(
         ProjectArg::FromContext => &ctx.project,
         named => named,
     };
-    match arg {
-        ProjectArg::None => Ok(None),
-        ProjectArg::Id(id) => {
-            ensure_project(conn, *id).await?;
-            Ok(Some(Uuid::from(*id)))
-        }
-        ProjectArg::FromContext | ProjectArg::Named(_) => Err(CoreError::NoProject {
-            cwd: ctx.cwd.clone(),
-        }),
-    }
+    Ok(resolve::resolve_arg(conn, ctx, arg).await?.map(Uuid::from))
 }
 
-fn name_taken(error: DbErr, path: Option<&str>, name: Option<&str>) -> CoreError {
+fn name_taken(
+    error: DbErr,
+    path: Option<&str>,
+    name: Option<&str>,
+    title: Option<&str>,
+) -> CoreError {
     match error.sql_err() {
         Some(SqlErr::UniqueConstraintViolation(message))
             if message.contains("record_current_path_name") =>
@@ -376,6 +373,14 @@ fn name_taken(error: DbErr, path: Option<&str>, name: Option<&str>) -> CoreError
             CoreError::NameTaken {
                 path: path.unwrap_or("/").to_string(),
                 name: name.unwrap_or_default().to_string(),
+            }
+        }
+        Some(SqlErr::UniqueConstraintViolation(message))
+            if message.contains("record_current_project_title") =>
+        {
+            CoreError::NameTaken {
+                path: "/".to_string(),
+                name: title.unwrap_or_default().to_string(),
             }
         }
         _ => error.into(),

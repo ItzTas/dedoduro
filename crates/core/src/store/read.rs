@@ -4,7 +4,7 @@ use super::{
 };
 use crate::entity::{record_refs, record_tags, record_versions, records};
 use crate::ids::{RecordId, VersionId};
-use crate::model::{Category, Reference, Tag, normalize_path};
+use crate::model::{Category, ProjectArg, Reference, Tag, normalize_path};
 use sea_orm::{ColumnTrait, EntityTrait, FromQueryResult, QueryFilter, QueryOrder};
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -63,7 +63,11 @@ impl Query {
         format!("${}", self.values.len())
     }
 
-    fn project(&mut self, project: Option<Uuid>) {
+    fn project(&mut self, scope: Scope) {
+        let project = match scope {
+            Scope::Everywhere => return,
+            Scope::Project(project) => project,
+        };
         let Some(project) = project else {
             self.conditions.push("c.project IS NULL".to_string());
             return;
@@ -79,6 +83,21 @@ impl Query {
 
     fn sql(&self) -> String {
         self.conditions.join(" AND ")
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Scope {
+    Everywhere,
+    Project(Option<Uuid>),
+}
+
+impl Store {
+    async fn scope(&self, ctx: &CallContext, arg: &ProjectArg) -> Result<Scope, CoreError> {
+        match resolve_project(&self.db, ctx, arg).await {
+            Err(CoreError::NoProject { .. }) => Ok(Scope::Everywhere),
+            resolved => resolved.map(Scope::Project),
+        }
     }
 }
 
@@ -211,7 +230,7 @@ impl Store {
     }
 
     pub async fn list(&self, ctx: &CallContext, query: ListQuery) -> Result<ListPage, CoreError> {
-        let project = resolve_project(&self.db, ctx, &query.project).await?;
+        let scope = self.scope(ctx, &query.project).await?;
         let folder = match query.path.as_deref() {
             Some(path) => Some(normalize_path(path)?),
             None => None,
@@ -224,12 +243,12 @@ impl Store {
         };
         let limit = query.limit.clamp(1, 200);
         let mut filters = Query::default();
-        filters.project(project);
+        filters.project(scope);
         match &query.kind {
             Some(kind) => filters.filter("c.kind = {}", kind.clone()),
             None => filters.conditions.push("c.kind <> 'comment'".to_string()),
         }
-        if project.is_none() && query.kind.is_none() {
+        if !matches!(scope, Scope::Project(Some(_))) && query.kind.is_none() {
             filters.conditions.push("c.kind <> 'project'".to_string());
         }
         if let Some(status) = query.status {
@@ -249,7 +268,7 @@ impl Store {
             filters.filter("r.created_at < {}", until);
         }
         let folders = match &folder {
-            Some(folder) if cursor.is_none() => self.folders(project, folder.as_deref()).await?,
+            Some(folder) if cursor.is_none() => self.folders(scope, folder.as_deref()).await?,
             _ => Vec::new(),
         };
         match &folder {
@@ -311,11 +330,11 @@ impl Store {
 
     async fn folders(
         &self,
-        project: Option<Uuid>,
+        scope: Scope,
         folder: Option<&str>,
     ) -> Result<Vec<FolderEntry>, CoreError> {
         let mut filters = Query::default();
-        filters.project(project);
+        filters.project(scope);
         let prefix = filters.bind(folder.unwrap_or_default().to_string());
         let statement = format!(
             "SELECT {prefix} || split_part(substr(c.path, length({prefix}) + 1), '/', 1) || '/' AS path,

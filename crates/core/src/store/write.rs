@@ -254,7 +254,12 @@ async fn write_version(
             ],
         ))
         .await
-        .map_err(|error| name_taken(error, draft.path.as_deref(), draft.name.as_deref()))?;
+        .map_err(|error| name_taken(
+            error,
+            draft.path.as_deref(),
+            draft.name.as_deref(),
+            draft.title.as_deref(),
+        ))?;
     Ok(())
 }
 

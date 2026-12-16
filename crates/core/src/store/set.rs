@@ -228,6 +228,13 @@ async fn move_to(
             vec![record.id.into(), target.into()],
         ))
         .await
-        .map_err(|error| name_taken(error, current.path.as_deref(), current.name.as_deref()))?;
+        .map_err(|error| {
+            name_taken(
+                error,
+                current.path.as_deref(),
+                current.name.as_deref(),
+                None,
+            )
+        })?;
     events::record(writer, record.id.into(), "project", json!(record.project)).await
 }

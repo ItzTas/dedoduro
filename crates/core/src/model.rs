@@ -125,6 +125,7 @@ impl<'de> Deserialize<'de> for ProjectArg {
 pub struct CallContext {
     pub author: Author,
     pub cwd: Option<String>,
+    pub git_remote: Option<String>,
     pub project: ProjectArg,
 }
 

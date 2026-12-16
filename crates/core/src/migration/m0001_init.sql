@@ -170,6 +170,8 @@ CREATE TABLE session_choices (
 
 CREATE UNIQUE INDEX record_current_path_name ON record_current (project, path, name) NULLS NOT DISTINCT
   WHERE name IS NOT NULL;
+CREATE UNIQUE INDEX record_current_project_title ON record_current (lower(title))
+  WHERE kind = 'project';
 CREATE INDEX record_current_bm25_pt ON record_current USING bm25 (search_text)
   WITH (text_config = 'public.dedoduro_pt');
 CREATE INDEX record_current_bm25_en ON record_current USING bm25 (search_text)
