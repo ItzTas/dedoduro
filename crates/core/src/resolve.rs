@@ -1,12 +1,9 @@
 use crate::error::CoreError;
 use crate::ids::RecordId;
 use crate::model::{CallContext, ProjectArg};
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use crate::store::sql;
+use sea_orm::ConnectionTrait;
 use uuid::Uuid;
-
-fn sql(text: &str, values: Vec<sea_orm::Value>) -> Statement {
-    Statement::from_sql_and_values(DbBackend::Postgres, text, values)
-}
 
 pub fn normalize_remote(url: &str) -> Option<String> {
     let url = url.trim();
