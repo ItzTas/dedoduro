@@ -4,18 +4,25 @@ use crate::ids::RecordId;
 use crate::model::Category;
 use crate::redact::{Redactor, exception_hash};
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, ConnectionTrait, EntityTrait};
+use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Defined {
+    pub kinds_changed: bool,
+    pub redacted: Vec<&'static str>,
+}
+
 impl Store {
-    pub async fn define(&self, ctx: &CallContext, def: Definition) -> Result<bool, CoreError> {
-        let writer = self.writer(ctx).await?;
+    pub async fn define(&self, ctx: &CallContext, def: Definition) -> Result<Defined, CoreError> {
+        let mut writer = self.writer(ctx).await?;
         let changed = match def {
             Definition::Kind {
                 name,
                 summary,
                 schema,
-            } => kind(&writer, name, summary, schema).await?,
+            } => kind(&mut writer, name, summary, schema).await?,
             Definition::Status {
                 kind,
                 project,
@@ -38,7 +45,7 @@ impl Store {
                 pattern,
                 r#type,
             } => {
-                type_rule(&writer, project, pattern, r#type).await?;
+                type_rule(&mut writer, project, pattern, r#type).await?;
                 false
             }
             Definition::SecretException { rule, value } => {
@@ -46,9 +53,23 @@ impl Store {
                 false
             }
         };
-        writer.commit().await?;
-        Ok(changed)
+        let redacted = writer.commit().await?;
+        Ok(Defined {
+            kinds_changed: changed,
+            redacted,
+        })
     }
+}
+
+fn refuse_secret(writer: &Writer, what: &str, name: &str) -> Result<(), CoreError> {
+    let hits = writer.redactor.redact(name).hits;
+    if hits.is_empty() {
+        return Ok(());
+    }
+    Err(CoreError::InvalidArgument(format!(
+        "the {what} name looks like a secret ({}); pick another name",
+        hits.join(", ")
+    )))
 }
 
 fn check_name(what: &str, name: &str) -> Result<(), CoreError> {
@@ -65,12 +86,15 @@ fn check_name(what: &str, name: &str) -> Result<(), CoreError> {
 }
 
 async fn kind(
-    writer: &Writer,
+    writer: &mut Writer,
     name: String,
     summary: String,
     schema: Value,
 ) -> Result<bool, CoreError> {
+    refuse_secret(writer, "kind", &name)?;
     check_name("kind", &name)?;
+    let summary = writer.text(&summary);
+    let schema = writer.value(schema);
     jsonschema::validator_for(&schema)
         .map_err(|error| CoreError::InvalidArgument(format!("schema of {name}: {error}")))?;
     let existing = kinds::Entity::find_by_id(name.as_str())
@@ -110,6 +134,7 @@ async fn status(
     name: &str,
     category: Category,
 ) -> Result<(), CoreError> {
+    refuse_secret(writer, "status", name)?;
     write::load_kind(&writer.txn, kind).await?;
     if let Some(project) = project {
         ensure_project(&writer.txn, project).await?;
@@ -143,6 +168,7 @@ async fn link_kind(
     from_kinds: Option<Vec<String>>,
     to_kinds: Option<Vec<String>>,
 ) -> Result<(), CoreError> {
+    refuse_secret(writer, "link kind", &name)?;
     check_name("link kind", &name)?;
     let named: Vec<String> = from_kinds
         .iter()
@@ -180,11 +206,13 @@ async fn link_kind(
 }
 
 async fn type_rule(
-    writer: &Writer,
+    writer: &mut Writer,
     project: Option<RecordId>,
     pattern: String,
     type_name: String,
 ) -> Result<(), CoreError> {
+    let pattern = writer.text(&pattern);
+    let type_name = writer.text(&type_name);
     write::glob(&pattern)?;
     if type_name.trim().is_empty() {
         return Err(CoreError::InvalidArgument(

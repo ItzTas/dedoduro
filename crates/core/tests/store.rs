@@ -662,7 +662,7 @@ async fn project_status_extends_kind_statuses() {
         .await
         .unwrap_err();
 
-    assert!(!changed);
+    assert!(!changed.kinds_changed);
     assert_eq!(
         category_of(&db, reviewed.id).await.as_deref(),
         Some("active")
@@ -913,6 +913,7 @@ async fn stored_text_is_redacted_everywhere() {
             "title": format!("push failed with {TOKEN}"),
             "body": format!("GITHUB_TOKEN={TOKEN} git push"),
             "data": {"message": format!("bad credentials {TOKEN}"), "cause": "expired"},
+            "tags": [format!("ticket:{TOKEN}")],
             "refs": [{"kind": "token", "value": TOKEN}]
         }),
     )
@@ -923,11 +924,13 @@ async fn stored_text_is_redacted_everywhere() {
         &db,
         "SELECT (SELECT count(*) FROM record_versions WHERE concat_ws(' ', path, name, title, type, body, data::text) LIKE '%ghp_%')
               + (SELECT count(*) FROM record_current WHERE concat_ws(' ', path, name, title, type, search_text, trgm_text) LIKE '%ghp_%')
-              + (SELECT count(*) FROM record_refs WHERE concat_ws(' ', kind, value, extra::text) LIKE '%ghp_%')",
+              + (SELECT count(*) FROM record_refs WHERE concat_ws(' ', kind, value, extra::text) LIKE '%ghp_%')
+              + (SELECT count(*) FROM record_tags WHERE concat_ws(' ', key, value) LIKE '%ghp_%')",
     )
     .await;
     assert_eq!(leaks, 0);
     let view = store.get(written.id).await.unwrap();
+    assert_eq!(view.tags, vec![tag("ticket:[REDACTED:github-pat]")]);
     assert_eq!(
         view.version.title.as_deref(),
         Some("push failed with [REDACTED:github-pat]")
@@ -943,6 +946,89 @@ async fn stored_text_is_redacted_everywhere() {
     )
     .await;
     assert_eq!(searchable, 1);
+}
+
+#[tokio::test]
+async fn define_redacts_what_it_stores_and_refuses_secret_names() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+    let secret_name = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
+
+    let kind = store
+        .define(
+            &ctx(),
+            Definition::Kind {
+                name: "runbook".to_string(),
+                summary: format!("steps to run; deploy key {TOKEN}"),
+                schema: json!({
+                    "type": "object",
+                    "properties": {"host": {"type": "string", "description": format!("default {TOKEN}")}}
+                }),
+            },
+        )
+        .await
+        .unwrap();
+    let rule = store
+        .define(
+            &ctx(),
+            Definition::TypeRule {
+                project: None,
+                pattern: format!("vault/{TOKEN}/**"),
+                r#type: format!("key {TOKEN}"),
+            },
+        )
+        .await
+        .unwrap();
+    let refused = [
+        Definition::Kind {
+            name: secret_name.to_string(),
+            summary: "a kind".to_string(),
+            schema: json!({"type": "object"}),
+        },
+        Definition::Status {
+            kind: "task".to_string(),
+            project: None,
+            name: secret_name.to_string(),
+            category: Category::Active,
+        },
+        Definition::LinkKind {
+            name: secret_name.to_string(),
+            from_kinds: None,
+            to_kinds: None,
+        },
+    ];
+    let mut answers = Vec::new();
+    for definition in refused {
+        answers.push(store.define(&ctx(), definition).await);
+    }
+
+    assert!(kind.kinds_changed);
+    assert_eq!(kind.redacted, vec!["github-pat"]);
+    assert!(!rule.kinds_changed);
+    assert_eq!(rule.redacted, vec!["github-pat"]);
+    for answer in answers {
+        let Err(CoreError::InvalidArgument(message)) = answer else {
+            panic!("expected InvalidArgument, got {answer:?}");
+        };
+        assert!(message.contains("github-pat"), "{message}");
+        assert!(!message.contains("ghp_"), "{message}");
+    }
+    let leaks = count(
+        &db,
+        "SELECT (SELECT count(*) FROM kinds WHERE concat_ws(' ', name, summary, schema::text) LIKE '%ghp_%')
+              + (SELECT count(*) FROM statuses WHERE name LIKE '%ghp_%')
+              + (SELECT count(*) FROM link_kinds WHERE name LIKE '%ghp_%')
+              + (SELECT count(*) FROM type_rules WHERE concat_ws(' ', pattern, type) LIKE '%ghp_%')",
+    )
+    .await;
+    assert_eq!(leaks, 0);
+    let summary = count(
+        &db,
+        "SELECT count(*) FROM kinds WHERE name = 'runbook' AND summary = 'steps to run; deploy key [REDACTED:github-pat]'",
+    )
+    .await;
+    assert_eq!(summary, 1);
 }
 
 #[tokio::test]
@@ -1186,8 +1272,8 @@ async fn define_kind_then_add_validates_against_schema() {
         .unwrap();
 
     assert!(matches!(&unknown, CoreError::UnknownKind(kind) if kind == "decision"));
-    assert!(created);
-    assert!(!repeated);
+    assert!(created.kinds_changed);
+    assert!(!repeated.kinds_changed);
     assert!(
         matches!(&invalid, CoreError::InvalidData(data) if data.fields.contains("choice")),
         "{invalid:?}"

@@ -365,13 +365,18 @@ impl Diary {
         peer: Peer<RoleServer>,
     ) -> Result<String, Failure> {
         let ctx = context(&extensions, &params.hook, ProjectArg::FromContext)?;
-        if !self.ops.define(&ctx, params).await? {
-            return Ok("defined".to_string());
+        let defined = self.ops.define(&ctx, params).await?;
+        let mut text = "defined".to_string();
+        if defined.kinds_changed {
+            text.push_str("; the kind list changed");
+            if let Err(error) = peer.notify_tool_list_changed().await {
+                tracing::warn!(%error, "cannot send notifications/tools/list_changed");
+            }
         }
-        if let Err(error) = peer.notify_tool_list_changed().await {
-            tracing::warn!(%error, "cannot send notifications/tools/list_changed");
+        if !defined.redacted.is_empty() {
+            text.push_str(&format!("\nredacted: {}", defined.redacted.join(", ")));
         }
-        Ok("defined; the kind list changed".to_string())
+        Ok(text)
     }
 
     #[tool(description = descriptions::REQUEST_UPLOAD)]

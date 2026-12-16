@@ -14,8 +14,8 @@ use dedoduro_core::report::{ReportFilter, render_markdown};
 use dedoduro_core::resolve::resolve_arg;
 use dedoduro_core::search::{Hit, SearchQuery};
 use dedoduro_core::store::{
-    Definition, HistoryEntry, LinkChange, ListPage, ListQuery, RecordView, SetChange, Store,
-    Written,
+    Defined, Definition, HistoryEntry, LinkChange, ListPage, ListQuery, RecordView, SetChange,
+    Store, Written,
 };
 use sea_orm::prelude::Uuid;
 use sea_orm::{ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
@@ -450,7 +450,7 @@ impl Ops {
         }))
     }
 
-    pub async fn define(&self, ctx: &CallContext, params: DefineParams) -> Result<bool, Fault> {
+    pub async fn define(&self, ctx: &CallContext, params: DefineParams) -> Result<Defined, Fault> {
         let definition = self.definition(ctx, params).await?;
         Ok(self.store.define(ctx, definition).await?)
     }

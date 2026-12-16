@@ -812,3 +812,28 @@ async fn search_without_project_covers_every_project() {
     assert_eq!(from_alpha[0]["project"], "beta");
     assert_eq!(only_alpha, json!([]));
 }
+
+#[tokio::test]
+async fn define_answer_lists_what_was_redacted() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+
+    let answer = ok(
+        &client,
+        "define",
+        json!({"what": "type_rule", "pattern": "vault/**", "type": format!("key {GITHUB_PAT}")}),
+    )
+    .await;
+    let refused = refused(
+        &client,
+        "define",
+        json!({"what": "status", "kind": "task", "name": GITHUB_PAT, "category": "active"}),
+    )
+    .await;
+
+    assert_eq!(answer, "defined\nredacted: github-pat");
+    assert_eq!(
+        refused,
+        "invalid argument: the status name looks like a secret (github-pat); pick another name"
+    );
+}

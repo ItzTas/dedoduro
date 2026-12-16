@@ -199,8 +199,13 @@ async fn define(
     ApiJson(params): ApiJson<DefineParams>,
 ) -> Result<Response, ApiError> {
     let ctx = caller(&principal, &params.hook, ProjectArg::FromContext);
-    let changed = state.ops.define(&ctx, params).await?;
-    Ok(Json(json!({"defined": true, "kinds_changed": changed})).into_response())
+    let defined = state.ops.define(&ctx, params).await?;
+    Ok(Json(json!({
+        "defined": true,
+        "kinds_changed": defined.kinds_changed,
+        "redacted": defined.redacted,
+    }))
+    .into_response())
 }
 
 async fn report(

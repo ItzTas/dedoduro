@@ -9,6 +9,7 @@ mod session;
 mod set;
 mod write;
 
+pub use define::Defined;
 pub use delete::DeletePlan;
 pub(crate) use read::{Query, Scope};
 pub(crate) use write::revise;
