@@ -326,3 +326,20 @@ async fn revoked_label_can_be_created_again() {
     assert_eq!(rows.iter().filter(|r| r.ends_with("\trevoked")).count(), 1);
     assert_eq!(rows.iter().filter(|r| r.ends_with("\tactive")).count(), 1);
 }
+
+#[tokio::test]
+async fn database_failure_while_checking_a_token_answers_the_internal_envelope() {
+    let Some(server) = server().await else { return };
+    let token = server.token("laptop").await;
+    server.db.connection().clone().close().await.unwrap();
+
+    let answer = server.get("/api/v1/tokens", Some(&bearer(&token))).await;
+
+    assert_eq!(answer.status, 500);
+    let body: Value = serde_json::from_str(&answer.body).unwrap();
+    assert_eq!(body["error"], "internal");
+    assert_eq!(
+        body["message"],
+        "internal error; the server log has the details"
+    );
+}

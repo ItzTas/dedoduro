@@ -1,3 +1,4 @@
+use crate::api::ApiError;
 use crate::app::AppState;
 use axum::Router;
 use axum::extract::{Request, State};
@@ -39,6 +40,9 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
             next.run(request).await
         }
         Ok(None) => unauthorized(),
+        Err(error) if request.uri().path().starts_with("/api/v1/") => {
+            ApiError::internal(&error, "cannot check the token").into_response()
+        }
         Err(error) => {
             tracing::error!(%error, "cannot check the token");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
