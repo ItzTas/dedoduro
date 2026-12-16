@@ -228,7 +228,9 @@ impl Store {
         }
         let mut lists = Vec::with_capacity(rankings.len());
         let mut found: HashMap<RecordId, Found> = HashMap::new();
+        let mut exact_ids: Vec<RecordId> = Vec::new();
         for ranking in rankings {
+            let exact = ranking.kind == "exact";
             let rows = ranked(&txn, ranking, scope, &search, text).await?;
             let mut list: Vec<RecordId> = Vec::with_capacity(rows.len());
             for row in rows {
@@ -237,6 +239,9 @@ impl Store {
                     continue;
                 }
                 remember(&mut found, id, list.len(), &row);
+                if exact {
+                    exact_ids.push(id);
+                }
                 list.push(id);
             }
             lists.push(list);
@@ -251,7 +256,13 @@ impl Store {
                 *score *= PINNED_FACTOR;
             }
         }
-        merged.sort_by(|left, right| right.1.total_cmp(&left.1).then(right.0.cmp(&left.0)));
+        merged.sort_by(|left, right| {
+            exact_ids
+                .contains(&right.0)
+                .cmp(&exact_ids.contains(&left.0))
+                .then(right.1.total_cmp(&left.1))
+                .then(right.0.cmp(&left.0))
+        });
         merged.truncate(limit);
         let pairs: Vec<Value> = merged
             .iter()

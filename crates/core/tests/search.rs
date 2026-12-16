@@ -134,7 +134,12 @@ async fn exact_reference_ranks_first() {
     let Some((_db, store)) = setup().await else {
         return;
     };
-    note(&store, "Ofício antigo", "ofício enviado ao setor").await;
+    let mentioner = note(
+        &store,
+        "Ofício antigo",
+        "processo 25208650 enviado ao setor",
+    )
+    .await;
     let wanted = add(
         &store,
         json!({
@@ -146,7 +151,7 @@ async fn exact_reference_ranks_first() {
 
     let hits = search(&store, query("25208650")).await;
 
-    assert_eq!(ids(&hits), vec![wanted]);
+    assert_eq!(ids(&hits), vec![wanted, mentioner]);
 }
 
 #[tokio::test]
