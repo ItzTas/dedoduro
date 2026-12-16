@@ -1,13 +1,11 @@
+use crate::INTERNAL;
 use crate::ops::{Fault, NO_SESSION_RECORD};
-use dedoduro_core::error::CoreError;
+use dedoduro_core::error::{CoreError, candidate_list};
 use dedoduro_core::ids::RecordId;
 use dedoduro_core::model::ErrorMatch;
-use dedoduro_core::redact::Redactor;
 use rmcp::ErrorData;
 use rmcp::handler::server::tool::IntoCallToolResult;
 use rmcp::model::{CallToolResponse, CallToolResult, ContentBlock};
-
-const INTERNAL: &str = "internal error; the server log has the details";
 
 #[derive(Debug)]
 pub enum Failure {
@@ -92,14 +90,7 @@ fn explain(error: CoreError) -> String {
         CoreError::Frozen(id) => format!(
             "record {id} is frozen: it takes no new version, tag or reference change; comments and links still work"
         ),
-        CoreError::InvalidData(invalid) => format!(
-            "invalid data for kind {}: {}. Fields: {}",
-            invalid.kind,
-            Redactor::new(Vec::new())
-                .redact(&invalid.errors.join("; "))
-                .text,
-            invalid.fields
-        ),
+        CoreError::InvalidData(invalid) => invalid.redacted().to_string(),
         CoreError::UnknownKind(kind) => {
             format!("unknown kind {kind}; kinds() lists them, define registers a new one")
         }
@@ -134,11 +125,7 @@ fn explain(error: CoreError) -> String {
         ),
         CoreError::AmbiguousProject { candidates } => format!(
             "this folder matches several projects: {}. Ask the owner which one, then pass project",
-            candidates
-                .iter()
-                .map(|(id, name)| format!("{name} ({id})"))
-                .collect::<Vec<_>>()
-                .join(", ")
+            candidate_list(&candidates)
         ),
         CoreError::DuplicateError { matches } => format!(
             "a similar error is already recorded:\n{}\nSame error: add a log linked to it with seen_again. A different one: add it again with distinct: true",

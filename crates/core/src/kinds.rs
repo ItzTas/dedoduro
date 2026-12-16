@@ -1,4 +1,5 @@
 use crate::error::CoreError;
+use crate::redact::Redactor;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,6 +19,20 @@ pub struct InvalidData {
     pub kind: String,
     pub errors: Vec<String>,
     pub fields: String,
+}
+
+impl InvalidData {
+    pub fn redacted(self) -> Self {
+        let redactor = Redactor::new(Vec::new());
+        Self {
+            errors: self
+                .errors
+                .iter()
+                .map(|text| redactor.redact(text).text)
+                .collect(),
+            ..self
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

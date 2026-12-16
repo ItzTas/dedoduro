@@ -1,3 +1,4 @@
+use crate::INTERNAL;
 use crate::ops::{Fault, NO_SESSION_RECORD};
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
@@ -6,11 +7,8 @@ use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use dedoduro_core::error::CoreError;
-use dedoduro_core::redact::Redactor;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-
-const INTERNAL: &str = "internal error; the server log has the details";
 
 #[derive(Debug)]
 pub struct ApiError {
@@ -125,22 +123,12 @@ impl From<CoreError> for ApiError {
                 (StatusCode::GONE, "pending_expired", json!({"pending": id}))
             }
             CoreError::InvalidData(invalid) => {
-                let redactor = Redactor::new(Vec::new());
-                let errors: Vec<String> = invalid
-                    .errors
-                    .iter()
-                    .map(|text| redactor.redact(text).text)
-                    .collect();
+                let invalid = invalid.redacted();
                 return Self::new(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "invalid_data",
-                    format!(
-                        "invalid data for kind {}: {}. Fields: {}",
-                        invalid.kind,
-                        errors.join("; "),
-                        invalid.fields
-                    ),
-                    json!({"kind": invalid.kind, "fields": invalid.fields, "errors": errors}),
+                    invalid.to_string(),
+                    json!({"kind": invalid.kind, "fields": invalid.fields, "errors": invalid.errors}),
                 );
             }
             CoreError::InvalidPath(_) => {

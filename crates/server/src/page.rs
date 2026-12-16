@@ -1,3 +1,4 @@
+use crate::INTERNAL;
 use askama::Template;
 use axum::Json;
 use axum::http::{StatusCode, header};
@@ -6,7 +7,6 @@ use serde_json::json;
 use std::fmt::Display;
 
 const POLICY: &str = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-const INTERNAL: &str = "internal error; the server log has the details";
 
 #[derive(Template)]
 #[template(path = "done.html")]

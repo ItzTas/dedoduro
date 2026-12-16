@@ -61,3 +61,11 @@ pub enum CoreError {
     #[error(transparent)]
     Db(#[from] sea_orm::DbErr),
 }
+
+pub fn candidate_list(candidates: &[(RecordId, String)]) -> String {
+    candidates
+        .iter()
+        .map(|(id, name)| format!("{name} ({id})"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}

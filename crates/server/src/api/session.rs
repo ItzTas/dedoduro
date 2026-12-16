@@ -6,7 +6,7 @@ use crate::mcp::params::Hook;
 use crate::ops::caller;
 use axum::extract::State;
 use axum::{Extension, Json};
-use dedoduro_core::error::CoreError;
+use dedoduro_core::error::{CoreError, candidate_list};
 use dedoduro_core::ids::RecordId;
 use dedoduro_core::model::{CallContext, ProjectArg};
 use dedoduro_core::panel::{PanelLevel, render};
@@ -46,14 +46,6 @@ enum Place {
     Project(RecordId),
     Diary,
     Unclear(String),
-}
-
-fn candidate_list(candidates: &[(RecordId, String)]) -> String {
-    candidates
-        .iter()
-        .map(|(id, name)| format!("{name} ({id})"))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 fn elsewhere(error: CoreError) -> Result<Place, ApiError> {
