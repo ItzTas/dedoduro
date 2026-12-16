@@ -2023,3 +2023,55 @@ async fn project_needs_a_title() {
         Some("alpha")
     );
 }
+
+#[tokio::test]
+async fn a_comment_has_one_target() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let first = add(
+        &store,
+        json!({"kind": "note", "project": "none", "body": "first"}),
+    )
+    .await
+    .id;
+    let second = add(
+        &store,
+        json!({"kind": "note", "project": "none", "body": "second"}),
+    )
+    .await
+    .id;
+    let comment = add(
+        &store,
+        json!({"kind": "comment", "body": "agreed", "links": [{"kind": "comments_on", "to": first}]}),
+    )
+    .await
+    .id;
+    let link = |to: RecordId| LinkChange::Add {
+        from: comment,
+        to,
+        kind: "comments_on".to_string(),
+    };
+
+    let again = store.link(&ctx(), link(first)).await;
+    let elsewhere = store.link(&ctx(), link(second)).await;
+    let twice = store
+        .add(
+            &ctx(),
+            record(json!({
+                "kind": "comment", "body": "both",
+                "links": [{"kind": "comments_on", "to": first}, {"kind": "comments_on", "to": second}]
+            })),
+        )
+        .await;
+
+    assert!(again.is_ok(), "{again:?}");
+    for answer in [elsewhere.map(|()| comment), twice.map(|written| written.id)] {
+        assert!(
+            matches!(&answer, Err(CoreError::InvalidArgument(message)) if message.contains("one record")),
+            "{answer:?}"
+        );
+    }
+    let view = store.get(second).await.unwrap();
+    assert!(view.comments.is_empty());
+}

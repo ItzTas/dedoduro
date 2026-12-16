@@ -32,6 +32,27 @@ fn allows(kinds: Option<&Vec<String>>, kind: &str) -> bool {
     kinds.is_none_or(|kinds| kinds.iter().any(|allowed| allowed == kind))
 }
 
+async fn refuse_second_target(
+    writer: &Writer,
+    comment: RecordId,
+    to: RecordId,
+) -> Result<(), CoreError> {
+    let other = writer
+        .txn
+        .query_one_raw(sql(
+            "SELECT to_id FROM links WHERE from_id = $1 AND kind = 'comments_on' AND to_id <> $2",
+            vec![Uuid::from(comment).into(), Uuid::from(to).into()],
+        ))
+        .await?;
+    let Some(other) = other else {
+        return Ok(());
+    };
+    let target: Uuid = other.try_get_by_index(0)?;
+    Err(CoreError::InvalidArgument(format!(
+        "comment {comment} already comments on {target}; a comment comments on one record"
+    )))
+}
+
 pub(super) async fn insert_link(
     writer: &mut Writer,
     from: RecordId,
@@ -49,6 +70,9 @@ pub(super) async fn insert_link(
             from: from_kind,
             to: to_kind,
         });
+    }
+    if kind == "comments_on" {
+        refuse_second_target(writer, from, to).await?;
     }
     writer
         .txn
