@@ -39,5 +39,6 @@ pub enum PendingState {
     Waiting,
     Done(Outcome),
     Declined,
+    Changed,
     Expired,
 }

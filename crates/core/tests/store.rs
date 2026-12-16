@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use dedoduro_core::clock::Clock;
 use dedoduro_core::error::CoreError;
-use dedoduro_core::ids::{RecordId, TokenId, VersionId};
+use dedoduro_core::ids::{PendingId, RecordId, TokenId, VersionId};
 use dedoduro_core::migration::migrate;
 use dedoduro_core::model::{
     Author, CallContext, Category, NewRecord, ProjectArg, Reference, Tag, VersionPatch,
@@ -1431,7 +1431,7 @@ async fn delete_cascades_to_comments_reminders_versions_events() {
 }
 
 #[tokio::test]
-async fn delete_keeps_records_elsewhere_and_drops_links() {
+async fn delete_reopens_errors_it_solved_and_keeps_records_elsewhere() {
     let Some((db, store)) = setup().await else {
         return;
     };
@@ -1443,12 +1443,26 @@ async fn delete_keeps_records_elsewhere_and_drops_links() {
     )
     .await
     .id;
-    let solution = add(
+    let covered = add(
         &store,
-        json!({"kind": "solution", "project": "none", "title": "stop the old container", "status": "works", "links": [{"kind": "solves", "to": error.to_string()}]}),
+        json!({"kind": "error", "project": elsewhere.to_string(), "data": {"message": "disk quota exceeded on /var"}}),
     )
     .await
     .id;
+    let solution = add(
+        &store,
+        json!({"kind": "solution", "project": "none", "title": "stop the old container", "status": "works", "links": [
+            {"kind": "solves", "to": error.to_string()},
+            {"kind": "solves", "to": covered.to_string()}
+        ]}),
+    )
+    .await
+    .id;
+    add(
+        &store,
+        json!({"kind": "solution", "project": "none", "title": "prune old images", "status": "works", "links": [{"kind": "solves", "to": covered.to_string()}]}),
+    )
+    .await;
     let before = add(
         &store,
         json!({"kind": "note", "project": "none", "body": "points at the solution"}),
@@ -1469,13 +1483,21 @@ async fn delete_keeps_records_elsewhere_and_drops_links() {
         .await
         .unwrap();
 
-    store
+    let outcome = store
         .approve(pending.id, Approver::Container)
         .await
         .unwrap();
 
+    assert_eq!(
+        pending.summary,
+        format!("deletes solution \"stop the old container\" ({solution}); reopens 1 error")
+    );
+    assert_eq!(
+        outcome.summary,
+        format!("deleted solution \"stop the old container\" ({solution}); reopened 1 error")
+    );
     assert!(!exists(&db, solution).await);
-    for kept in [error, before, after, elsewhere] {
+    for kept in [error, covered, before, after, elsewhere] {
         assert!(exists(&db, kept).await);
     }
     assert_eq!(
@@ -1491,6 +1513,7 @@ async fn delete_keeps_records_elsewhere_and_drops_links() {
     assert!(store.get(before).await.unwrap().links_out.is_empty());
     assert!(store.get(after).await.unwrap().links_in.is_empty());
     assert_eq!(category_of(&db, error).await.as_deref(), Some("open"));
+    assert_eq!(category_of(&db, covered).await.as_deref(), Some("done"));
 }
 
 #[tokio::test]
@@ -1721,4 +1744,101 @@ async fn declined_action_is_never_approved() {
         PendingState::Declined
     );
     assert!(exists(&db, note).await);
+}
+
+async fn outcome_of(db: &TestDb, id: PendingId) -> Option<String> {
+    db.connection()
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!("SELECT outcome FROM pending_actions WHERE id = '{id}'"),
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index::<Option<String>>(0)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn delete_runs_nothing_when_the_project_gained_a_record() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+    register_token(&db).await;
+    let board = project(&store, "board").await;
+    let note = add(
+        &store,
+        json!({"kind": "note", "project": board.to_string(), "body": "planned"}),
+    )
+    .await
+    .id;
+    let pending = store
+        .request(&ctx(), Action::Delete { record: board })
+        .await
+        .unwrap();
+    let log = add(
+        &store,
+        json!({"kind": "log", "project": board.to_string(), "body": "deployed"}),
+    )
+    .await
+    .id;
+
+    let changed = store
+        .approve(pending.id, Approver::Container)
+        .await
+        .unwrap_err();
+    let again = store
+        .approve(pending.id, Approver::Container)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(changed, CoreError::PendingChanged(id) if id == pending.id));
+    assert!(matches!(again, CoreError::PendingDecided(id) if id == pending.id));
+    for kept in [board, note, log] {
+        assert!(exists(&db, kept).await);
+    }
+    assert_eq!(
+        outcome_of(&db, pending.id).await.as_deref(),
+        Some("changed")
+    );
+    assert_eq!(
+        store.pending_status(pending.id).await.unwrap(),
+        PendingState::Changed
+    );
+}
+
+#[tokio::test]
+async fn delete_runs_nothing_when_a_record_was_frozen_after_the_request() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+    register_token(&db).await;
+    let note = add(
+        &store,
+        json!({"kind": "note", "project": "none", "body": "planned"}),
+    )
+    .await
+    .id;
+    let reply = comment(&store, note, "frozen later").await;
+    let pending = store
+        .request(&ctx(), Action::Delete { record: note })
+        .await
+        .unwrap();
+    store
+        .set(&ctx(), reply, vec![SetChange::Freeze])
+        .await
+        .unwrap();
+
+    let changed = store
+        .approve(pending.id, Approver::Container)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(changed, CoreError::PendingChanged(id) if id == pending.id));
+    assert!(exists(&db, note).await);
+    assert!(exists(&db, reply).await);
+    assert_eq!(
+        outcome_of(&db, pending.id).await.as_deref(),
+        Some("changed")
+    );
 }

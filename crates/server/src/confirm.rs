@@ -81,7 +81,9 @@ fn refusal(error: CoreError) -> Refusal {
             Refusal::new(StatusCode::NOT_FOUND, error.to_string())
         }
         CoreError::PendingExpired(_) => Refusal::new(StatusCode::GONE, error.to_string()),
-        CoreError::PendingDecided(_) => Refusal::new(StatusCode::CONFLICT, error.to_string()),
+        CoreError::PendingDecided(_) | CoreError::PendingChanged(_) => {
+            Refusal::new(StatusCode::CONFLICT, error.to_string())
+        }
         CoreError::Db(error) => Refusal::internal(&error, "a pending action hit a database error"),
         other => Refusal::new(StatusCode::BAD_REQUEST, other.to_string()),
     }
@@ -91,13 +93,13 @@ fn waiting(id: PendingId, state: &PendingState) -> Result<(), Refusal> {
     match state {
         PendingState::Waiting => Ok(()),
         PendingState::Expired => Err(refusal(CoreError::PendingExpired(id))),
-        PendingState::Done(_) | PendingState::Declined => {
+        PendingState::Done(_) | PendingState::Declined | PendingState::Changed => {
             Err(refusal(CoreError::PendingDecided(id)))
         }
     }
 }
 
-fn finished(state: PendingState) -> Response {
+fn finished(id: PendingId, state: PendingState) -> Response {
     match state {
         PendingState::Done(outcome) => page(
             StatusCode::OK,
@@ -108,6 +110,11 @@ fn finished(state: PendingState) -> Response {
             StatusCode::OK,
             "Declined",
             "the owner declined this action; nothing ran",
+        ),
+        PendingState::Changed => page(
+            StatusCode::OK,
+            "Changed",
+            &CoreError::PendingChanged(id).to_string(),
         ),
         PendingState::Expired | PendingState::Waiting => page(
             StatusCode::GONE,
@@ -123,7 +130,7 @@ async fn confirm_page(State(state): State<AppState>, Path(id): Path<PendingId>) 
         Err(error) => return refusal(error).page("No such action"),
     };
     if status != PendingState::Waiting {
-        return finished(status);
+        return finished(id, status);
     }
     let registered = match stored(&state.database).await {
         Ok(keys) => !keys.is_empty(),
@@ -252,6 +259,7 @@ async fn api_pending(
         PendingState::Waiting => ("waiting", None),
         PendingState::Done(outcome) => ("done", Some(outcome.summary)),
         PendingState::Declined => ("declined", None),
+        PendingState::Changed => ("changed", None),
         PendingState::Expired => ("expired", None),
     };
     Ok(Json(Status {

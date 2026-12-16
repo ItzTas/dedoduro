@@ -48,6 +48,10 @@ pub enum CoreError {
     PendingExpired(PendingId),
     #[error("pending action {0} was already decided")]
     PendingDecided(PendingId),
+    #[error(
+        "the target of pending action {0} changed after the request, so nothing ran; request it again"
+    )]
+    PendingChanged(PendingId),
     #[error(transparent)]
     InvalidPath(#[from] PathError),
     #[error("invalid argument: {0}")]

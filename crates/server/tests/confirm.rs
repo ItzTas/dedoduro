@@ -683,6 +683,55 @@ async fn confirmation_is_bound_to_one_action() {
 }
 
 #[tokio::test]
+async fn changed_target_runs_nothing_and_says_so() {
+    let Some(server) = server().await else { return };
+    let passkey = owner();
+    register(&server, &passkey).await;
+    let token = server.token("laptop").await;
+    let id = add_note(&server, token.expose(), "evidence").await;
+    let client = connect(
+        &server,
+        token.expose(),
+        Browser::new(&server, None, ElicitationAction::Cancel),
+    )
+    .await;
+    let pending = pending_in(&ok(&client, "delete", json!({"id": id})).await);
+    ok(
+        &client,
+        "add",
+        json!({"kind": "comment", "body": "late", "links": [{"kind": "comments_on", "to": id}]}),
+    )
+    .await;
+    let mut params = CallToolRequestParams::new("delete")
+        .with_arguments(json!({"id": id}).as_object().unwrap().clone());
+    params.request_state = Some(pending.clone());
+
+    let confirmed = confirm(server.address, &passkey, &pending).await;
+    let page = server.get(&format!("/confirm/{pending}"), None).await;
+    let status = state(&server, token.expose(), &pending).await;
+    let response = client.call_tool_once(params).await.unwrap();
+
+    let changed = format!(
+        "the target of pending action {pending} changed after the request, so nothing ran; request it again"
+    );
+    assert_eq!(confirmed.status, 409, "{}", confirmed.body);
+    assert_eq!(json(&confirmed)["error"], changed);
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains(&changed), "{}", page.body);
+    assert_eq!(status["state"], "changed");
+    let CallToolResponse::Complete(result) = response else {
+        panic!("a retry gets a final answer");
+    };
+    assert_eq!(
+        text(&result),
+        format!(
+            "changed: nothing ran; the target changed after the request: deletes note \"evidence\" ({id}). Request it again"
+        )
+    );
+    assert!(exists(&server, &id).await);
+}
+
+#[tokio::test]
 async fn container_confirm_runs_action() {
     let Some(server) = server().await else { return };
     let token = server.token("laptop").await;

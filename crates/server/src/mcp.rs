@@ -231,6 +231,10 @@ impl Diary {
                 "declined: nothing ran; the owner declined to confirm: {}",
                 pending.summary
             ),
+            PendingState::Changed => format!(
+                "changed: nothing ran; the target changed after the request: {}. Request it again",
+                pending.summary
+            ),
             PendingState::Expired => format!(
                 "expired: nothing ran; nobody confirmed in time: {}. Ask again if it still matters",
                 pending.summary

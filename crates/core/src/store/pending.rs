@@ -1,4 +1,4 @@
-use super::delete::{self, label, title_of};
+use super::delete::{self, Scope, label, title_of};
 use super::{CallContext, CoreError, Store, Writer, find_record, lock_record, set, sql, to_json};
 use crate::entity::{pending_actions, tokens};
 use crate::ids::{PendingId, RecordId};
@@ -13,11 +13,13 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 const DECLINED: &str = "declined";
+const CHANGED: &str = "changed";
 
 #[derive(Serialize, Deserialize)]
 struct Stored {
     action: Action,
     author: Author,
+    scope: Option<Scope>,
 }
 
 fn stored(row: &pending_actions::Model) -> Result<Stored, CoreError> {
@@ -39,6 +41,7 @@ fn view(row: &pending_actions::Model, action: Action) -> Pending {
 fn state(row: &pending_actions::Model, now: OffsetDateTime) -> PendingState {
     match row.outcome.as_deref() {
         Some(DECLINED) => PendingState::Declined,
+        Some(CHANGED) => PendingState::Changed,
         Some(summary) => PendingState::Done(Outcome {
             summary: summary.to_string(),
         }),
@@ -53,9 +56,15 @@ async fn named<C: ConnectionTrait>(conn: &C, id: RecordId) -> Result<(bool, Stri
     Ok((record.frozen, label(&record.kind, title.as_deref(), id)))
 }
 
-async fn summary<C: ConnectionTrait>(conn: &C, action: &Action) -> Result<String, CoreError> {
+async fn prepare<C: ConnectionTrait>(
+    conn: &C,
+    action: &Action,
+) -> Result<(String, Option<Scope>), CoreError> {
     match action {
-        Action::Delete { record } => Ok(delete::plan(conn, *record).await?.describe("deletes")),
+        Action::Delete { record } => {
+            let plan = delete::plan(conn, *record).await?;
+            Ok((plan.summary(), Some(plan.scope().clone())))
+        }
         Action::Unfreeze { record } => {
             let (frozen, name) = named(conn, *record).await?;
             if !frozen {
@@ -63,7 +72,7 @@ async fn summary<C: ConnectionTrait>(conn: &C, action: &Action) -> Result<String
                     "record {record} is not frozen"
                 )));
             }
-            Ok(format!("unfreezes {name}"))
+            Ok((format!("unfreezes {name}"), None))
         }
         Action::RevokeToken { label } => {
             let active = tokens::Entity::find()
@@ -76,19 +85,46 @@ async fn summary<C: ConnectionTrait>(conn: &C, action: &Action) -> Result<String
                     "no active token is labelled {label}"
                 )));
             }
-            Ok(format!("revokes the token labelled \"{label}\""))
+            Ok((format!("revokes the token labelled \"{label}\""), None))
         }
     }
 }
 
-async fn run(writer: &mut Writer, action: Action) -> Result<String, CoreError> {
+fn present<T>(result: Result<T, CoreError>) -> Result<Option<T>, CoreError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(CoreError::NotFound(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+async fn run(
+    writer: &mut Writer,
+    action: Action,
+    scope: Option<Scope>,
+) -> Result<Option<String>, CoreError> {
     match action {
-        Action::Delete { record } => Ok(delete::delete(writer, record).await?.describe("deleted")),
+        Action::Delete { record } => {
+            if present(lock_record(&writer.txn, record).await)?.is_none() {
+                return Ok(None);
+            }
+            let plan = delete::plan(&writer.txn, record).await?;
+            if scope.as_ref() != Some(plan.scope()) {
+                return Ok(None);
+            }
+            delete::delete(writer, &plan).await?;
+            Ok(Some(plan.outcome()))
+        }
         Action::Unfreeze { record } => {
-            let locked = lock_record(&writer.txn, record).await?;
-            set::flag(writer, &locked, "frozen", locked.frozen, false).await?;
+            let Some(locked) = present(lock_record(&writer.txn, record).await)? else {
+                return Ok(None);
+            };
+            if !locked.frozen {
+                return Ok(None);
+            }
+            set::flag(writer, &locked, "frozen", true, false).await?;
             let (_, name) = named(&writer.txn, record).await?;
-            Ok(format!("unfroze {name}"))
+            Ok(Some(format!("unfroze {name}")))
         }
         Action::RevokeToken { label } => {
             let revoked = writer
@@ -99,11 +135,9 @@ async fn run(writer: &mut Writer, action: Action) -> Result<String, CoreError> {
                 ))
                 .await?;
             if revoked.rows_affected() == 0 {
-                return Err(CoreError::InvalidArgument(format!(
-                    "no active token is labelled {label}"
-                )));
+                return Ok(None);
             }
-            Ok(format!("revoked the token labelled \"{label}\""))
+            Ok(Some(format!("revoked the token labelled \"{label}\"")))
         }
     }
 }
@@ -121,7 +155,9 @@ async fn waiting(
     match state(&row, now) {
         PendingState::Waiting => Ok(row),
         PendingState::Expired => Err(CoreError::PendingExpired(id)),
-        PendingState::Done(_) | PendingState::Declined => Err(CoreError::PendingDecided(id)),
+        PendingState::Done(_) | PendingState::Declined | PendingState::Changed => {
+            Err(CoreError::PendingDecided(id))
+        }
     }
 }
 
@@ -141,13 +177,14 @@ async fn decide(
 
 impl Store {
     pub async fn request(&self, ctx: &CallContext, action: Action) -> Result<Pending, CoreError> {
-        let summary = summary(&self.db, &action).await?;
+        let (summary, scope) = prepare(&self.db, &action).await?;
         let now = (self.clock)();
         let row = pending_actions::ActiveModel {
             id: Set(Uuid::from(PendingId::new())),
             action: Set(to_json(&Stored {
                 action: action.clone(),
                 author: ctx.author.clone(),
+                scope,
             })?),
             summary: Set(summary),
             requested_by: Set(Some(ctx.author.token.into())),
@@ -164,9 +201,12 @@ impl Store {
     pub async fn approve(&self, id: PendingId, by: Approver) -> Result<Outcome, CoreError> {
         let txn = self.db.begin().await?;
         let row = waiting(&txn, id, (self.clock)()).await?;
-        let Stored { action, author } = stored(&row)?;
+        let Stored {
+            action,
+            author,
+            scope,
+        } = stored(&row)?;
         let mut writer = self.writer_in(txn, &author).await?;
-        let summary = run(&mut writer, action).await?;
         if let Approver::Passkey(passkey) = by {
             writer
                 .txn
@@ -176,6 +216,11 @@ impl Store {
                 ))
                 .await?;
         }
+        let Some(summary) = run(&mut writer, action, scope).await? else {
+            decide(&writer.txn, id, writer.now, CHANGED).await?;
+            writer.commit().await?;
+            return Err(CoreError::PendingChanged(id));
+        };
         decide(&writer.txn, id, writer.now, &summary).await?;
         writer.commit().await?;
         Ok(Outcome { summary })

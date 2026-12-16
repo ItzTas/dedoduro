@@ -145,6 +145,9 @@ fn explain(error: CoreError) -> String {
             format!("pending action {id} expired; ask again")
         }
         CoreError::PendingDecided(id) => format!("pending action {id} was already decided"),
+        CoreError::PendingChanged(id) => format!(
+            "the target of pending action {id} changed after the request, so nothing ran; request it again"
+        ),
         CoreError::InvalidPath(error) => format!("invalid path: {error}"),
         CoreError::InvalidArgument(text) => format!("invalid argument: {text}"),
         CoreError::CommentWithoutTarget => {

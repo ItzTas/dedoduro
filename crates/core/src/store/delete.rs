@@ -1,8 +1,9 @@
-use super::{CoreError, Store, Writer, find_record, lock_record, sql};
+use super::{CoreError, Store, Writer, find_record, sql};
 use crate::entity::records;
 use crate::errors;
 use crate::ids::RecordId;
 use sea_orm::ConnectionTrait;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -18,13 +19,33 @@ pub struct DeletePlan {
     pub versions: u64,
     pub events: u64,
     pub frozen: u64,
+    pub reopens: u64,
+    scope: Scope,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Scope {
     ids: Vec<Uuid>,
+    frozen: Vec<Uuid>,
+    reopened: Vec<Uuid>,
 }
 
 impl DeletePlan {
-    pub(crate) fn describe(&self, verb: &str) -> String {
+    pub(crate) fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
+    pub(crate) fn summary(&self) -> String {
+        self.describe("deletes", "reopens")
+    }
+
+    pub(crate) fn outcome(&self) -> String {
+        self.describe("deleted", "reopened")
+    }
+
+    fn describe(&self, deletes: &str, reopens: &str) -> String {
         let mut text = format!(
-            "{verb} {}",
+            "{deletes} {}",
             label(&self.kind, self.title.as_deref(), self.record)
         );
         let parts: Vec<String> = self
@@ -35,14 +56,15 @@ impl DeletePlan {
         if !parts.is_empty() {
             text.push_str(&format!(": {}", parts.join(", ")));
         }
-        if self.frozen == 0 {
-            return text;
+        let frozen = match (self.frozen, parts.is_empty()) {
+            (0, _) => String::new(),
+            (_, true) => ", which is frozen".to_string(),
+            (count, false) => format!(", {count} of them frozen"),
+        };
+        text.push_str(&frozen);
+        if self.reopens > 0 {
+            text.push_str(&format!("; {reopens} {}", quantity(self.reopens, "error")));
         }
-        if parts.is_empty() {
-            text.push_str(", which is frozen");
-            return text;
-        }
-        text.push_str(&format!(", {} of them frozen", self.frozen));
         text
     }
 }
@@ -70,6 +92,10 @@ fn quantity(count: u64, noun: &str) -> String {
 
 fn members(ids: &[Uuid]) -> sea_orm::Value {
     json!(ids).into()
+}
+
+fn size(items: &[Uuid]) -> u64 {
+    u64::try_from(items.len()).unwrap_or(u64::MAX)
 }
 
 fn count(value: i64) -> u64 {
@@ -144,31 +170,46 @@ async fn closure<C: ConnectionTrait>(
     }
 }
 
+const REOPENED: &str = "SELECT DISTINCT l.to_id FROM links l
+     JOIN records e ON e.id = l.to_id
+     JOIN record_current c ON c.record_id = l.to_id
+     WHERE l.kind = 'solves' AND l.from_id IN (SELECT id FROM s) AND l.to_id NOT IN (SELECT id FROM s)
+       AND NOT e.frozen AND c.status = 'solved'
+       AND NOT EXISTS (
+         SELECT 1 FROM links o JOIN record_current w ON w.record_id = o.from_id
+         WHERE o.to_id = l.to_id AND o.kind = 'solves' AND w.status = 'works'
+           AND o.from_id NOT IN (SELECT id FROM s))
+     ORDER BY l.to_id";
+
 pub(crate) async fn plan<C: ConnectionTrait>(
     conn: &C,
     id: RecordId,
 ) -> Result<DeletePlan, CoreError> {
     let root = find_record(conn, id).await?;
-    let found = closure(conn, &root).await?;
+    let mut ids = closure(conn, &root).await?;
+    ids.sort_unstable();
     let mut counts = BTreeMap::new();
-    let mut frozen = 0;
+    let mut frozen = Vec::new();
     let rows = conn
         .query_all_raw(sql(
             &format!(
-                "{MEMBERS} SELECT r.id, r.kind, r.frozen FROM records r JOIN s ON s.id = r.id"
+                "{MEMBERS} SELECT r.id, r.kind, r.frozen FROM records r JOIN s ON s.id = r.id ORDER BY r.id"
             ),
-            vec![members(&found)],
+            vec![members(&ids)],
         ))
         .await?;
     for row in rows {
         let member: Uuid = row.try_get_by_index(0)?;
         let kind: String = row.try_get_by_index(1)?;
         let is_frozen: bool = row.try_get_by_index(2)?;
-        frozen += u64::from(is_frozen);
+        if is_frozen {
+            frozen.push(member);
+        }
         if member != root.id {
             *counts.entry(kind).or_insert(0) += 1;
         }
     }
+    let reopened = column(conn, &format!("{MEMBERS} {REOPENED}"), vec![members(&ids)]).await?;
     let totals = conn
         .query_one_raw(sql(
             &format!(
@@ -176,7 +217,7 @@ pub(crate) async fn plan<C: ConnectionTrait>(
                    (SELECT count(*) FROM record_versions WHERE record_id IN (SELECT id FROM s)),
                    (SELECT count(*) FROM events WHERE record_id IN (SELECT id FROM s))"
             ),
-            vec![members(&found)],
+            vec![members(&ids)],
         ))
         .await?
         .ok_or(CoreError::NotFound(id))?;
@@ -187,24 +228,17 @@ pub(crate) async fn plan<C: ConnectionTrait>(
         counts,
         versions: count(totals.try_get_by_index(0)?),
         events: count(totals.try_get_by_index(1)?),
-        frozen,
-        ids: found,
+        frozen: size(&frozen),
+        reopens: size(&reopened),
+        scope: Scope {
+            ids,
+            frozen,
+            reopened,
+        },
     })
 }
 
-pub(super) async fn delete(writer: &mut Writer, id: RecordId) -> Result<DeletePlan, CoreError> {
-    lock_record(&writer.txn, id).await?;
-    let plan = plan(&writer.txn, id).await?;
-    let solved = column(
-        &writer.txn,
-        &format!(
-            "{MEMBERS} SELECT DISTINCT to_id FROM links
-             WHERE kind = 'solves' AND from_id IN (SELECT id FROM s) AND to_id NOT IN (SELECT id FROM s)
-             ORDER BY to_id"
-        ),
-        vec![members(&plan.ids)],
-    )
-    .await?;
+pub(super) async fn delete(writer: &mut Writer, plan: &DeletePlan) -> Result<(), CoreError> {
     for statement in [
         "DELETE FROM statuses WHERE project IN (SELECT id FROM s)",
         "DELETE FROM type_rules WHERE project IN (SELECT id FROM s)",
@@ -214,14 +248,14 @@ pub(super) async fn delete(writer: &mut Writer, id: RecordId) -> Result<DeletePl
             .txn
             .execute_raw(sql(
                 &format!("{MEMBERS} {statement}"),
-                vec![members(&plan.ids)],
+                vec![members(&plan.scope.ids)],
             ))
             .await?;
     }
-    for error in solved {
-        errors::refresh_status(writer, error.into()).await?;
+    for error in &plan.scope.reopened {
+        errors::refresh_status(writer, (*error).into()).await?;
     }
-    Ok(plan)
+    Ok(())
 }
 
 impl Store {
