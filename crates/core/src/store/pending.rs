@@ -135,10 +135,10 @@ fn present<T>(result: Result<T, CoreError>) -> Result<Option<T>, CoreError> {
 async fn run(writer: &mut Writer, planned: Planned) -> Result<Option<String>, CoreError> {
     match planned {
         Planned::Delete { record, scope } => {
-            if present(lock_record(&writer.txn, record).await)?.is_none() {
+            delete::lock(&writer.txn, &scope).await?;
+            let Some(plan) = present(delete::plan(&writer.txn, record).await)? else {
                 return Ok(None);
-            }
-            let plan = delete::plan(&writer.txn, record).await?;
+            };
             if *plan.scope() != scope {
                 return Ok(None);
             }

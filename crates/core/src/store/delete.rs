@@ -2,7 +2,7 @@ use super::{CoreError, Store, Writer, find_record, sql};
 use crate::entity::records;
 use crate::errors;
 use crate::ids::RecordId;
-use sea_orm::ConnectionTrait;
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -236,6 +236,17 @@ pub(crate) async fn plan<C: ConnectionTrait>(
             reopened,
         },
     })
+}
+
+pub(super) async fn lock(txn: &DatabaseTransaction, scope: &Scope) -> Result<(), CoreError> {
+    txn.query_all_raw(sql(
+        &format!(
+            "{MEMBERS} SELECT r.id FROM records r JOIN s ON s.id = r.id ORDER BY r.id FOR UPDATE OF r"
+        ),
+        vec![members(&scope.ids)],
+    ))
+    .await?;
+    Ok(())
 }
 
 pub(super) async fn delete(writer: &mut Writer, plan: &DeletePlan) -> Result<(), CoreError> {
