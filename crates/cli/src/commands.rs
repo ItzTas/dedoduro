@@ -53,7 +53,7 @@ pub fn hook(agent: HookAgent, context: &Context, streams: &mut Streams) {
 
 pub fn execute(command: Command, context: &Context, streams: &mut Streams) -> anyhow::Result<()> {
     match command {
-        Command::Login { server, label } => login(context, streams, server, label),
+        Command::Login { server } => login(context, streams, server),
         Command::Logout => logout(context, streams),
         Command::Auth {
             command: AuthCommand::Header { json },
@@ -113,12 +113,7 @@ fn read_token(context: &Context, streams: &mut Streams) -> anyhow::Result<Token>
     Ok(Token::new(typed))
 }
 
-fn login(
-    context: &Context,
-    streams: &mut Streams,
-    server: Option<String>,
-    label: Option<String>,
-) -> anyhow::Result<()> {
+fn login(context: &Context, streams: &mut Streams, server: Option<String>) -> anyhow::Result<()> {
     let existing = Config::load(context.dirs)?;
     let server = match (server, &existing) {
         (Some(server), _) => normalize(&server)?,
@@ -132,9 +127,6 @@ fn login(
     context.store.set(&server, &token)?;
     let mut config = existing.unwrap_or_else(|| Config::new(server.clone()));
     config.server = server.clone();
-    if label.is_some() {
-        config.label = label;
-    }
     config.save(context.dirs)?;
     writeln!(streams.stdout, "Logged in to {server}")?;
     Ok(())

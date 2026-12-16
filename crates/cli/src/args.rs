@@ -12,8 +12,6 @@ pub enum Command {
     Login {
         #[arg(long)]
         server: Option<String>,
-        #[arg(long)]
-        label: Option<String>,
     },
     Logout,
     Auth {

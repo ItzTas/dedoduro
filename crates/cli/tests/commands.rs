@@ -77,7 +77,7 @@ fn login_stores_token_in_keyring() {
     let sandbox = Sandbox::new();
 
     let outcome = sandbox.run(
-        &["login", "--server", &server.url, "--label", "laptop"],
+        &["login", "--server", &server.url],
         &format!("{}\n", server.token),
     );
 
@@ -89,10 +89,7 @@ fn login_stores_token_in_keyring() {
     assert!(!outcome.stdout.contains(&server.token));
     assert!(!outcome.stderr.contains(&server.token));
     let config = std::fs::read_to_string(sandbox.dirs.config.join("config.toml")).unwrap();
-    assert!(
-        config.contains(&server.url) && config.contains("laptop"),
-        "{config}"
-    );
+    assert!(config.contains(&server.url), "{config}");
     assert!(!config.contains(&server.token));
 }
 

@@ -57,8 +57,6 @@ pub struct PanelConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub server: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
     #[serde(default)]
     pub panel: PanelConfig,
 }
@@ -82,7 +80,6 @@ impl Config {
     pub fn new(server: String) -> Self {
         Self {
             server,
-            label: None,
             panel: PanelConfig::default(),
         }
     }
