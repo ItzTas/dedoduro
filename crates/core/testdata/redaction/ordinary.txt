@@ -1,0 +1,47 @@
+O diário registra o que aconteceu durante a sessão: decisões, erros e anotações. Hoje a migração falhou
+porque a extensão não estava instalada, então refizemos o ambiente com calma e conferimos cada passo.
+
+Ação concluída: configuração revisada, conexão restabelecida e não houve perda de dados. A observação
+principal é que o índice trigramas precisa de acentuação normalizada (ção, ãe, õe, é, ü, ç).
+
+Segundo parágrafo com números: foram 1.234 registros em 56,7 segundos, média de 21,7 por segundo.
+Ninguém precisou de senha nem de chave; tokens começam com ghp_ no GitHub, github_pat_ nos
+finos, glpat- no GitLab, xoxb- no Slack e sk-ant- na Anthropic. Chaves age começam com AGE-SECRET-KEY-
+e as do AWS com AKIA, seguidas de dezesseis caracteres que não estão aqui.
+
+A palavra Bearer aparece em prosa: o cabeçalho usa o esquema Bearer seguido do token, mas nada vem depois.
+Um nome como eyJhbGciOiJIUzI1NiIs aparece sozinho e não é um JWT, porque falta a estrutura com pontos.
+A frase termina em eyJ. Outra: ey.ey.ey e eyJhbGciOiJIUzI1NiIs.eyJ curto.
+
+Ids: 0197a3c4-7b1e-7c3a-9d2f-4e5a6b7c8d90 e 0197a3c4-7b1f-7a11-8e00-1f2e3d4c5b6a são UUIDv7.
+Commit 154d681f3c0a9e8b7d6c5b4a39281706f5e4d3c2 e o curto 154d681 e c95d670 e 60f4fe1.
+Outro hash: da39a3ee5e6b4b0d3255bfef95601890afd80709 e e3b0c44298fc1c149afbf4c8996fb92427ae41e4.
+Digest: sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+Imagem: sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae e docker.io/library/postgres@sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+
+PNG: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==
+data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==
+Longo: TWFuIGlzIGRpc3Rpbmd1aXNoZWQsIG5vdCBvbmx5IGJ5IGhpcyByZWFzb24sIGJ1dCBieSB0aGlzIHNpbmd1bGFyIHBhc3Npb24gZnJvbSBvdGhlciBhbmltYWxzLCB3aGljaCBpcyBhIGx1c3Qgb2YgdGhlIG1pbmQsIHRoYXQgYnkgYSBwZXJzZXZlcmFuY2Ugb2YgZGVsaWdodCBpbiB0aGUgY29udGludWVkIGFuZCBpbmRlZmF0aWdhYmxlIGdlbmVyYXRpb24gb2Yga25vd2xlZGdlLCBleGNlZWRzIHRoZSBzaG9ydCB2ZWhlbWVuY2Ugb2YgYW55IGNhcm5hbCBwbGVhc3VyZS4=
+
+Caminhos: ~/Workspace/github.com/ItzTas/personal-projects/dedoduro/crates/core/src/redact.rs
+e /home/user/.config/hypr/lua/rules.lua e ./crates/core/testdata/redaction/ordinary.txt e ../dedoduro-plan/design.md
+URLs: https://github.com/gitleaks/gitleaks/blob/v8.30.1/config/gitleaks.toml?plain=1&ref=main#L2159
+https://example.com/search?q=diário+de+bordo&page=2&token_type=bearer&sort=desc
+dedoduro://0197a3c4-7b1e-7c3a-9d2f-4e5a6b7c8d90@3 aponta para uma versão.
+Timestamp: 2026-12-15T09:41:07.123456Z e 2026-12-15 09:41:07 -03:00.
+
+{"ts":"2026-12-15T09:41:07Z","level":"error","msg":"connection refused","host":"localhost","port":5432,"attempt":3,"id":"0197a3c4-7b1e-7c3a-9d2f-4e5a6b7c8d90"}
+
+error[E0382]: borrow of moved value: `record`
+  --> crates/core/src/model.rs:42:17
+   |
+42 |     let n = record.name.len();
+   |                 ^^^^^^^^^^^ value borrowed here after move
+error: could not compile `dedoduro-core` (lib) due to 1 previous error
+./main.go:17:2: undefined: store.OpenPool
+main.go:21:9: cannot use ctx (variable of type context.Context) as string value in argument to run
+Authorization: Bearer
+SELECT id, name FROM record WHERE kind = 'note' AND created_at > '2026-12-01' ORDER BY id DESC LIMIT 10;
+let key = "AKIA";
+const PREFIX: &str = "sk-ant-api03-";
+-----BEGIN is a marker word; a PRIVATE KEY header without dashes is not a key.

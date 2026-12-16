@@ -6,4 +6,5 @@ pub mod ids;
 pub mod kinds;
 pub mod migration;
 pub mod model;
+pub mod redact;
 pub mod secret;
