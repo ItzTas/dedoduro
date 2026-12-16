@@ -127,7 +127,7 @@ CREATE TABLE events (
 
 CREATE TABLE tokens (
   id uuid PRIMARY KEY,
-  label text NOT NULL UNIQUE,
+  label text NOT NULL,
   hash bytea NOT NULL UNIQUE,
   client text,
   created_at timestamptz NOT NULL,
@@ -167,6 +167,8 @@ CREATE TABLE session_choices (
   project uuid NOT NULL REFERENCES records (id) ON DELETE CASCADE,
   PRIMARY KEY (session, cwd)
 );
+
+CREATE UNIQUE INDEX tokens_active_label ON tokens (label) WHERE revoked_at IS NULL;
 
 CREATE UNIQUE INDEX record_current_path_name ON record_current (project, path, name) NULLS NOT DISTINCT
   WHERE name IS NOT NULL;

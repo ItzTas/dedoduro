@@ -71,8 +71,13 @@ impl TestServer {
     }
 
     pub async fn get(&self, path: &str, authorization: Option<&str>) -> Answer {
+        let values: Vec<&str> = authorization.into_iter().collect();
+        self.get_with(path, &values).await
+    }
+
+    pub async fn get_with(&self, path: &str, authorizations: &[&str]) -> Answer {
         let mut request = format!("GET {path} HTTP/1.1\r\nHost: dedoduro\r\nConnection: close\r\n");
-        if let Some(value) = authorization {
+        for value in authorizations {
             request.push_str(&format!("Authorization: {value}\r\n"));
         }
         request.push_str("\r\n");

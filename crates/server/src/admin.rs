@@ -20,10 +20,8 @@ const TOKEN_BYTES: usize = 32;
 pub enum AdminError {
     #[error("a token labelled {0:?} already exists")]
     LabelTaken(String),
-    #[error("no token is labelled {0:?}")]
+    #[error("no active token labelled {0:?}")]
     NotFound(String),
-    #[error("the token labelled {0:?} is already revoked")]
-    AlreadyRevoked(String),
     #[error("the system cannot provide random bytes")]
     Random(#[source] getrandom::Error),
     #[error("database error")]
@@ -85,19 +83,15 @@ pub async fn revoke_token(
     clock: &Clock,
     label: &str,
 ) -> Result<(), AdminError> {
-    let row = tokens::Entity::find()
-        .filter(tokens::Column::Label.eq(label))
-        .one(database)
-        .await?
-        .ok_or_else(|| AdminError::NotFound(label.to_owned()))?;
-    if row.revoked_at.is_some() {
-        return Err(AdminError::AlreadyRevoked(label.to_owned()));
-    }
-    tokens::Entity::update_many()
+    let result = tokens::Entity::update_many()
         .col_expr(tokens::Column::RevokedAt, Expr::value(clock()))
-        .filter(tokens::Column::Id.eq(row.id))
+        .filter(tokens::Column::Label.eq(label))
+        .filter(tokens::Column::RevokedAt.is_null())
         .exec(database)
         .await?;
+    if result.rows_affected == 0 {
+        return Err(AdminError::NotFound(label.to_owned()));
+    }
     Ok(())
 }
 

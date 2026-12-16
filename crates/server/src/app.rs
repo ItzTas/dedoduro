@@ -14,11 +14,17 @@ pub struct AppState {
 }
 
 pub fn router(state: AppState) -> Router {
-    let protected = Router::new().route("/api/v1/tokens", get(tokens));
+    let protected = Router::new()
+        .route("/api/v1/tokens", get(tokens))
+        .fallback(not_found);
     Router::new()
         .route("/healthz", get(healthz))
         .merge(protect(protected, state.clone()))
         .with_state(state)
+}
+
+async fn not_found() -> StatusCode {
+    StatusCode::NOT_FOUND
 }
 
 async fn healthz() -> &'static str {

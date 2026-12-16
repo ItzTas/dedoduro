@@ -56,11 +56,54 @@ async fn wrong_token_is_401() {
         .get("/api/v1/tokens", Some(&format!("Basic {}", token.expose())))
         .await;
 
-    for answer in [&missing, &unknown, &altered, &wrong_scheme] {
+    let unprefixed = server.get("/api/v1/tokens", Some("Bearer abc")).await;
+    let valid = bearer(&token);
+    let twice = server
+        .get_with("/api/v1/tokens", &[valid.as_str(), valid.as_str()])
+        .await;
+
+    for answer in [
+        &missing,
+        &unknown,
+        &altered,
+        &wrong_scheme,
+        &unprefixed,
+        &twice,
+    ] {
         assert_eq!(answer.status, 401);
         assert!(answer.headers.contains("www-authenticate: bearer"));
         assert_eq!(answer.body, missing.body);
     }
+}
+
+#[tokio::test]
+async fn scheme_is_case_insensitive_and_healthz_stays_public() {
+    let Some(server) = server().await else { return };
+    let token = server.token("laptop").await;
+
+    let lower = server
+        .get(
+            "/api/v1/tokens",
+            Some(&format!("bearer {}", token.expose())),
+        )
+        .await;
+    let health = server.get("/healthz", None).await;
+
+    assert_eq!(lower.status, 200);
+    assert_eq!(health.status, 200);
+    assert_eq!(health.body, "ok");
+}
+
+#[tokio::test]
+async fn unmatched_paths_need_a_token() {
+    let Some(server) = server().await else { return };
+    let token = server.token("laptop").await;
+
+    let anonymous = server.get("/nope", None).await;
+    let authenticated = server.get("/nope", Some(&bearer(&token))).await;
+
+    assert_eq!(anonymous.status, 401);
+    assert_eq!(authenticated.status, 404);
 }
 
 #[tokio::test]

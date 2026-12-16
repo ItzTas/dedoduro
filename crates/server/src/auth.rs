@@ -7,7 +7,6 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use dedoduro_core::entity::tokens;
 use dedoduro_core::ids::TokenId;
-use sea_orm::prelude::Uuid;
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait, Condition, DbErr, EntityTrait, QueryFilter};
 use sha2::{Digest, Sha256};
@@ -48,7 +47,12 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
-    let value = headers.get(AUTHORIZATION)?.to_str().ok()?;
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let value = value.to_str().ok()?;
     let (scheme, token) = value.split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("bearer") || !token.starts_with(TOKEN_PREFIX) {
         return None;
@@ -73,23 +77,29 @@ async fn principal(state: &AppState, token: &str) -> Result<Option<Principal>, D
     let Some(found) = found.filter(|row| row.revoked_at.is_none()) else {
         return Ok(None);
     };
-    record_use(state, found.id).await?;
+    record_use(state, &found).await;
     Ok(Some(Principal {
         token: found.id.into(),
         label: found.label,
     }))
 }
 
-async fn record_use(state: &AppState, id: Uuid) -> Result<(), DbErr> {
+async fn record_use(state: &AppState, row: &tokens::Model) {
     let now: OffsetDateTime = (state.clock)();
+    let threshold = now - LAST_USED_INTERVAL;
+    if row.last_used_at.is_some_and(|used| used > threshold) {
+        return;
+    }
     let stale = Condition::any()
         .add(tokens::Column::LastUsedAt.is_null())
-        .add(tokens::Column::LastUsedAt.lte(now - LAST_USED_INTERVAL));
-    tokens::Entity::update_many()
+        .add(tokens::Column::LastUsedAt.lte(threshold));
+    let updated = tokens::Entity::update_many()
         .col_expr(tokens::Column::LastUsedAt, Expr::value(now))
-        .filter(tokens::Column::Id.eq(id))
+        .filter(tokens::Column::Id.eq(row.id))
         .filter(stale)
         .exec(&state.database)
-        .await?;
-    Ok(())
+        .await;
+    if let Err(error) = updated {
+        tracing::warn!(%error, "cannot record the token use");
+    }
 }
