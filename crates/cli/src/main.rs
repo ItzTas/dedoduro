@@ -1,10 +1,15 @@
 use dedoduro_cli::{Context, Dirs, Streams, SystemKeyring, XdgOpen, run};
 use std::io::{self, IsTerminal};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    let hook = std::env::args_os()
+        .nth(1)
+        .is_some_and(|word| word == "hook");
     let dirs = match Dirs::system() {
         Ok(dirs) => dirs,
+        Err(_) if hook => Dirs::unavailable(),
         Err(error) => {
             eprintln!("dedo: cannot find the home folder: {error}");
             return ExitCode::FAILURE;
@@ -12,6 +17,7 @@ fn main() -> ExitCode {
     };
     let cwd = match std::env::current_dir() {
         Ok(cwd) => cwd,
+        Err(_) if hook => PathBuf::new(),
         Err(error) => {
             eprintln!("dedo: cannot read the current folder: {error}");
             return ExitCode::FAILURE;

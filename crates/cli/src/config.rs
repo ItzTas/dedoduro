@@ -21,6 +21,15 @@ impl Dirs {
         })
     }
 
+    pub fn unavailable() -> Self {
+        let nowhere = PathBuf::from("/nonexistent/dedoduro");
+        Self {
+            home: nowhere.clone(),
+            config: nowhere.clone(),
+            cache: nowhere,
+        }
+    }
+
     fn config_file(&self) -> PathBuf {
         self.config.join("config.toml")
     }

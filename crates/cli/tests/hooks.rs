@@ -403,3 +403,92 @@ fn stop_is_silent_when_the_server_is_unreachable() {
     assert_eq!(outcome.code, 0);
     assert_eq!(outcome.stdout, "");
 }
+
+#[test]
+fn session_start_prints_nothing_for_input_that_is_not_json() {
+    let sandbox = Sandbox::logged_in(&refused_server(), "ddr_token");
+
+    let outcome = sandbox.run(&["hook", "claude-code", "session-start"], "not json");
+
+    assert_eq!(outcome.code, 0);
+    assert_eq!(outcome.stdout, "");
+}
+
+#[test]
+fn git_remote_reader_accepts_the_spellings_git_accepts() {
+    let sandbox = Sandbox::new();
+    let wanted = "https://example.test/org/app.git";
+    let cases = [
+        "[remote\t\"origin\"]\n\turl = https://example.test/org/app.git\n",
+        "[remote   \"origin\"]\nurl=https://example.test/org/app.git\n",
+        "[remote \"origin\"]\n\turl   =   https://example.test/org/app.git   # the mirror\n",
+        "[remote \"origin\"]\n\turl = https://example.test/org/app.git ; the mirror\n",
+        "[remote \"origin\"]\n\tpushurl = git@example.test:push/app.git\n\turl = https://example.test/org/app.git\n",
+        "[url \"ssh://rewrite.test/\"]\n\tinsteadOf = https://example.test/\n[remote \"origin\"]\n\turl = https://example.test/org/app.git\n",
+    ];
+    for (index, config) in cases.iter().enumerate() {
+        let root = sandbox.dirs.home.join(format!("case-{index}"));
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git/config"), config).unwrap();
+        let mut input = fixture("pre-tool-use", None);
+        input["cwd"] = json!(root.to_str().unwrap());
+
+        let outcome = hook(&sandbox, "pre-tool-use", &input);
+
+        assert_eq!(
+            answer(&outcome)["hookSpecificOutput"]["updatedInput"]["git_remote"],
+            wanted,
+            "case {index}: {config}"
+        );
+    }
+}
+
+#[test]
+fn git_remote_is_left_out_when_the_config_cannot_be_read() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.dirs.home.join("broken");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::write(root.join(".git/config"), "[remote \"origin\"\n\turl = x\n").unwrap();
+    let mut input = fixture("pre-tool-use", None);
+    input["cwd"] = json!(root.to_str().unwrap());
+
+    let outcome = hook(&sandbox, "pre-tool-use", &input);
+
+    let updated = &answer(&outcome)["hookSpecificOutput"]["updatedInput"];
+    assert!(updated.get("git_remote").is_none(), "{updated}");
+}
+
+#[test]
+fn hooks_exit_zero_without_a_home_folder() {
+    let temp = tempfile::TempDir::new().unwrap();
+    for (event, fixture_name) in [
+        ("pre-tool-use", "pre-tool-use"),
+        ("session-start", "session-start"),
+        ("stop", "stop"),
+    ] {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_dedo"))
+            .args(["hook", "claude-code", event])
+            .env_clear()
+            .env("XDG_CONFIG_HOME", temp.path().join("config"))
+            .env("XDG_CACHE_HOME", temp.path().join("cache"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(
+            &mut child.stdin.take().unwrap(),
+            fixture(fixture_name, None).to_string().as_bytes(),
+        )
+        .unwrap();
+
+        let output = child.wait_with_output().unwrap();
+
+        assert!(output.status.success(), "{event}: {:?}", output.status);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.is_empty() || serde_json::from_str::<Value>(&stdout).is_ok(),
+            "{event}: {stdout}"
+        );
+    }
+}

@@ -105,7 +105,14 @@ fn session_context(panel: String) -> anyhow::Result<Option<String>> {
 }
 
 pub fn session_start(text: &str, context: &Context) -> Option<String> {
-    match try_session_start(text, context) {
+    let input = match parse(text) {
+        Ok(input) => input,
+        Err(error) => {
+            eprintln!("dedo hook: {error:#}");
+            return None;
+        }
+    };
+    match try_session_start(input, context) {
         Ok(line) => line,
         Err(error) => {
             eprintln!("dedo hook: {error:#}");
@@ -114,8 +121,7 @@ pub fn session_start(text: &str, context: &Context) -> Option<String> {
     }
 }
 
-fn try_session_start(text: &str, context: &Context) -> anyhow::Result<Option<String>> {
-    let input = parse(text)?;
+fn try_session_start(input: Input, context: &Context) -> anyhow::Result<Option<String>> {
     let Some(connection) = Connection::open(context.dirs, context.store, TIMEOUT)? else {
         return session_context(NOT_LOGGED_IN.to_owned());
     };

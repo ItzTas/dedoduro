@@ -83,17 +83,31 @@ fn origin_url(config: &str) -> Option<String> {
             continue;
         };
         if key.trim().eq_ignore_ascii_case("url") {
-            return Some(value.trim().trim_matches('"').to_owned());
+            return Some(value_of(value));
         }
     }
     None
 }
 
 fn is_origin(header: &str) -> bool {
-    let Some((section, name)) = header.split(']').next().and_then(|h| h.split_once(' ')) else {
+    let Some((name, _)) = header.split_once(']') else {
         return false;
     };
-    section.eq_ignore_ascii_case("remote") && name.trim() == "\"origin\""
+    let section = name.split(char::is_whitespace).next().unwrap_or_default();
+    section.eq_ignore_ascii_case("remote") && name[section.len()..].trim() == "\"origin\""
+}
+
+fn value_of(raw: &str) -> String {
+    let mut quoted = false;
+    let mut value = String::new();
+    for character in raw.trim().chars() {
+        match character {
+            '"' => quoted = !quoted,
+            '#' | ';' if !quoted => break,
+            _ => value.push(character),
+        }
+    }
+    value.trim().to_owned()
 }
 
 fn without_credentials(url: &str) -> String {
