@@ -444,12 +444,11 @@ async fn type_of<C: ConnectionTrait>(
     Ok(None)
 }
 
-async fn settle_status<C: ConnectionTrait>(
+async fn allowed_statuses<C: ConnectionTrait>(
     conn: &C,
     kind: &str,
     project: Option<Uuid>,
-    draft: &mut Draft,
-) -> Result<Option<Category>, CoreError> {
+) -> Result<Vec<(String, String)>, CoreError> {
     let rows = conn
         .query_all_raw(sql(
             "SELECT name, category FROM statuses WHERE kind = $1 AND (project IS NULL OR project = $2)
@@ -463,19 +462,41 @@ async fn settle_status<C: ConnectionTrait>(
         let category: String = row.try_get_by_index(1)?;
         allowed.push((name, category));
     }
-    let Some(wanted) = draft.status.clone() else {
-        let first = allowed.into_iter().next();
-        draft.status = first.as_ref().map(|(name, _)| name.clone());
-        return Ok(first.and_then(|(_, category)| Category::parse(&category)));
-    };
-    if let Some((_, category)) = allowed.iter().find(|(name, _)| *name == wanted) {
+    Ok(allowed)
+}
+
+pub(super) async fn status_category<C: ConnectionTrait>(
+    conn: &C,
+    kind: &str,
+    project: Option<Uuid>,
+    status: &str,
+) -> Result<Option<Category>, CoreError> {
+    let allowed = allowed_statuses(conn, kind, project).await?;
+    if let Some((_, category)) = allowed.iter().find(|(name, _)| name == status) {
         return Ok(Category::parse(category));
     }
     Err(CoreError::UnknownStatus {
         kind: kind.to_string(),
-        status: wanted,
+        status: status.to_string(),
         allowed: allowed.into_iter().map(|(name, _)| name).collect(),
     })
+}
+
+async fn settle_status<C: ConnectionTrait>(
+    conn: &C,
+    kind: &str,
+    project: Option<Uuid>,
+    draft: &mut Draft,
+) -> Result<Option<Category>, CoreError> {
+    if let Some(wanted) = draft.status.as_deref() {
+        return status_category(conn, kind, project, wanted).await;
+    }
+    let first = allowed_statuses(conn, kind, project)
+        .await?
+        .into_iter()
+        .next();
+    draft.status = first.as_ref().map(|(name, _)| name.clone());
+    Ok(first.and_then(|(_, category)| Category::parse(&category)))
 }
 
 #[cfg(test)]

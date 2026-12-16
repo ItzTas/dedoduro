@@ -1928,3 +1928,58 @@ async fn delete_runs_nothing_when_a_record_was_frozen_after_the_request() {
         Some("changed")
     );
 }
+
+#[tokio::test]
+async fn moving_a_record_needs_a_status_the_target_project_knows() {
+    let Some((db, store)) = setup().await else {
+        return;
+    };
+    let board = project(&store, "board").await;
+    let plain = project(&store, "plain").await;
+    let strict = project(&store, "strict").await;
+    for (project, category) in [(board, Category::Active), (strict, Category::Done)] {
+        store
+            .define(
+                &ctx(),
+                Definition::Status {
+                    kind: "task".to_string(),
+                    project: Some(project),
+                    name: "in-review".to_string(),
+                    category,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let task = add(
+        &store,
+        json!({"kind": "task", "project": board.to_string(), "title": "t", "status": "in-review"}),
+    )
+    .await
+    .id;
+
+    let refused = store
+        .set(
+            &ctx(),
+            task,
+            vec![SetChange::Project(ProjectArg::Id(plain))],
+        )
+        .await
+        .unwrap_err();
+    store
+        .set(
+            &ctx(),
+            task,
+            vec![SetChange::Project(ProjectArg::Id(strict))],
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(&refused, CoreError::UnknownStatus { status, allowed, .. }
+            if status == "in-review" && allowed == &["todo", "doing", "blocked", "done", "dropped"]),
+        "{refused:?}"
+    );
+    assert_eq!(store.get(task).await.unwrap().project, Some(strict));
+    assert_eq!(category_of(&db, task).await.as_deref(), Some("done"));
+}

@@ -1,6 +1,6 @@
 use super::{
     CallContext, CoreError, SetChange, Store, Writer, events, links, lock_record, name_taken,
-    resolve_project, sql, to_json,
+    resolve_project, sql, to_json, write,
 };
 use crate::entity::{record_current, record_refs, record_tags, records};
 use crate::ids::RecordId;
@@ -217,6 +217,12 @@ async fn move_to(
         .one(&writer.txn)
         .await?
         .ok_or(CoreError::NotFound(record.id.into()))?;
+    let category = match current.status.as_deref() {
+        Some(status) => write::status_category(&writer.txn, &record.kind, target, status)
+            .await?
+            .map(|category| category.as_str().to_string()),
+        None => current.category.clone(),
+    };
     writer
         .txn
         .execute_raw(sql(
@@ -227,8 +233,8 @@ async fn move_to(
     writer
         .txn
         .execute_raw(sql(
-            "UPDATE record_current SET project = $2 WHERE record_id = $1",
-            vec![record.id.into(), target.into()],
+            "UPDATE record_current SET project = $2, category = $3 WHERE record_id = $1",
+            vec![record.id.into(), target.into(), category.into()],
         ))
         .await
         .map_err(|error| {
