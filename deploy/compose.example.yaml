@@ -1,0 +1,44 @@
+# Example deployment: dedodurod next to the postgres-search image.
+# Replace every <placeholder> before use. Keep real secrets out of this file.
+#
+# Files this setup expects next to it:
+#   dedodurod.toml        public_url = "https://<your-host>"
+#                         database_url_file = "/run/secrets/database_url"
+#   database_url.secret   postgres://dedoduro:<password>@postgres:5432/dedoduro?sslmode=disable
+#   postgres.env          POSTGRES_PASSWORD=<password>
+
+services:
+  postgres:
+    image: ghcr.io/<owner>/postgres-search:latest
+    env_file: postgres.env
+    environment:
+      POSTGRES_DB: dedoduro
+      POSTGRES_USER: dedoduro
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dedoduro -d dedoduro"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  dedodurod:
+    image: ghcr.io/<owner>/dedoduro:latest
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./dedodurod.toml:/etc/dedoduro/dedodurod.toml:ro
+      - ./database_url.secret:/run/secrets/database_url:ro
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  postgres-data:

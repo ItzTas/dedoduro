@@ -89,3 +89,12 @@ make check
 The tests need the compose Postgres up, with the `dedoduro_template` database that
 `compose/initdb` creates. `.env.example` has the same URL; use your `POSTGRES_PASSWORD` in it. They make one scratch database per test from it. Without
 `TEST_DATABASE_URL`, the tests that need Postgres skip themselves.
+
+## Container image
+
+The `Dockerfile` builds `dedodurod` for amd64 and arm64 on a musl target. The image runs as a
+non-root user, listens on port 8080 and reads its config from `/etc/dedoduro/dedodurod.toml`. It
+checks itself against `/healthz` on that port, so change the healthcheck if you set another `bind`.
+
+`deploy/compose.example.yaml` shows it next to the Postgres image, with the config file and the
+file named by `database_url_file` mounted read-only. Fill in the placeholders first.

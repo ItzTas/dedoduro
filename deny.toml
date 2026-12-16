@@ -1,0 +1,4 @@
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; sea-orm and sea-query depend on it unconditionally and we cannot remove it" },
+]
