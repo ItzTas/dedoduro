@@ -1,8 +1,6 @@
 services:
   postgres:
-    image: localhost/postgres-search:dev
-    build:
-      context: ../../Dockerfiles/postgres-search
+    image: ghcr.io/itztas/postgres-search:latest
     command:
       - postgres
       - -c

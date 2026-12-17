@@ -23,9 +23,8 @@ Both land in `~/.cargo/bin`, which has to be on your `PATH`.
 ## Run the server
 
 The server needs Postgres 18 with the `pg_trgm`, `unaccent`, `pg_textsearch` and `vector`
-extensions. For development, `compose.yaml` starts one on `127.0.0.1:5433`. It builds the image
-from a `postgres-search` Dockerfile that has to sit next to this repository
-(`build.context: ../../Dockerfiles/postgres-search`), and `compose/initdb` creates the
+extensions. The `ghcr.io/itztas/postgres-search` image has all four. For development,
+`compose.yaml` starts it on `127.0.0.1:5433`, and `compose/initdb` creates the
 `dedoduro_template` database with the extensions installed.
 
 ```sh
