@@ -13,7 +13,7 @@
 
 services:
   postgres:
-    image: ghcr.io/<owner>/postgres-search:latest
+    image: ghcr.io/itztas/postgres-search:latest
     env_file: postgres.env
     environment:
       POSTGRES_DB: dedoduro
@@ -28,7 +28,7 @@ services:
     restart: unless-stopped
 
   dedodurod:
-    image: ghcr.io/<owner>/dedoduro:latest
+    image: ghcr.io/itztas/dedoduro:latest
     depends_on:
       postgres:
         condition: service_healthy

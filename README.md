@@ -9,9 +9,14 @@ terminal with `dedo`, and the next agent session picks up where the last one sto
   and runs the Claude Code hooks.
 - `plugin/`: a Claude Code plugin that connects the two.
 
-## Build
+## Install
 
-No image is published yet, so build from source with a Rust toolchain (`rust-toolchain.toml` pins it):
+The server is published as an image, `ghcr.io/itztas/dedoduro:latest`, for amd64 and arm64.
+`deploy/compose.example.yaml` runs it next to Postgres.
+
+The `dedo` command has no image. Build it from source with a Rust toolchain
+(`rust-toolchain.toml` pins it), and build the server the same way if you want it outside a
+container:
 
 ```sh
 cargo install --path crates/server   # the dedodurod server
