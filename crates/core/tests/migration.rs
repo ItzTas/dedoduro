@@ -1,7 +1,7 @@
 mod support;
 
 use dedoduro_core::entity::{kinds, link_kinds, statuses};
-use dedoduro_core::migration::{Migrator, check_extensions};
+use dedoduro_core::migration::{Migrator, check_extensions, migrate};
 use sea_orm::{ColumnTrait, ConnectionTrait, Database, EntityTrait, QueryFilter, QueryOrder};
 use sea_orm_migration::MigratorTrait;
 
@@ -97,7 +97,7 @@ async fn missing_extension_is_named() {
         .await
         .unwrap();
 
-    let error = Migrator::up(&connection, None).await.unwrap_err();
+    let error = migrate(&connection).await.unwrap_err();
 
     assert!(error.to_string().contains("pg_textsearch"), "{error}");
     assert!(!error.to_string().contains("pg_trgm"), "{error}");
