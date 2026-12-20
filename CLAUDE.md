@@ -15,3 +15,8 @@ breaks the least.
 tag.** From then on, applied migrations don't change: every schema change goes into a new
 migration.
 <!-- prerelease:end -->
+
+## Code
+
+Don't write comments in code: no line, block or doc comments, in Rust, SQL or anything else. Say
+it with names, types and tests instead.

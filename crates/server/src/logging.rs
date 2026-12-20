@@ -1,9 +1,6 @@
 use tracing_subscriber::EnvFilter;
 
 const DEFAULT_LOG_FILTER: &str = "info,sqlx=warn";
-
-/// Builds the log filter from `RUST_LOG`, falling back to `info` with sqlx's per-query lines
-/// held back to warnings.
 pub fn log_filter(rust_log: Option<&str>) -> EnvFilter {
     let spec = rust_log
         .filter(|spec| !spec.trim().is_empty())
