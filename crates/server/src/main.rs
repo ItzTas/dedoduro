@@ -7,6 +7,7 @@ use dedoduro_core::migration::migrate;
 use dedodurod::admin::{confirm, create_token, list_tokens, passkey_code, revoke_token};
 use dedodurod::app::AppState;
 use dedodurod::config::Config;
+use dedodurod::logging::log_filter;
 use dedodurod::serve::serve_then_drain;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -86,11 +87,7 @@ where
     tracing_subscriber::fmt()
         .json()
         .with_writer(std::io::stderr)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::builder()
-                .with_default_directive(tracing::level_filters::LevelFilter::INFO.into())
-                .from_env_lossy(),
-        )
+        .with_env_filter(log_filter(std::env::var("RUST_LOG").ok().as_deref()))
         .init();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

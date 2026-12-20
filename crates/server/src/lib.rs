@@ -4,6 +4,7 @@ pub mod app;
 pub mod auth;
 pub mod config;
 mod confirm;
+pub mod logging;
 mod mcp;
 mod ops;
 mod page;
