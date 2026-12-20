@@ -37,7 +37,7 @@ struct ItemRow {
     name: Option<String>,
     title: Option<String>,
     status: Option<String>,
-    category: Option<String>,
+    category: Option<Category>,
     type_name: Option<String>,
     pinned: bool,
     frozen: bool,
@@ -275,7 +275,7 @@ impl Store {
             filters.conditions.push("c.kind <> 'project'".to_string());
         }
         if let Some(status) = query.status {
-            filters.filter("c.category = {}", status.as_str());
+            filters.filter("c.category = {}::status_category", status);
         }
         filters.tags(&query.tags);
         filters.window(query.since, query.until);
@@ -300,7 +300,7 @@ impl Store {
         let statement = format!(
             "SELECT c.record_id, c.kind, c.project, c.path, c.name,
                     COALESCE(c.title, NULLIF(split_part(v.body, E'\\n', 1), '')) AS title,
-                    c.status, c.category, c.type AS type_name, c.pinned, c.frozen, r.created_at, c.updated_at
+                    c.status, c.category::text AS category, c.type AS type_name, c.pinned, c.frozen, r.created_at, c.updated_at
              FROM record_current c JOIN records r ON r.id = c.record_id
              JOIN record_versions v ON v.id = r.current_version_id
              WHERE {} ORDER BY c.record_id DESC LIMIT {fetch}",
@@ -325,7 +325,7 @@ impl Store {
                 name: row.name,
                 title: row.title,
                 status: row.status,
-                category: row.category.as_deref().and_then(Category::parse),
+                category: row.category,
                 type_name: row.type_name,
                 pinned: row.pinned,
                 frozen: row.frozen,

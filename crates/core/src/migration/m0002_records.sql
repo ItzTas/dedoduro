@@ -32,7 +32,7 @@ CREATE TABLE record_current (
   name text,
   title text,
   status text,
-  category text,
+  category status_category,
   type text,
   pinned boolean NOT NULL,
   frozen boolean NOT NULL,

@@ -1,6 +1,7 @@
 use crate::error::CoreError;
 use crate::ids::RecordId;
 use crate::kinds::{TaskData, Who};
+use crate::model::Category;
 use crate::store::{Store, sql};
 use sea_orm::{ConnectionTrait, DbErr, FromQueryResult};
 use serde::Serialize;
@@ -133,7 +134,7 @@ struct PlanRow {
 #[derive(FromQueryResult)]
 struct CountRow {
     kind: String,
-    category: Option<String>,
+    category: Option<Category>,
     count: i64,
 }
 
@@ -351,7 +352,7 @@ impl Store {
 
     async fn counts(&self, project: RecordId) -> Result<Vec<KindCounts>, CoreError> {
         let rows = CountRow::find_by_statement(sql(
-            "SELECT c.kind, c.category, count(*) AS count
+            "SELECT c.kind, c.category::text AS category, count(*) AS count
              FROM record_current c
              WHERE c.project = $1 AND c.kind NOT IN ('comment', 'folder')
              GROUP BY c.kind, c.category
@@ -375,12 +376,12 @@ impl Store {
             let Some(last) = counts.last_mut() else {
                 continue;
             };
-            let slot = match row.category.as_deref() {
-                Some("open") => &mut last.open,
-                Some("active") => &mut last.active,
-                Some("done") => &mut last.done,
-                Some("dropped") => &mut last.dropped,
-                _ => &mut last.uncategorised,
+            let slot = match row.category {
+                Some(Category::Open) => &mut last.open,
+                Some(Category::Active) => &mut last.active,
+                Some(Category::Done) => &mut last.done,
+                Some(Category::Dropped) => &mut last.dropped,
+                None => &mut last.uncategorised,
             };
             *slot = count(row.count);
         }

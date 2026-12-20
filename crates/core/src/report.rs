@@ -1,6 +1,6 @@
 use crate::error::CoreError;
 use crate::ids::RecordId;
-use crate::model::{Reference, Tag};
+use crate::model::{Category, Reference, Tag};
 use crate::panel::project_title;
 use crate::store::{Query, Store, sql};
 use sea_orm::FromQueryResult;
@@ -114,9 +114,9 @@ impl Store {
                 })
                 .collect(),
             errors_opened: items(self.created(&period, "error", None).await?),
-            errors_solved: items(self.reached(&period, "error", "done").await?),
+            errors_solved: items(self.reached(&period, "error", Category::Done).await?),
             decisions: items(self.created(&period, "document", Some("decision")).await?),
-            tasks_done: items(self.reached(&period, "task", "done").await?),
+            tasks_done: items(self.reached(&period, "task", Category::Done).await?),
         })
     }
 
@@ -145,15 +145,15 @@ impl Store {
         &self,
         period: &Period<'_>,
         kind: &str,
-        category: &str,
+        category: Category,
     ) -> Result<Vec<Row>, CoreError> {
         let mut query = period.query(kind);
         query.filter("rv.created_at >= {}", period.since);
         query.filter("rv.created_at < {}", period.until);
         query.filter(
             "EXISTS (SELECT 1 FROM statuses s WHERE s.kind = r.kind AND s.name = rv.status
-                 AND s.category = {} AND (s.project IS NULL OR s.project = r.project))",
-            category.to_string(),
+                 AND s.category = {}::status_category AND (s.project IS NULL OR s.project = r.project))",
+            category,
         );
         let statement = format!(
             "SELECT r.id, COALESCE(c.title, c.name) AS title, max(rv.created_at) AS at, '' AS body

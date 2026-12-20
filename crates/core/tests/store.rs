@@ -99,7 +99,7 @@ async fn category_of(db: &TestDb, id: RecordId) -> Option<String> {
     db.connection()
         .query_one_raw(Statement::from_string(
             DbBackend::Postgres,
-            format!("SELECT category FROM record_current WHERE record_id = '{id}'"),
+            format!("SELECT category::text FROM record_current WHERE record_id = '{id}'"),
         ))
         .await
         .unwrap()

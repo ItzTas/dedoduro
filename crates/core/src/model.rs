@@ -1,34 +1,23 @@
 use crate::ids::{RecordId, TokenId};
+use sea_orm::{DeriveActiveEnum, EnumIter};
 use serde::de::{Deserializer, Error as _};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use std::str::FromStr;
 use time::OffsetDateTime;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, EnumIter, DeriveActiveEnum)]
 #[serde(rename_all = "lowercase")]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "status_category")]
 pub enum Category {
+    #[sea_orm(string_value = "open")]
     Open,
+    #[sea_orm(string_value = "active")]
     Active,
+    #[sea_orm(string_value = "done")]
     Done,
+    #[sea_orm(string_value = "dropped")]
     Dropped,
-}
-
-impl Category {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Open => "open",
-            Self::Active => "active",
-            Self::Done => "done",
-            Self::Dropped => "dropped",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        [Self::Open, Self::Active, Self::Done, Self::Dropped]
-            .into_iter()
-            .find(|category| category.as_str() == text)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

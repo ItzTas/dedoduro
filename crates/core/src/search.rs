@@ -364,7 +364,7 @@ async fn ranked<C: ConnectionTrait>(
         filters.filter("c.kind = {}", kind.clone());
     }
     if let Some(status) = search.status {
-        filters.filter("c.category = {}", status.as_str());
+        filters.filter("c.category = {}::status_category", status);
     }
     filters.tags(&search.tags);
     filters.window(search.since, search.until);

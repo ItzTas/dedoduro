@@ -1,3 +1,5 @@
+CREATE TYPE status_category AS ENUM ('open', 'active', 'done', 'dropped');
+
 CREATE TABLE kinds (
   name text PRIMARY KEY,
   builtin boolean NOT NULL,

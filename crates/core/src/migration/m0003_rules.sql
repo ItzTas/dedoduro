@@ -3,7 +3,7 @@ CREATE TABLE statuses (
   kind text NOT NULL REFERENCES kinds (name),
   project uuid REFERENCES records (id),
   name text NOT NULL,
-  category text NOT NULL CHECK (category IN ('open', 'active', 'done', 'dropped')),
+  category status_category NOT NULL,
   position integer NOT NULL,
   UNIQUE NULLS NOT DISTINCT (kind, project, name)
 );

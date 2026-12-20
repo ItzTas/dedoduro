@@ -1,3 +1,4 @@
+use crate::model::Category;
 use sea_orm::entity::prelude::*;
 
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
@@ -11,7 +12,7 @@ pub struct Model {
     pub name: Option<String>,
     pub title: Option<String>,
     pub status: Option<String>,
-    pub category: Option<String>,
+    pub category: Option<Category>,
     #[sea_orm(column_name = "type")]
     pub type_name: Option<String>,
     pub pinned: bool,

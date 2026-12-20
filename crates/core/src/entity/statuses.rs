@@ -1,3 +1,4 @@
+use crate::model::Category;
 use sea_orm::entity::prelude::*;
 
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
@@ -8,7 +9,7 @@ pub struct Model {
     pub kind: String,
     pub project: Option<Uuid>,
     pub name: String,
-    pub category: String,
+    pub category: Category,
     pub position: i32,
 }
 

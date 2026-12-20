@@ -218,10 +218,8 @@ async fn move_to(
         .await?
         .ok_or(CoreError::NotFound(record.id.into()))?;
     let category = match current.status.as_deref() {
-        Some(status) => write::status_category(&writer.txn, &record.kind, target, status)
-            .await?
-            .map(|category| category.as_str().to_string()),
-        None => current.category.clone(),
+        Some(status) => write::status_category(&writer.txn, &record.kind, target, status).await?,
+        None => current.category,
     };
     writer
         .txn
@@ -233,7 +231,7 @@ async fn move_to(
     writer
         .txn
         .execute_raw(sql(
-            "UPDATE record_current SET project = $2, category = $3 WHERE record_id = $1",
+            "UPDATE record_current SET project = $2, category = $3::status_category WHERE record_id = $1",
             vec![record.id.into(), target.into(), category.into()],
         ))
         .await

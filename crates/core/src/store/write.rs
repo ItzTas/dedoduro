@@ -294,7 +294,7 @@ async fn write_version(
         .txn
         .execute_raw(sql(
             "INSERT INTO record_current (record_id, project, kind, path, name, title, status, category, type, pinned, frozen, updated_at, search_text, trgm_text)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8::status_category, $9, $10, $11, $12, $13, $14)
              ON CONFLICT (record_id) DO UPDATE SET project = excluded.project, kind = excluded.kind,
                path = excluded.path, name = excluded.name, title = excluded.title, status = excluded.status,
                category = excluded.category, type = excluded.type, pinned = excluded.pinned,
@@ -308,7 +308,7 @@ async fn write_version(
                 draft.name.clone().into(),
                 draft.title.clone().into(),
                 draft.status.clone().into(),
-                category.map(|category| category.as_str().to_string()).into(),
+                category.into(),
                 draft.type_name.clone().into(),
                 record.pinned.into(),
                 record.frozen.into(),
@@ -461,10 +461,10 @@ async fn allowed_statuses<C: ConnectionTrait>(
     conn: &C,
     kind: &str,
     project: Option<Uuid>,
-) -> Result<Vec<(String, String)>, CoreError> {
+) -> Result<Vec<(String, Category)>, CoreError> {
     let rows = conn
         .query_all_raw(sql(
-            "SELECT name, category FROM statuses WHERE kind = $1 AND (project IS NULL OR project = $2)
+            "SELECT name, category::text FROM statuses WHERE kind = $1 AND (project IS NULL OR project = $2)
              ORDER BY project IS NOT NULL, position",
             vec![kind.into(), project.into()],
         ))
@@ -472,7 +472,7 @@ async fn allowed_statuses<C: ConnectionTrait>(
     let mut allowed = Vec::with_capacity(rows.len());
     for row in rows {
         let name: String = row.try_get_by_index(0)?;
-        let category: String = row.try_get_by_index(1)?;
+        let category: Category = row.try_get_by_index(1)?;
         allowed.push((name, category));
     }
     Ok(allowed)
@@ -486,7 +486,7 @@ pub(super) async fn status_category<C: ConnectionTrait>(
 ) -> Result<Option<Category>, CoreError> {
     let allowed = allowed_statuses(conn, kind, project).await?;
     if let Some((_, category)) = allowed.iter().find(|(name, _)| name == status) {
-        return Ok(Category::parse(category));
+        return Ok(Some(*category));
     }
     Err(CoreError::UnknownStatus {
         kind: kind.to_string(),
@@ -509,7 +509,7 @@ async fn settle_status<C: ConnectionTrait>(
         .into_iter()
         .next();
     draft.status = first.as_ref().map(|(name, _)| name.clone());
-    Ok(first.and_then(|(_, category)| Category::parse(&category)))
+    Ok(first.map(|(_, category)| category))
 }
 
 fn require_project_title(kind: &str, title: Option<&str>) -> Result<(), CoreError> {

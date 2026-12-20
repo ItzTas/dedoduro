@@ -148,14 +148,14 @@ async fn status(
         .txn
         .execute_raw(sql(
             "INSERT INTO statuses (kind, project, name, category, position)
-             SELECT $1, $2, $3, $4, COALESCE(max(position) + 1, 0) FROM statuses
+             SELECT $1, $2, $3, $4::status_category, COALESCE(max(position) + 1, 0) FROM statuses
              WHERE kind = $1 AND project IS NOT DISTINCT FROM $2
              ON CONFLICT (kind, project, name) DO UPDATE SET category = excluded.category",
             vec![
                 kind.into(),
                 project.map(Uuid::from).into(),
                 name.into(),
-                category.as_str().into(),
+                category.into(),
             ],
         ))
         .await?;

@@ -2,6 +2,7 @@ mod support;
 
 use dedoduro_core::entity::{kinds, link_kinds, statuses};
 use dedoduro_core::migration::{Migrator, check_extensions, migrate};
+use dedoduro_core::model::Category;
 use sea_orm::{ColumnTrait, ConnectionTrait, Database, EntityTrait, QueryFilter, QueryOrder};
 use sea_orm_migration::MigratorTrait;
 
@@ -23,6 +24,18 @@ async fn migrates_empty_database() {
         .await
         .unwrap();
     assert_eq!(tables[0].try_get_by_index::<i64>(0).unwrap(), 17);
+    let labels = db
+        .connection()
+        .query_one_raw(sea_orm::Statement::from_string(
+            sea_orm::DbBackend::Postgres,
+            "SELECT enum_range(NULL::status_category)::text[]",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index::<Vec<String>>(0)
+        .unwrap();
+    assert_eq!(labels, ["open", "active", "done", "dropped"]);
 }
 
 #[tokio::test]
@@ -61,13 +74,17 @@ async fn seeds_builtin_kinds_statuses_and_link_kinds() {
         .all(db.connection())
         .await
         .unwrap();
-    let pairs: Vec<(&str, &str)> = error_statuses
+    let pairs: Vec<(&str, Category)> = error_statuses
         .iter()
-        .map(|status| (status.name.as_str(), status.category.as_str()))
+        .map(|status| (status.name.as_str(), status.category))
         .collect();
     assert_eq!(
         pairs,
-        [("open", "open"), ("solved", "done"), ("ignored", "dropped")]
+        [
+            ("open", Category::Open),
+            ("solved", Category::Done),
+            ("ignored", Category::Dropped)
+        ]
     );
 
     let all_link_kinds = link_kinds::Entity::find()
