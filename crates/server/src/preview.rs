@@ -1,12 +1,15 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageFormat, ImageReader};
+use image::{DynamicImage, ImageFormat, ImageReader, Limits};
+use std::borrow::Cow;
 use std::io::Cursor;
 
 pub const MAX_IMAGE_EDGE: u32 = 2576;
 pub const MAX_IMAGE_BASE64: usize = 5 * 1024 * 1024;
 pub const TEXT_PREVIEW_BYTES: usize = 20 * 1024;
+const MAX_DECODE_EDGE: u32 = 16_384;
+const MAX_DECODE_ALLOC: u64 = 256 * 1024 * 1024;
 const JPEG_QUALITY: u8 = 85;
 const PASS_THROUGH: [(&str, ImageFormat); 4] = [
     ("image/png", ImageFormat::Png),
@@ -28,8 +31,39 @@ pub struct TextPreview {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("cannot prepare the image: {0}")]
-pub struct PreviewError(#[from] image::ImageError);
+pub enum PreviewError {
+    #[error("cannot prepare the image: {0}")]
+    Image(#[from] image::ImageError),
+    #[error("the image is larger than {MAX_DECODE_EDGE} px on a side")]
+    TooLarge,
+}
+
+fn reader(bytes: &[u8]) -> ImageReader<Cursor<&[u8]>> {
+    let mut limits = Limits::no_limits();
+    limits.max_image_width = Some(MAX_DECODE_EDGE);
+    limits.max_image_height = Some(MAX_DECODE_EDGE);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    let mut reader = ImageReader::new(Cursor::new(bytes));
+    reader.limits(limits);
+    reader
+}
+
+fn checked_dimensions(
+    mut reader: ImageReader<Cursor<&[u8]>>,
+    format: Option<ImageFormat>,
+) -> Result<(u32, u32), PreviewError> {
+    if let Some(format) = format {
+        reader.set_format(format);
+    }
+    let (width, height) = reader.into_dimensions().map_err(|error| match error {
+        image::ImageError::Limits(_) => PreviewError::TooLarge,
+        other => PreviewError::Image(other),
+    })?;
+    if width.max(height) > MAX_DECODE_EDGE {
+        return Err(PreviewError::TooLarge);
+    }
+    Ok((width, height))
+}
 
 fn base64_len(bytes: usize) -> usize {
     bytes.div_ceil(3) * 4
@@ -49,9 +83,7 @@ fn unchanged(bytes: &[u8], mime: &str) -> Result<Option<Image>, PreviewError> {
     if !fits(bytes.len()) {
         return Ok(None);
     }
-    let mut reader = ImageReader::new(Cursor::new(bytes));
-    reader.set_format(*format);
-    let (width, height) = reader.into_dimensions()?;
+    let (width, height) = checked_dimensions(reader(bytes), Some(*format))?;
     if width.max(height) > MAX_IMAGE_EDGE {
         return Ok(None);
     }
@@ -61,11 +93,11 @@ fn unchanged(bytes: &[u8], mime: &str) -> Result<Option<Image>, PreviewError> {
     }))
 }
 
-fn scaled(image: DynamicImage, edge: u32) -> DynamicImage {
+fn scaled(image: &DynamicImage, edge: u32) -> Cow<'_, DynamicImage> {
     if image.width().max(image.height()) <= edge {
-        return image;
+        return Cow::Borrowed(image);
     }
-    image.resize(edge, edge, FilterType::Lanczos3)
+    Cow::Owned(image.resize(edge, edge, FilterType::Lanczos3))
 }
 
 fn png(image: &DynamicImage) -> Result<Vec<u8>, PreviewError> {
@@ -85,10 +117,14 @@ pub fn image(bytes: &[u8], mime: &str) -> Result<Image, PreviewError> {
     if let Some(image) = unchanged(bytes, mime)? {
         return Ok(image);
     }
-    let decoded = image::load_from_memory(bytes)?;
+    let guessed = reader(bytes)
+        .with_guessed_format()
+        .map_err(image::ImageError::IoError)?;
+    let format = guessed.format();
+    checked_dimensions(reader(bytes), format)?;
+    let decoded = guessed.decode()?;
     let mut edge = decoded.width().max(decoded.height()).min(MAX_IMAGE_EDGE);
-    let first = scaled(decoded.clone(), edge);
-    let as_png = png(&first)?;
+    let as_png = png(&scaled(&decoded, edge))?;
     if fits(as_png.len()) {
         return Ok(Image {
             data: as_png,
@@ -96,7 +132,7 @@ pub fn image(bytes: &[u8], mime: &str) -> Result<Image, PreviewError> {
         });
     }
     loop {
-        let data = jpeg(&scaled(decoded.clone(), edge))?;
+        let data = jpeg(&scaled(&decoded, edge))?;
         if fits(data.len()) || edge <= 1 {
             return Ok(Image {
                 data,
@@ -194,6 +230,49 @@ mod tests {
 
         assert_eq!(shown.mime, "image/png");
         assert_eq!(size_of(&shown.data), (64, 48));
+    }
+
+    fn declaring(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut header = Vec::new();
+        header.extend_from_slice(&width.to_be_bytes());
+        header.extend_from_slice(&height.to_be_bytes());
+        header.extend_from_slice(&[8, 2, 0, 0, 0]);
+        let mut chunk = b"IHDR".to_vec();
+        chunk.extend_from_slice(&header);
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(&chunk);
+        bytes.extend_from_slice(&crc32(&chunk).to_be_bytes());
+        bytes
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffff_u32;
+        for byte in data {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn huge_declared_dimensions_are_refused() {
+        let bytes = declaring(100_000, 100_000);
+
+        assert!(matches!(
+            image(&bytes, "image/png"),
+            Err(PreviewError::TooLarge)
+        ));
+        assert!(matches!(
+            image(&bytes, "image/bmp"),
+            Err(PreviewError::TooLarge)
+        ));
     }
 
     #[test]
