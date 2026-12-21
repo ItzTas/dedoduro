@@ -1,0 +1,216 @@
+use crate::config::StorageConfig;
+use axum::body::Bytes;
+use futures_util::{Stream, StreamExt};
+use object_store::aws::AmazonS3Builder;
+use object_store::memory::InMemory;
+use object_store::path::Path;
+use object_store::{GetResult, ObjectStore, ObjectStoreExt, WriteMultipart};
+use std::pin::pin;
+use std::sync::Arc;
+use thiserror::Error;
+
+const PART_CONCURRENCY: usize = 4;
+
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error("the body is larger than the limit")]
+    TooLarge,
+    #[error("cannot read the body")]
+    Body(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("the object storage failed")]
+    Backend(#[from] object_store::Error),
+}
+
+#[derive(Clone)]
+pub struct Storage {
+    store: Arc<dyn ObjectStore>,
+}
+
+impl Storage {
+    pub fn s3(config: &StorageConfig) -> Result<Self, StorageError> {
+        let store = AmazonS3Builder::new()
+            .with_endpoint(config.endpoint.as_str().trim_end_matches('/'))
+            .with_bucket_name(&config.bucket)
+            .with_region(&config.region)
+            .with_access_key_id(config.access_key_id.expose())
+            .with_secret_access_key(config.secret_access_key.expose())
+            .with_virtual_hosted_style_request(false)
+            .with_allow_http(config.endpoint.scheme() == "http")
+            .build()?;
+        Ok(Self {
+            store: Arc::new(store),
+        })
+    }
+
+    pub fn memory() -> Self {
+        Self {
+            store: Arc::new(InMemory::new()),
+        }
+    }
+
+    pub async fn put_stream<S, E>(
+        &self,
+        key: &str,
+        stream: S,
+        limit: u64,
+    ) -> Result<u64, StorageError>
+    where
+        S: Stream<Item = Result<Bytes, E>>,
+        E: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        let upload = self.store.put_multipart(&Path::from(key)).await?;
+        let mut writer = WriteMultipart::new(upload);
+        let total = match feed(&mut writer, stream, limit).await {
+            Ok(total) => total,
+            Err(error) => {
+                if let Err(abort) = writer.abort().await {
+                    tracing::warn!(%abort, key, "cannot abort a multipart upload");
+                }
+                return Err(error);
+            }
+        };
+        writer.finish().await?;
+        Ok(total)
+    }
+
+    pub async fn put_bytes(&self, key: &str, bytes: Bytes) -> Result<(), StorageError> {
+        self.store.put(&Path::from(key), bytes.into()).await?;
+        Ok(())
+    }
+
+    pub async fn get(&self, key: &str) -> Result<GetResult, StorageError> {
+        Ok(self.store.get(&Path::from(key)).await?)
+    }
+
+    pub async fn delete_prefix(&self, prefix: &str) -> Result<(), StorageError> {
+        let prefix = Path::from(prefix);
+        let locations = self
+            .store
+            .list(Some(&prefix))
+            .map(|found| found.map(|meta| meta.location))
+            .boxed();
+        let mut deleted = self.store.delete_stream(locations);
+        while let Some(result) = deleted.next().await {
+            result?;
+        }
+        Ok(())
+    }
+}
+
+async fn feed<S, E>(writer: &mut WriteMultipart, stream: S, limit: u64) -> Result<u64, StorageError>
+where
+    S: Stream<Item = Result<Bytes, E>>,
+    E: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let mut stream = pin!(stream);
+    let mut total = 0u64;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|error| StorageError::Body(error.into()))?;
+        total += chunk.len() as u64;
+        if total > limit {
+            return Err(StorageError::TooLarge);
+        }
+        writer.put(chunk);
+        writer.wait_for_capacity(PART_CONCURRENCY).await?;
+    }
+    Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::stream;
+    use std::convert::Infallible;
+
+    async fn keys(storage: &Storage) -> Vec<String> {
+        storage
+            .store
+            .list(None)
+            .map(|meta| meta.unwrap().location.to_string())
+            .collect()
+            .await
+    }
+
+    fn chunks(sizes: &[usize]) -> impl Stream<Item = Result<Bytes, Infallible>> {
+        stream::iter(
+            sizes
+                .iter()
+                .map(|size| Ok(Bytes::from(vec![7u8; *size])))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[tokio::test]
+    async fn put_stream_over_limit_leaves_nothing() {
+        let storage = Storage::memory();
+
+        let refused = storage
+            .put_stream("r/v", chunks(&[4, 4, 3]), 10)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(refused, StorageError::TooLarge));
+        assert!(keys(&storage).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn put_stream_within_limit_stores_every_byte() {
+        let storage = Storage::memory();
+
+        let total = storage
+            .put_stream("r/v", chunks(&[4, 4, 2]), 10)
+            .await
+            .unwrap();
+
+        let stored = storage.get("r/v").await.unwrap().bytes().await.unwrap();
+        assert_eq!(total, 10);
+        assert_eq!(stored.len(), 10);
+    }
+
+    #[tokio::test]
+    async fn put_stream_read_error_leaves_nothing() {
+        let storage = Storage::memory();
+        let broken = stream::iter(vec![
+            Ok(Bytes::from_static(b"abc")),
+            Err(std::io::Error::other("connection reset")),
+        ]);
+
+        let refused = storage.put_stream("r/v", broken, 10).await.unwrap_err();
+
+        assert!(matches!(refused, StorageError::Body(_)));
+        assert!(keys(&storage).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn delete_prefix_removes_every_version() {
+        let storage = Storage::memory();
+        storage
+            .put_bytes("r1/v1", Bytes::from_static(b"a"))
+            .await
+            .unwrap();
+        storage
+            .put_bytes("r1/v2", Bytes::from_static(b"b"))
+            .await
+            .unwrap();
+        storage
+            .put_bytes("r10/v1", Bytes::from_static(b"c"))
+            .await
+            .unwrap();
+
+        storage.delete_prefix("r1").await.unwrap();
+
+        assert_eq!(keys(&storage).await, ["r10/v1"]);
+    }
+
+    #[tokio::test]
+    async fn get_of_a_missing_key_is_a_backend_error() {
+        let storage = Storage::memory();
+
+        let refused = storage.get("nope/nope").await.err().unwrap();
+
+        assert!(matches!(
+            refused,
+            StorageError::Backend(object_store::Error::NotFound { .. })
+        ));
+    }
+}

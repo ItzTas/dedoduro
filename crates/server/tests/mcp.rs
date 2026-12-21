@@ -650,7 +650,6 @@ async fn unfinished_features_answer_not_available_yet() {
     let client = client(&server).await;
 
     let answers = [
-        refused(&client, "request_upload", json!({})).await,
         refused(
             &client,
             "add",
@@ -663,17 +662,36 @@ async fn unfinished_features_answer_not_available_yet() {
             json!({"kind": "test_run", "project": "none", "title": "nextest"}),
         )
         .await,
-        refused(
-            &client,
-            "add",
-            json!({"kind": "file", "project": "none", "name": "out.txt"}),
-        )
-        .await,
     ];
 
     for answer in answers {
         assert!(answer.contains("not available yet"), "{answer}");
     }
+}
+
+#[tokio::test]
+async fn request_upload_without_storage_says_storage_is_off() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+
+    let answer = refused(&client, "request_upload", json!({})).await;
+
+    assert!(answer.contains("[storage] section"), "{answer}");
+}
+
+#[tokio::test]
+async fn adding_a_file_directly_points_to_request_upload() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+
+    let answer = refused(
+        &client,
+        "add",
+        json!({"kind": "file", "project": "none", "name": "out.txt"}),
+    )
+    .await;
+
+    assert!(answer.contains("request_upload"), "{answer}");
 }
 
 #[tokio::test]
@@ -740,13 +758,15 @@ async fn kinds_lists_kinds_and_describes_one() {
         all.contains("task: Work that must outlive the session"),
         "{all}"
     );
-    for kind in ["reminder", "test_run", "file"] {
+    for kind in ["reminder", "test_run"] {
         let line = all
             .lines()
             .find(|line| line.starts_with(&format!("{kind}: ")))
             .unwrap();
         assert!(line.ends_with("(not available yet)"), "{line}");
     }
+    let file = all.lines().find(|line| line.starts_with("file: ")).unwrap();
+    assert!(!file.ends_with("(not available yet)"), "{file}");
     assert!(!all.contains("note: A free-form note (not"), "{all}");
     assert!(task["fields"].as_str().unwrap().contains("priority"));
     let statuses: Vec<&str> = task["statuses"]

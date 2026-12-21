@@ -177,6 +177,12 @@ impl From<CoreError> for ApiError {
             CoreError::InvalidArgument(_) => {
                 (StatusCode::BAD_REQUEST, "invalid_argument", json!({}))
             }
+            CoreError::FileNeedsUpload => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "file_needs_upload",
+                json!({}),
+            ),
+            CoreError::StorageOff => (StatusCode::SERVICE_UNAVAILABLE, "storage_off", json!({})),
             CoreError::NotAvailableYet(what) => (
                 StatusCode::NOT_IMPLEMENTED,
                 "not_available_yet",

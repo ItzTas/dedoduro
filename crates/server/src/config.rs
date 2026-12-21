@@ -7,11 +7,24 @@ use thiserror::Error;
 use url::Url;
 
 const DEFAULT_BIND: &str = "0.0.0.0:8080";
+const DEFAULT_BUCKET: &str = "dedoduro";
+const DEFAULT_REGION: &str = "us-east-1";
+const DEFAULT_QUOTA_BYTES: u64 = 3_000_000_000;
 
 pub struct Config {
     pub bind: SocketAddr,
     pub public_url: Url,
     pub database_url: Secret,
+    pub storage: Option<StorageConfig>,
+}
+
+pub struct StorageConfig {
+    pub endpoint: Url,
+    pub bucket: String,
+    pub region: String,
+    pub access_key_id: Secret,
+    pub secret_access_key: Secret,
+    pub quota_bytes: u64,
 }
 
 #[derive(Debug, Error)]
@@ -41,6 +54,24 @@ pub enum ConfigError {
     },
     #[error("the database URL given by {origin} is not a valid URL")]
     InvalidDatabaseUrl { origin: &'static str },
+    #[error("missing required key `endpoint` in [storage]")]
+    MissingStorageEndpoint,
+    #[error("`endpoint` in [storage] is not a valid URL")]
+    InvalidStorageEndpoint,
+    #[error("no {name}: set the {variable} environment variable or `{file_key}`")]
+    MissingStorageKey {
+        name: &'static str,
+        variable: &'static str,
+        file_key: &'static str,
+    },
+    #[error("cannot read the file named by `{file_key}` ({path})")]
+    ReadStorageKeyFile {
+        file_key: &'static str,
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("the {name} given by {origin} is empty or contains whitespace")]
+    InvalidStorageKey { name: &'static str, origin: String },
 }
 
 #[derive(Deserialize)]
@@ -48,6 +79,17 @@ struct RawConfig {
     bind: Option<String>,
     public_url: Option<String>,
     database_url_file: Option<PathBuf>,
+    storage: Option<RawStorage>,
+}
+
+#[derive(Deserialize)]
+struct RawStorage {
+    endpoint: Option<String>,
+    bucket: Option<String>,
+    region: Option<String>,
+    access_key_id_file: Option<PathBuf>,
+    secret_access_key_file: Option<PathBuf>,
+    quota_bytes: Option<u64>,
 }
 
 impl Config {
@@ -67,12 +109,77 @@ impl Config {
         let public_url = raw.public_url.ok_or(ConfigError::MissingPublicUrl)?;
         let public_url = Url::parse(&public_url).map_err(|_| ConfigError::InvalidPublicUrl)?;
         let database_url = database_url(env, raw.database_url_file.as_deref())?;
+        let storage = raw
+            .storage
+            .map(|raw| storage_config(raw, env))
+            .transpose()?;
         Ok(Config {
             bind,
             public_url,
             database_url,
+            storage,
         })
     }
+}
+
+fn storage_config(
+    raw: RawStorage,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<StorageConfig, ConfigError> {
+    let endpoint = raw.endpoint.ok_or(ConfigError::MissingStorageEndpoint)?;
+    let endpoint = Url::parse(&endpoint).map_err(|_| ConfigError::InvalidStorageEndpoint)?;
+    let access_key_id = storage_key(
+        env,
+        "S3 access key id",
+        "S3_ACCESS_KEY_ID",
+        "access_key_id_file",
+        raw.access_key_id_file.as_deref(),
+    )?;
+    let secret_access_key = storage_key(
+        env,
+        "S3 secret access key",
+        "S3_SECRET_ACCESS_KEY",
+        "secret_access_key_file",
+        raw.secret_access_key_file.as_deref(),
+    )?;
+    Ok(StorageConfig {
+        endpoint,
+        bucket: raw.bucket.unwrap_or_else(|| DEFAULT_BUCKET.to_string()),
+        region: raw.region.unwrap_or_else(|| DEFAULT_REGION.to_string()),
+        access_key_id,
+        secret_access_key,
+        quota_bytes: raw.quota_bytes.unwrap_or(DEFAULT_QUOTA_BYTES),
+    })
+}
+
+fn storage_key(
+    env: &dyn Fn(&str) -> Option<String>,
+    name: &'static str,
+    variable: &'static str,
+    file_key: &'static str,
+    file: Option<&Path>,
+) -> Result<Secret, ConfigError> {
+    if let Some(value) = env(variable) {
+        return checked_key(value, name, format!("the {variable} environment variable"));
+    }
+    let path = file.ok_or(ConfigError::MissingStorageKey {
+        name,
+        variable,
+        file_key,
+    })?;
+    let content = fs::read_to_string(path).map_err(|source| ConfigError::ReadStorageKeyFile {
+        file_key,
+        path: path.to_path_buf(),
+        source,
+    })?;
+    checked_key(content.trim().to_string(), name, format!("`{file_key}`"))
+}
+
+fn checked_key(value: String, name: &'static str, origin: String) -> Result<Secret, ConfigError> {
+    if value.is_empty() || value.contains(char::is_whitespace) {
+        return Err(ConfigError::InvalidStorageKey { name, origin });
+    }
+    Ok(Secret::new(value))
 }
 
 fn database_url(
@@ -207,5 +314,102 @@ mod tests {
         let text = error.to_string();
         assert!(text.contains("database_url_file"), "{text}");
         assert!(!text.contains("hunter2"), "{text}");
+    }
+
+    fn storage_file(dir: &Dir, extra: &str) -> PathBuf {
+        let key_id = dir.write("key-id", "file-key-id\n");
+        let secret = dir.write("secret", "file-secret\n");
+        dir.write(
+            "dedodurod.toml",
+            &format!(
+                "public_url = \"https://diary.example\"\n[storage]\nendpoint = \"http://127.0.0.1:8333\"\naccess_key_id_file = \"{}\"\nsecret_access_key_file = \"{}\"\n{extra}",
+                key_id.display(),
+                secret.display()
+            ),
+        )
+    }
+
+    const DB: (&str, &str) = ("DATABASE_URL", "postgres://u:p@db/diary");
+
+    #[test]
+    fn storage_env_keys_win_over_files() {
+        let dir = Dir::new();
+        let config_file = storage_file(&dir, "bucket = \"vault\"\nquota_bytes = 5\n");
+        let env = env_of(&[
+            DB,
+            ("S3_ACCESS_KEY_ID", "env-key-id"),
+            ("S3_SECRET_ACCESS_KEY", "env-secret"),
+        ]);
+
+        let storage = Config::load(&config_file, &env).unwrap().storage.unwrap();
+
+        assert_eq!(storage.access_key_id.expose(), "env-key-id");
+        assert_eq!(storage.secret_access_key.expose(), "env-secret");
+        assert_eq!(storage.endpoint.as_str(), "http://127.0.0.1:8333/");
+        assert_eq!(storage.bucket, "vault");
+        assert_eq!(storage.quota_bytes, 5);
+    }
+
+    #[test]
+    fn storage_keys_come_from_the_files_with_defaults() {
+        let dir = Dir::new();
+        let config_file = storage_file(&dir, "");
+
+        let storage = Config::load(&config_file, &env_of(&[DB]))
+            .unwrap()
+            .storage
+            .unwrap();
+
+        assert_eq!(storage.access_key_id.expose(), "file-key-id");
+        assert_eq!(storage.secret_access_key.expose(), "file-secret");
+        assert_eq!(storage.bucket, "dedoduro");
+        assert_eq!(storage.region, "us-east-1");
+        assert_eq!(storage.quota_bytes, 3_000_000_000);
+    }
+
+    #[test]
+    fn storage_section_is_optional() {
+        let dir = Dir::new();
+        let config_file = dir.write("dedodurod.toml", "public_url = \"https://diary.example\"\n");
+
+        let config = Config::load(&config_file, &env_of(&[DB])).unwrap();
+
+        assert!(config.storage.is_none());
+    }
+
+    #[test]
+    fn storage_error_shows_no_key() {
+        let dir = Dir::new();
+        let key_id = dir.write("key-id", "file-key-id");
+        let secret = dir.write("secret", "hunter2 with spaces");
+        let config_file = dir.write(
+            "dedodurod.toml",
+            &format!(
+                "public_url = \"https://diary.example\"\n[storage]\nendpoint = \"http://127.0.0.1:8333\"\naccess_key_id_file = \"{}\"\nsecret_access_key_file = \"{}\"\n",
+                key_id.display(),
+                secret.display()
+            ),
+        );
+
+        let error = Config::load(&config_file, &env_of(&[DB])).err().unwrap();
+
+        let text = error.to_string();
+        assert!(text.contains("secret_access_key_file"), "{text}");
+        assert!(!text.contains("hunter2"), "{text}");
+    }
+
+    #[test]
+    fn storage_without_keys_names_the_variable_and_the_file_key() {
+        let dir = Dir::new();
+        let config_file = dir.write(
+            "dedodurod.toml",
+            "public_url = \"https://diary.example\"\n[storage]\nendpoint = \"http://127.0.0.1:8333\"\n",
+        );
+
+        let error = Config::load(&config_file, &env_of(&[DB])).err().unwrap();
+
+        let text = error.to_string();
+        assert!(text.contains("S3_ACCESS_KEY_ID"), "{text}");
+        assert!(text.contains("access_key_id_file"), "{text}");
     }
 }

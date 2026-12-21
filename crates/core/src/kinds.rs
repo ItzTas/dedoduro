@@ -115,12 +115,20 @@ pub struct ProjectData {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct FileData {
+    pub key: String,
+    pub mime: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EmptyData {}
 
 pub type SolutionData = EmptyData;
 pub type DocumentData = EmptyData;
 
-pub const UNAVAILABLE: [&str; 3] = ["reminder", "test_run", "file"];
+pub const UNAVAILABLE: [&str; 2] = ["reminder", "test_run"];
 
 fn typed<T: DeserializeOwned + Serialize>(data: &Value) -> Result<Value, String> {
     let parsed: T = serde_json::from_value(data.clone()).map_err(|error| error.to_string())?;
@@ -149,6 +157,10 @@ fn builtin_fields(name: &str) -> Option<&'static str> {
         (
             "project",
             "status_line (optional free sentence about the project's state)",
+        ),
+        (
+            "file",
+            "key (storage key), mime (media type), size (bytes); all set by an upload, never by a caller",
         ),
         ("solution", NONE),
         ("document", NONE),
@@ -230,6 +242,7 @@ fn validate_builtin(name: &str, data: &Value) -> Result<Value, String> {
         "task" => typed::<TaskData>(data),
         "session" => typed::<SessionData>(data),
         "project" => typed::<ProjectData>(data),
+        "file" => typed::<FileData>(data),
         _ => typed::<EmptyData>(data),
     }
 }
@@ -351,11 +364,29 @@ mod tests {
 
     #[test]
     fn reminder_is_not_available_yet() {
-        for name in ["reminder", "test_run", "file"] {
+        for name in ["reminder", "test_run"] {
             let refused = check(&builtin(name), &json!({}), NOW).unwrap_err();
 
             assert!(matches!(refused, CoreError::NotAvailableYet(kind) if kind == name));
         }
         assert!(check(&builtin("note"), &json!({}), NOW).is_ok());
+    }
+
+    #[test]
+    fn file_is_available() {
+        let data = json!({"key": "a/b", "mime": "text/plain", "size": 12});
+
+        let checked = check(&builtin("file"), &data, NOW).unwrap();
+
+        assert_eq!(checked, data);
+    }
+
+    #[test]
+    fn file_data_rejects_unknown_field() {
+        let data = json!({"key": "a/b", "mime": "text/plain", "size": 12, "name": "x"});
+
+        let refused = check(&builtin("file"), &data, NOW).unwrap_err();
+
+        assert!(matches!(refused, CoreError::InvalidData(invalid) if invalid.kind == "file"));
     }
 }

@@ -136,6 +136,12 @@ fn explain(error: CoreError) -> String {
             frozen.len(),
             ids(&frozen)
         ),
+        CoreError::FileNeedsUpload => {
+            "a file record is created by uploading: call request_upload, send the bytes to the URL it returns".to_string()
+        }
+        CoreError::StorageOff => {
+            "attachments need a [storage] section in dedodurod.toml".to_string()
+        }
         CoreError::NotAvailableYet(what) => format!("{what} is not available yet"),
         CoreError::PendingNotFound(id) => format!("not found: pending action {id}"),
         CoreError::PendingExpired(id) => {

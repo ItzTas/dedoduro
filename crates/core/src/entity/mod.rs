@@ -1,3 +1,4 @@
+pub mod blob_deletions;
 pub mod events;
 pub mod kinds;
 pub mod link_kinds;
@@ -15,3 +16,4 @@ pub mod session_choices;
 pub mod statuses;
 pub mod tokens;
 pub mod type_rules;
+pub mod uploads;

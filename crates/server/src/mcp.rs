@@ -6,6 +6,7 @@ use crate::app::AppState;
 use crate::auth::Principal;
 use crate::confirm::{clock_time, confirm_url};
 use crate::ops::{Fetched, Kinds, Listing, Ops, Settled, caller};
+use crate::storage::Storage;
 use axum::http::request::Parts;
 use dedoduro_core::error::CoreError;
 use dedoduro_core::ids::PendingId;
@@ -44,6 +45,7 @@ pub struct Diary {
     ops: Ops,
     store: Arc<Store>,
     public_url: Url,
+    storage: Option<Storage>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -94,6 +96,7 @@ impl Diary {
             ops: state.ops.clone(),
             store: state.store.clone(),
             public_url: state.public_url.clone(),
+            storage: state.storage.clone(),
             tool_router: Self::tool_router(),
         }
     }
@@ -402,6 +405,9 @@ impl Diary {
         extensions: Extensions,
     ) -> Result<String, Failure> {
         context(&extensions, &params.hook, ProjectArg::FromContext)?;
+        if self.storage.is_none() {
+            return Err(CoreError::StorageOff.into());
+        }
         Err(CoreError::NotAvailableYet("request_upload".to_string()).into())
     }
 }

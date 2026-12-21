@@ -3,6 +3,7 @@ pub mod database;
 pub mod entity;
 pub mod error;
 pub mod errors;
+pub mod files;
 pub mod ids;
 pub mod kinds;
 pub mod migration;

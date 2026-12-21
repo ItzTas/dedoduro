@@ -19,11 +19,11 @@ async fn migrates_empty_database() {
         .connection()
         .query_all_raw(sea_orm::Statement::from_string(
             sea_orm::DbBackend::Postgres,
-            "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('kinds', 'statuses', 'link_kinds', 'type_rules', 'secret_exceptions', 'records', 'record_versions', 'record_current', 'record_tags', 'record_refs', 'links', 'events', 'tokens', 'passkeys', 'passkey_codes', 'pending_actions', 'session_choices')",
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('kinds', 'statuses', 'link_kinds', 'type_rules', 'secret_exceptions', 'records', 'record_versions', 'record_current', 'record_tags', 'record_refs', 'links', 'events', 'tokens', 'passkeys', 'passkey_codes', 'pending_actions', 'session_choices', 'uploads', 'blob_deletions')",
         ))
         .await
         .unwrap();
-    assert_eq!(tables[0].try_get_by_index::<i64>(0).unwrap(), 17);
+    assert_eq!(tables[0].try_get_by_index::<i64>(0).unwrap(), 19);
     let labels = db
         .connection()
         .query_one_raw(sea_orm::Statement::from_string(

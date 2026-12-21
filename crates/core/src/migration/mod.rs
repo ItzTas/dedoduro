@@ -3,7 +3,7 @@ use sea_orm_migration::prelude::*;
 use thiserror::Error;
 
 const REQUIRED_EXTENSIONS: [&str; 4] = ["pg_trgm", "unaccent", "pg_textsearch", "vector"];
-const MIGRATIONS: [SqlMigration; 6] = [
+const MIGRATIONS: [SqlMigration; 7] = [
     SqlMigration::new("m0001_catalog", include_str!("m0001_catalog.sql")),
     SqlMigration::new("m0002_records", include_str!("m0002_records.sql")),
     SqlMigration::new("m0003_rules", include_str!("m0003_rules.sql")),
@@ -13,6 +13,7 @@ const MIGRATIONS: [SqlMigration; 6] = [
     ),
     SqlMigration::new("m0005_auth", include_str!("m0005_auth.sql")),
     SqlMigration::new("m0006_search", include_str!("m0006_search.sql")),
+    SqlMigration::new("m0007_attachments", include_str!("m0007_attachments.sql")),
 ];
 
 pub struct Migrator;

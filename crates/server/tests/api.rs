@@ -445,6 +445,22 @@ async fn invalid_argument_is_400() {
 }
 
 #[tokio::test]
+async fn adding_a_file_directly_is_unprocessable() {
+    let Some(server) = server().await else { return };
+    let api = api(&server).await;
+
+    let body = api
+        .refused(
+            "/api/v1/add",
+            json!({"kind": "file", "project": "none", "name": "out.txt"}),
+            422,
+        )
+        .await;
+
+    assert_eq!(error_code(&body), "file_needs_upload");
+}
+
+#[tokio::test]
 async fn request_upload_is_not_a_route() {
     let Some(server) = server().await else { return };
     let api = api(&server).await;

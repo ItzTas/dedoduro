@@ -58,6 +58,10 @@ pub enum CoreError {
     InvalidArgument(String),
     #[error("a comment needs one comments_on link to the record it comments on")]
     CommentWithoutTarget,
+    #[error("a file record is created by uploading, not by adding it directly")]
+    FileNeedsUpload,
+    #[error("attachments need a [storage] section in dedodurod.toml")]
+    StorageOff,
     #[error(transparent)]
     Db(#[from] sea_orm::DbErr),
 }

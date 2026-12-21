@@ -9,6 +9,7 @@ use dedodurod::app::AppState;
 use dedodurod::config::Config;
 use dedodurod::logging::log_filter;
 use dedodurod::serve::serve_then_drain;
+use dedodurod::storage::Storage;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -139,7 +140,13 @@ async fn serve() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("cannot bind {}", config.bind))?;
     tracing::info!(bind = %config.bind, "listening");
-    let state = AppState::new(system_clock(), database, config.public_url);
+    let storage = config
+        .storage
+        .as_ref()
+        .map(Storage::s3)
+        .transpose()
+        .context("cannot set up the object storage")?;
+    let state = AppState::new(system_clock(), database, config.public_url).with_storage(storage);
     serve_then_drain(listener, state, shutdown_signal(), DRAIN_TIME)
         .await
         .context("the server stopped")

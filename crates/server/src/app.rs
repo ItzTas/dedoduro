@@ -6,6 +6,7 @@ use crate::mcp::Diary;
 use crate::ops::Ops;
 use crate::page::Refusal;
 use crate::passkey::{self, Passkeys};
+use crate::storage::Storage;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
@@ -29,6 +30,7 @@ pub struct AppState {
     pub(crate) store: Arc<Store>,
     pub(crate) passkeys: Arc<Passkeys>,
     pub(crate) ops: Ops,
+    pub(crate) storage: Option<Storage>,
     pub(crate) shutdown: CancellationToken,
 }
 
@@ -42,8 +44,13 @@ impl AppState {
             clock,
             database,
             public_url,
+            storage: None,
             shutdown: CancellationToken::new(),
         }
+    }
+
+    pub fn with_storage(self, storage: Option<Storage>) -> Self {
+        Self { storage, ..self }
     }
 
     pub fn mcp_stream_cancellation(&self) -> CancellationToken {

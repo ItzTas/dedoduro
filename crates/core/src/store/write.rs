@@ -42,6 +42,9 @@ impl Draft {
 
 impl Store {
     pub async fn add(&self, ctx: &CallContext, input: NewRecord) -> Result<Written, CoreError> {
+        if input.kind == "file" {
+            return Err(CoreError::FileNeedsUpload);
+        }
         self.add_record(ctx, input, None).await
     }
 
@@ -151,6 +154,9 @@ impl Store {
         let record = lock_record(&writer.txn, id).await?;
         if record.frozen {
             return Err(CoreError::Frozen(id));
+        }
+        if record.kind == "file" && patch.data.is_some() {
+            return Err(CoreError::FileNeedsUpload);
         }
         let current = current_version(&record)?;
         if current != base_version {
