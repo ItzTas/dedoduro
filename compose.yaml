@@ -34,5 +34,46 @@ services:
       timeout: 5s
       retries: 10
 
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.56
+    command: ["server", "-s3", "-s3.config=/tmp/s3.json", "-dir=/data"]
+    entrypoint: ["/seaweedfs/entrypoint.sh"]
+    cpus: "1"
+    mem_limit: 512m
+    container_name: dedoduro-dev-seaweedfs
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?set S3_ACCESS_KEY_ID in .env}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY in .env}
+    ports:
+      - "127.0.0.1:8333:8333"
+    volumes:
+      - dedoduro-dev-seaweedfs:/data
+      - ./compose/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+      - ./compose/seaweedfs/entrypoint.sh:/seaweedfs/entrypoint.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8333"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  seaweedfs-init:
+    image: chrislusf/seaweedfs:4.56
+    entrypoint: ["/seaweedfs/create-bucket.sh"]
+    restart: "no"
+    mem_limit: 128m
+    container_name: dedoduro-dev-seaweedfs-init
+    environment:
+      BUCKET: dedoduro
+    volumes:
+      - ./compose/seaweedfs/create-bucket.sh:/seaweedfs/create-bucket.sh:ro
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+
 volumes:
   dedoduro-dev-postgres:
+  dedoduro-dev-seaweedfs:

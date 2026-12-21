@@ -12,7 +12,8 @@ deny:
 	cargo deny check advisories
 
 up:
-	docker compose up -d --wait
+	docker compose up -d --wait postgres seaweedfs
+	docker compose run --rm seaweedfs-init
 
 down:
 	docker compose down
