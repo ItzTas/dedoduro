@@ -37,6 +37,10 @@ pub enum Command {
         #[arg(long)]
         until: Option<String>,
     },
+    Due {
+        #[arg(long)]
+        project: Option<String>,
+    },
     Token {
         #[command(subcommand)]
         command: TokenCommand,

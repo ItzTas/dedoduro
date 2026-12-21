@@ -1,3 +1,4 @@
+mod due;
 mod test_import;
 
 use crate::args::{AuthCommand, ClaudeCodeEvent, Command, HookAgent, TestCommand, TokenCommand};
@@ -69,6 +70,7 @@ pub fn execute(command: Command, context: &Context, streams: &mut Streams) -> an
         Command::Ls { path } => ls(context, streams, path),
         Command::Tree => tree(context, streams),
         Command::Report { since, until } => report(context, streams, since, until),
+        Command::Due { project } => due::run(context, streams, project),
         Command::Token {
             command: TokenCommand::List,
         } => token_list(context, streams),
