@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites name="pytest tests">
+  <testsuite name="pytest" errors="0" failures="1" skipped="1" tests="4" time="0.842" timestamp="2026-12-14T09:30:00.123456" hostname="build-box">
+    <testcase classname="tests.test_kitchen" name="test_boils_water" time="0.101"/>
+    <testcase classname="tests.test_kitchen" name="test_burns_toast" time="0.230">
+      <failure message="AssertionError: assert 'burnt' == 'golden'">def test_burns_toast():
+&gt;       assert toast() == "golden"
+E       AssertionError: assert 'burnt' == 'golden'
+
+tests/test_kitchen.py:18: AssertionError</failure>
+    </testcase>
+    <testcase classname="tests.test_pantry" name="test_counts_jars" time="0.011"/>
+    <testcase classname="tests.test_pantry" name="test_needs_cellar" time="0.000">
+      <skipped type="pytest.skip" message="no cellar on this machine">/work/tests/test_pantry.py:9: no cellar on this machine</skipped>
+    </testcase>
+  </testsuite>
+</testsuites>

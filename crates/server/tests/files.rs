@@ -58,8 +58,8 @@ impl Harness {
     async fn upload(&self, request: Value, bytes: &[u8]) -> Sent {
         let answer = self.post("/api/v1/request_upload", request).await;
         assert_eq!(answer.status, 200, "{}", answer.body);
-        let url = answer.body.split('\'').nth(1).unwrap();
-        let target = url.strip_prefix(PUBLIC).unwrap();
+        let offer: Value = serde_json::from_str(&answer.body).unwrap();
+        let target = offer["url"].as_str().unwrap().strip_prefix(PUBLIC).unwrap();
         let head = format!(
             "PUT {target} HTTP/1.1\r\nHost: dedoduro\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
             bytes.len()

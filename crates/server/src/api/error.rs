@@ -184,6 +184,11 @@ impl From<CoreError> for ApiError {
             ),
             CoreError::StorageOff => (StatusCode::SERVICE_UNAVAILABLE, "storage_off", json!({})),
             CoreError::UploadRefused => (StatusCode::FORBIDDEN, "upload_refused", json!({})),
+            CoreError::UploadNotFinished(id) => (
+                StatusCode::CONFLICT,
+                "upload_not_finished",
+                json!({"upload": id}),
+            ),
             CoreError::QuotaFull(quota) => (
                 StatusCode::INSUFFICIENT_STORAGE,
                 "storage_full",

@@ -1,0 +1,28 @@
+<testsuites id="" name="" tests="4" failures="1" skipped="1" errors="0" time="5.317">
+<testsuite name="login.spec.ts" timestamp="2026-12-14T09:30:00.000Z" hostname="chromium" tests="2" failures="1" skipped="0" time="3.100" errors="0">
+<testcase name="login.spec.ts › signs in with a password" classname="login.spec.ts" time="1.200">
+</testcase>
+<testcase name="login.spec.ts › shows an error for a wrong password" classname="login.spec.ts" time="1.900">
+<failure message="" type="FAILURE">
+<![CDATA[  [chromium] › login.spec.ts:14:5 › shows an error for a wrong password ───────────────────────
+
+    Error: expect(locator).toBeVisible()
+
+    Locator: getByRole('alert')
+    Expected: visible
+    Received: <element(s) not found>
+
+      16 |     await page.getByRole('button', { name: 'Sign in' }).click();
+    > 17 |     await expect(page.getByRole('alert')).toBeVisible();
+]]>
+</failure>
+</testcase>
+</testsuite>
+<testsuite name="cart.spec.ts" timestamp="2026-12-14T09:30:03.100Z" hostname="chromium" tests="2" failures="0" skipped="1" time="2.217" errors="0">
+<testcase name="cart.spec.ts › keeps items after reload" classname="cart.spec.ts" time="2.200">
+</testcase>
+<testcase name="cart.spec.ts › syncs between tabs" classname="cart.spec.ts" time="0.017">
+<skipped/>
+</testcase>
+</testsuite>
+</testsuites>

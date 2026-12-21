@@ -143,6 +143,9 @@ fn explain(error: CoreError) -> String {
             "attachments need a [storage] section in dedodurod.toml".to_string()
         }
         CoreError::UploadRefused => "this upload link is not valid".to_string(),
+        CoreError::UploadNotFinished(id) => {
+            format!("upload {id} has no file yet: send the bytes to its URL first, then add")
+        }
         CoreError::QuotaFull(quota) => format!(
             "storage is full: {} of {} bytes used; delete files to free space",
             quota.used, quota.quota

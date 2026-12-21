@@ -136,8 +136,11 @@ fn file(name: &str, mime: &str) -> Value {
 }
 
 fn target_of(answer: &str) -> String {
-    let url = answer.split('\'').nth(1).unwrap();
-    url.strip_prefix("https://dedoduro.test")
+    let offer: Value = serde_json::from_str(answer).unwrap();
+    offer["url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("https://dedoduro.test")
         .unwrap()
         .to_owned()
 }
@@ -182,19 +185,15 @@ async fn request_answer_shows_the_curl_line() {
         .request(file("a.bin", "application/octet-stream"))
         .await;
 
+    let offer: Value = serde_json::from_str(&answer.body).unwrap();
+    let text = offer["text"].as_str().unwrap();
     assert!(
-        answer
-            .body
-            .starts_with("upload with: curl -T <file> 'https://dedoduro.test/upload/"),
+        text.starts_with("upload with: curl -T <file> 'https://dedoduro.test/upload/"),
         "{}",
-        answer.body
+        text
     );
-    assert!(
-        answer.body.contains("(expires 10:15 UTC, works once)"),
-        "{}",
-        answer.body
-    );
-    assert!(!answer.body.contains("storage:"), "{}", answer.body);
+    assert!(text.contains("(expires 10:15 UTC, works once)"), "{}", text);
+    assert!(!text.contains("storage:"), "{}", text);
 }
 
 #[tokio::test]
@@ -347,12 +346,39 @@ async fn quota_warning_shows_from_80_percent() {
         .request(file("d.bin", "application/octet-stream"))
         .await;
 
-    assert!(!below.body.contains("storage:"), "{}", below.body);
+    let below: Value = serde_json::from_str(&below.body).unwrap();
+    let at: Value = serde_json::from_str(&at.body).unwrap();
+    assert!(!below["text"].as_str().unwrap().contains("storage:"));
     assert!(
-        at.body.ends_with("\nstorage: 80 B of 100 B used (80%)"),
-        "{}",
-        at.body
+        at["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("\nstorage: 80 B of 100 B used (80%)"),
+        "{at}"
     );
+    assert_eq!(at["quota"], json!({"used": 80, "quota": 100}));
+}
+
+#[tokio::test]
+async fn request_upload_answers_json_with_the_url() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+
+    let answer = harness
+        .request(file("a.bin", "application/octet-stream"))
+        .await;
+
+    let offer: Value = serde_json::from_str(&answer.body).unwrap();
+    let url = offer["url"].as_str().unwrap();
+    let upload = offer["upload"].as_str().unwrap();
+    assert!(
+        url.starts_with(&format!("https://dedoduro.test/upload/{upload}?token=")),
+        "{url}"
+    );
+    assert!(offer["expires_at"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(offer["quota"]["used"], 0);
+    assert!(offer["text"].as_str().unwrap().contains(url));
 }
 
 #[tokio::test]

@@ -9,8 +9,9 @@ use crate::storage::Storage;
 use dedoduro_core::clock::Clock;
 use dedoduro_core::entity::records;
 use dedoduro_core::error::CoreError;
-use dedoduro_core::files::{self, MAX_FILE_BYTES};
-use dedoduro_core::ids::RecordId;
+use dedoduro_core::files::{self, MAX_FILE_BYTES, QuotaState};
+use dedoduro_core::ids::{RecordId, UploadId};
+use dedoduro_core::junit;
 use dedoduro_core::kinds::FileData;
 use dedoduro_core::model::{Author, CallContext, ProjectArg, Reference, Tag, VersionPatch};
 use dedoduro_core::panel::Panel;
@@ -73,6 +74,16 @@ pub struct Linked {
     pub from: RecordId,
     pub to: RecordId,
     pub kind: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UploadOffer {
+    pub upload: UploadId,
+    pub url: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub expires_at: OffsetDateTime,
+    pub quota: QuotaState,
+    pub text: String,
 }
 
 pub enum Settled {
@@ -202,8 +213,66 @@ impl Ops {
             .ok_or(Fault::NoSessionRecord)
     }
 
-    pub async fn add(&self, ctx: &CallContext, params: AddParams) -> Result<Written, Fault> {
-        Ok(self.store.add(ctx, params.record()).await?)
+    pub async fn add(
+        &self,
+        ctx: &CallContext,
+        params: AddParams,
+        storage: Option<&Storage>,
+    ) -> Result<Written, Fault> {
+        let Some(upload) = params.junit else {
+            return Ok(self.store.add(ctx, params.record()).await?);
+        };
+        self.add_imported_run(ctx, params, upload, storage).await
+    }
+
+    async fn add_imported_run(
+        &self,
+        ctx: &CallContext,
+        mut params: AddParams,
+        upload: UploadId,
+        storage: Option<&Storage>,
+    ) -> Result<Written, Fault> {
+        if params.kind != "test_run" {
+            return Err(
+                CoreError::InvalidArgument("junit is only for kind test_run".to_string()).into(),
+            );
+        }
+        let storage = storage.ok_or(CoreError::StorageOff)?;
+        let file = self.store.finished_upload(upload).await?;
+        let bytes = read_head(storage, &file.key(), MAX_FILE_BYTES as usize)
+            .await
+            .ok_or_else(|| sea_orm::DbErr::Custom("cannot read the uploaded report".into()))?;
+        let xml = String::from_utf8(bytes).map_err(|_| {
+            CoreError::InvalidArgument("the JUnit report is not UTF-8 text".to_string())
+        })?;
+        let imported = junit::import(&xml, (self.clock)())
+            .map_err(|error| CoreError::InvalidArgument(error.to_string()))?;
+        let mut data = serde_json::to_value(imported)
+            .map_err(|error| sea_orm::DbErr::Json(error.to_string()))?;
+        match params.data.take() {
+            None | Some(Value::Null) => {}
+            Some(Value::Object(sent)) => {
+                if let Some(imported) = data.as_object_mut() {
+                    imported.extend(sent);
+                }
+            }
+            Some(_) => {
+                return Err(
+                    CoreError::InvalidArgument("data must be an object".to_string()).into(),
+                );
+            }
+        }
+        let mut record = params.record();
+        record.data = data;
+        record.status.get_or_insert_with(|| "finished".to_string());
+        let written = self.store.add(ctx, record).await?;
+        let change = LinkChange::Add {
+            from: file.record,
+            to: written.id,
+            kind: "attached_to".to_string(),
+        };
+        self.store.link(ctx, change).await?;
+        Ok(written)
     }
 
     pub async fn edit(&self, ctx: &CallContext, params: EditParams) -> Result<Written, Fault> {
@@ -453,17 +522,20 @@ impl Ops {
         params: RequestUploadParams,
         storage: Option<&Storage>,
         public_url: &Url,
-    ) -> Result<String, Fault> {
+    ) -> Result<UploadOffer, Fault> {
         let storage = storage.ok_or(CoreError::StorageOff)?;
         let ticket = self
             .store
             .request_upload(ctx, params.request()?, storage.quota())
             .await?;
-        let mut text = format!(
-            "upload with: curl -T <file> '{}/upload/{}?token={}' (expires {} UTC, works once)",
+        let url = format!(
+            "{}/upload/{}?token={}",
             public_url.as_str().trim_end_matches('/'),
             ticket.id,
             ticket.token.expose(),
+        );
+        let mut text = format!(
+            "upload with: curl -T <file> '{url}' (expires {} UTC, works once)",
             clock_time(ticket.expires_at),
         );
         if ticket.quota.warn() {
@@ -474,7 +546,13 @@ impl Ops {
                 ticket.quota.percent()
             ));
         }
-        Ok(text)
+        Ok(UploadOffer {
+            upload: ticket.id,
+            url,
+            expires_at: ticket.expires_at,
+            quota: ticket.quota,
+            text,
+        })
     }
 
     pub async fn custom_kinds(&self) -> Result<Vec<(String, String)>, CoreError> {

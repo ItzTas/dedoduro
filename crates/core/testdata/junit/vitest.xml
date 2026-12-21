@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="4" failures="1" errors="0" time="0.731">
+    <testsuite name="src/cart.test.ts" timestamp="2026-12-14T09:30:00.000Z" hostname="laptop" tests="2" failures="1" errors="0" skipped="0" time="0.402">
+        <testcase classname="src/cart.test.ts" name="cart &gt; adds an item" time="0.004">
+        </testcase>
+        <testcase classname="src/cart.test.ts" name="cart &gt; applies the coupon" time="0.011">
+            <failure message="expected 90 to be 85 // Object.is equality" type="AssertionError">AssertionError: expected 90 to be 85 // Object.is equality
+ &#10;- Expected
++ Received
+&#10;- 85
++ 90
+ &#10; ❯ src/cart.test.ts:22:24</failure>
+        </testcase>
+    </testsuite>
+    <testsuite name="src/price.test.ts" timestamp="2026-12-14T09:30:00.500Z" hostname="laptop" tests="2" failures="0" errors="0" skipped="1" time="0.329">
+        <testcase classname="src/price.test.ts" name="price &gt; rounds to cents" time="0.002">
+        </testcase>
+        <testcase classname="src/price.test.ts" name="price &gt; formats euros" time="0">
+            <skipped/>
+        </testcase>
+    </testsuite>
+</testsuites>

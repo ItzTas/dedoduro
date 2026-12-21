@@ -1,6 +1,6 @@
 use dedoduro_core::error::CoreError;
 use dedoduro_core::files::UploadRequest;
-use dedoduro_core::ids::{RecordId, VersionId};
+use dedoduro_core::ids::{RecordId, UploadId, VersionId};
 use dedoduro_core::model::{Category, NewLink, NewRecord, ProjectArg, Reference, Tag, present};
 use rmcp::model::JsonObject;
 use rmcp::schemars::JsonSchema;
@@ -71,6 +71,8 @@ pub struct AddParams {
     pub links: Vec<LinkParam>,
     #[serde(default)]
     pub distinct: bool,
+    #[schemars(with = "Option<String>")]
+    pub junit: Option<UploadId>,
     #[serde(flatten)]
     #[schemars(skip)]
     pub hook: Hook,

@@ -88,7 +88,8 @@ async fn add(
     ApiJson(params): ApiJson<AddParams>,
 ) -> Result<Response, ApiError> {
     let ctx = caller(&principal, &params.hook, params.project.clone());
-    Ok(Json(state.ops.add(&ctx, params).await?).into_response())
+    let written = state.ops.add(&ctx, params, state.storage.as_ref()).await?;
+    Ok(Json(written).into_response())
 }
 
 async fn edit(
@@ -225,15 +226,11 @@ async fn request_upload(
     ApiJson(params): ApiJson<RequestUploadParams>,
 ) -> Result<Response, ApiError> {
     let ctx = caller(&principal, &params.hook, params.project.clone());
-    let answer = state
+    let offer = state
         .ops
         .request_upload(&ctx, params, state.storage.as_ref(), &state.public_url)
         .await?;
-    Ok((
-        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-        answer,
-    )
-        .into_response())
+    Ok(Json(offer).into_response())
 }
 
 async fn report(

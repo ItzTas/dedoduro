@@ -232,7 +232,9 @@ impl Diary {
         extensions: Extensions,
     ) -> Result<String, Failure> {
         let ctx = context(&extensions, &params.hook, params.project.clone())?;
-        Ok(written(&self.ops.add(&ctx, params).await?))
+        Ok(written(
+            &self.ops.add(&ctx, params, self.storage.as_ref()).await?,
+        ))
     }
 
     #[tool(description = descriptions::EDIT)]
@@ -422,7 +424,8 @@ impl Diary {
         Ok(self
             .ops
             .request_upload(&ctx, params, self.storage.as_ref(), &self.public_url)
-            .await?)
+            .await?
+            .text)
     }
 }
 

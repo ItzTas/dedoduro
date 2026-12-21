@@ -5,7 +5,9 @@ use super::{
 };
 use crate::entity::{record_versions, uploads};
 use crate::error::CoreError;
-use crate::files::{self, QuotaState, UPLOAD_VALID, UploadClaim, UploadRequest, UploadTicket};
+use crate::files::{
+    self, FinishedUpload, QuotaState, UPLOAD_VALID, UploadClaim, UploadRequest, UploadTicket,
+};
 use crate::ids::{RecordId, UploadId, VersionId};
 use crate::kinds::FileData;
 use crate::model::{NewRecord, ProjectArg, VersionPatch, normalize_path};
@@ -172,6 +174,26 @@ impl Store {
             token: Secret::new(token),
             expires_at: now + UPLOAD_VALID,
             quota: state,
+        })
+    }
+
+    pub async fn finished_upload(&self, id: UploadId) -> Result<FinishedUpload, CoreError> {
+        let row = self
+            .db
+            .query_one_raw(sql(
+                "SELECT record_id, version_id, completed_at IS NOT NULL FROM uploads WHERE id = $1",
+                vec![Uuid::from(id).into()],
+            ))
+            .await?
+            .ok_or_else(|| CoreError::InvalidArgument(format!("no upload {id}")))?;
+        if !row.try_get_by_index::<bool>(2)? {
+            return Err(CoreError::UploadNotFinished(id));
+        }
+        let record: Uuid = row.try_get_by_index(0)?;
+        let version: Uuid = row.try_get_by_index(1)?;
+        Ok(FinishedUpload {
+            record: record.into(),
+            version: version.into(),
         })
     }
 

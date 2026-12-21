@@ -5,6 +5,7 @@ pub mod error;
 pub mod errors;
 pub mod files;
 pub mod ids;
+pub mod junit;
 pub mod kinds;
 pub mod migration;
 pub mod model;

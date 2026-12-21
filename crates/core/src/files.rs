@@ -4,6 +4,7 @@ use crate::model::ProjectArg;
 use crate::secret::Secret;
 use crate::store::sql;
 use sea_orm::{ConnectionTrait, DbErr};
+use serde::Serialize;
 use serde_json::Value;
 use time::{Duration, OffsetDateTime};
 
@@ -29,7 +30,7 @@ pub fn is_text(mime: &str, name: &str) -> bool {
             .any(|extension| name.ends_with(extension))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct QuotaState {
     pub used: u64,
     pub quota: u64,
@@ -85,7 +86,23 @@ pub struct UploadClaim {
 
 impl UploadClaim {
     pub fn key(&self) -> String {
-        format!("{}/{}", self.record, self.version)
+        object_key(self.record, self.version)
+    }
+}
+
+pub fn object_key(record: RecordId, version: VersionId) -> String {
+    format!("{record}/{version}")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FinishedUpload {
+    pub record: RecordId,
+    pub version: VersionId,
+}
+
+impl FinishedUpload {
+    pub fn key(&self) -> String {
+        object_key(self.record, self.version)
     }
 }
 

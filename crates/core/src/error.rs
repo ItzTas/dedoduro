@@ -1,5 +1,5 @@
 use crate::files::QuotaState;
-use crate::ids::{PendingId, RecordId, VersionId};
+use crate::ids::{PendingId, RecordId, UploadId, VersionId};
 use crate::kinds::InvalidData;
 use crate::model::{ErrorMatch, PathError};
 
@@ -65,6 +65,8 @@ pub enum CoreError {
     StorageOff,
     #[error("this upload link is not valid")]
     UploadRefused,
+    #[error("upload {0} has not been sent yet")]
+    UploadNotFinished(UploadId),
     #[error("storage is full: {} of {} bytes used", .0.used, .0.quota)]
     QuotaFull(QuotaState),
     #[error(transparent)]

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="5" failures="1" errors="0" uuid="3f6a1c52-8d0e-4b6a-9a52-0e1f7f3d2c11" timestamp="2026-12-14T09:30:00.000+00:00" time="2.500">
+    <testsuite name="orchard-core" tests="5" disabled="0" errors="0" failures="1">
+        <testcase name="grafts::joins_two_branches" classname="orchard-core" timestamp="2026-12-14T09:30:00.100+00:00" time="0.012"/>
+        <testcase name="grafts::rejects_dead_wood" classname="orchard-core" timestamp="2026-12-14T09:30:00.120+00:00" time="0.020"/>
+        <testcase name="harvest::weighs_baskets" classname="orchard-core" timestamp="2026-12-14T09:30:00.150+00:00" time="1.800">
+            <failure message="assertion `left == right` failed: basket weight&#10;  left: 12&#10;  right: 14" type="test failure">thread 'harvest::weighs_baskets' panicked at src/harvest.rs:41:9:
+assertion `left == right` failed: basket weight
+  left: 12
+ right: 14</failure>
+            <system-out>
+running 1 test
+weighing 3 baskets
+</system-out>
+        </testcase>
+        <testcase name="harvest::counts_windfalls" classname="orchard-core" timestamp="2026-12-14T09:30:01.950+00:00" time="0.500"/>
+        <testcase name="irrigation::needs_a_well" classname="orchard-core" timestamp="2026-12-14T09:30:02.450+00:00" time="0.000">
+            <skipped/>
+        </testcase>
+        <system-out></system-out>
+    </testsuite>
+</testsuites>
