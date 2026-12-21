@@ -5,9 +5,19 @@ use dedoduro_test_support::TestDb;
 use dedodurod::admin;
 use dedodurod::app::{AppState, router};
 use dedodurod::serve::serve_then_drain;
+use dedodurod::storage::Storage;
+use futures_util::StreamExt;
+use futures_util::stream::{self, BoxStream};
+use object_store::memory::InMemory;
+use object_store::path::Path;
+use object_store::{
+    CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
+    PutMultipartOptions, PutOptions, PutPayload, PutResult,
+};
+use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 use time::OffsetDateTime;
 use time::macros::datetime;
@@ -39,15 +49,29 @@ pub async fn server() -> Option<TestServer> {
 }
 
 pub async fn server_at(public_url: &str) -> Option<TestServer> {
+    start(public_url, None).await
+}
+
+pub async fn server_with_storage(storage: Storage) -> Option<TestServer> {
+    start(PUBLIC_URL, Some(storage)).await
+}
+
+pub fn storage_failing_first_delete() -> Storage {
+    Storage::over(Arc::new(FailsFirstDelete {
+        inner: InMemory::new(),
+        failed: AtomicBool::new(false),
+    }))
+}
+
+async fn start(public_url: &str, storage: Option<Storage>) -> Option<TestServer> {
     let db = dedoduro_test_support::database().await?;
     migrate(db.connection()).await.unwrap();
     let elapsed = Arc::new(AtomicI64::new(0));
     let clock = fixed_clock(elapsed.clone());
-    let app = router(AppState::new(
-        clock,
-        db.connection().clone(),
-        public_url.parse().unwrap(),
-    ));
+    let app = router(
+        AppState::new(clock, db.connection().clone(), public_url.parse().unwrap())
+            .with_storage(storage),
+    );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await });
@@ -161,5 +185,78 @@ fn parse(text: &str) -> Answer {
         status,
         headers: headers.to_ascii_lowercase(),
         body: body.to_owned(),
+    }
+}
+
+#[derive(Debug)]
+struct FailsFirstDelete {
+    inner: InMemory,
+    failed: AtomicBool,
+}
+
+impl fmt::Display for FailsFirstDelete {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "FailsFirstDelete({})", self.inner)
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for FailsFirstDelete {
+    async fn put_opts(
+        &self,
+        location: &Path,
+        payload: PutPayload,
+        options: PutOptions,
+    ) -> object_store::Result<PutResult> {
+        self.inner.put_opts(location, payload, options).await
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &Path,
+        options: PutMultipartOptions,
+    ) -> object_store::Result<Box<dyn MultipartUpload>> {
+        self.inner.put_multipart_opts(location, options).await
+    }
+
+    async fn get_opts(
+        &self,
+        location: &Path,
+        options: GetOptions,
+    ) -> object_store::Result<GetResult> {
+        self.inner.get_opts(location, options).await
+    }
+
+    fn delete_stream(
+        &self,
+        locations: BoxStream<'static, object_store::Result<Path>>,
+    ) -> BoxStream<'static, object_store::Result<Path>> {
+        if self.failed.swap(true, Ordering::SeqCst) {
+            return self.inner.delete_stream(locations);
+        }
+        stream::once(async {
+            Err(object_store::Error::Generic {
+                store: "FailsFirstDelete",
+                source: "the bucket is unreachable".into(),
+            })
+        })
+        .boxed()
+    }
+
+    fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+        self.inner.list(prefix)
+    }
+
+    async fn list_with_delimiter(&self, prefix: Option<&Path>) -> object_store::Result<ListResult> {
+        self.inner.list_with_delimiter(prefix).await
+    }
+
+    async fn copy_opts(
+        &self,
+        from: &Path,
+        to: &Path,
+        options: CopyOptions,
+    ) -> object_store::Result<()> {
+        self.inner.copy_opts(from, to, options).await
     }
 }

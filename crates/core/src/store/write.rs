@@ -64,77 +64,7 @@ impl Store {
         claude_session: Option<String>,
     ) -> Result<Written, CoreError> {
         let mut writer = self.writer(ctx).await?;
-        let kind = load_kind(&writer.txn, &input.kind).await?;
-        let mut data = input.data.clone();
-        if input.distinct
-            && input.kind == "error"
-            && let Some(fields) = data.as_object_mut()
-        {
-            fields.insert("distinct".to_string(), Value::Bool(true));
-        }
-        let data = kinds::check(&kind, &data, writer.now)?;
-        let project = match input.kind.as_str() {
-            "project" => None,
-            "comment" => comment_project(&writer.txn, &input.links).await?,
-            _ => resolve_project(&writer.txn, ctx, &input.project).await?,
-        };
-        let path = match input.path.as_deref() {
-            Some(path) => normalize_path(path)?,
-            None => None,
-        };
-        let body = writer.text(&input.body);
-        let data = writer.value(data);
-        let title = writer
-            .optional(input.title.as_deref())
-            .or_else(|| default_title(&input.kind, &body, &data));
-        let mut draft = Draft {
-            path: writer.optional(path.as_deref()),
-            name: writer.optional(input.name.as_deref()),
-            title,
-            status: input.status,
-            type_name: writer.optional(input.r#type.as_deref()),
-            body,
-            data,
-        };
-        require_project_title(&input.kind, draft.title.as_deref())?;
-        reject_duplicate_error(&writer, &input.kind, &draft.data).await?;
-        let argument = draft.type_name.take();
-        draft.type_name = type_of(&writer.txn, &input.kind, project, argument, &draft).await?;
-        let category = settle_status(&writer.txn, &input.kind, project, &mut draft).await?;
-
-        let id = RecordId::new();
-        let version = VersionId::new();
-        let record = records::ActiveModel {
-            id: Set(id.into()),
-            kind: Set(input.kind.clone()),
-            project: Set(project),
-            created_at: Set(writer.now),
-            author: Set(writer.author.clone()),
-            pinned: Set(false),
-            frozen: Set(false),
-            current_version_id: Set(Some(version.into())),
-            claude_session: Set(claude_session),
-        }
-        .insert(&writer.txn)
-        .await?;
-        write_version(&writer, &record, version, &draft, category).await?;
-        for tag in &input.tags {
-            let tag = writer.tag(tag);
-            writer
-                .txn
-                .execute_raw(sql(
-                    "INSERT INTO record_tags (record_id, key, value) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-                    vec![record.id.into(), tag.key.into(), tag.value.into()],
-                ))
-                .await?;
-        }
-        for reference in &input.refs {
-            let reference = writer.reference(reference);
-            links::insert_reference(&writer, record.id, &reference).await?;
-        }
-        for link in &input.links {
-            links::insert_link(&mut writer, id, link.to, &link.kind).await?;
-        }
+        let (id, version) = insert_record(&mut writer, ctx, input, claude_session, None).await?;
         let redacted = writer.commit().await?;
         Ok(Written {
             id,
@@ -176,6 +106,86 @@ impl Store {
     }
 }
 
+pub(super) async fn insert_record(
+    writer: &mut Writer,
+    ctx: &CallContext,
+    input: NewRecord,
+    claude_session: Option<String>,
+    ids: Option<(RecordId, VersionId)>,
+) -> Result<(RecordId, VersionId), CoreError> {
+    let kind = load_kind(&writer.txn, &input.kind).await?;
+    let mut data = input.data.clone();
+    if input.distinct
+        && input.kind == "error"
+        && let Some(fields) = data.as_object_mut()
+    {
+        fields.insert("distinct".to_string(), Value::Bool(true));
+    }
+    let data = kinds::check(&kind, &data, writer.now)?;
+    let project = match input.kind.as_str() {
+        "project" => None,
+        "comment" => comment_project(&writer.txn, &input.links).await?,
+        _ => resolve_project(&writer.txn, ctx, &input.project).await?,
+    };
+    let path = match input.path.as_deref() {
+        Some(path) => normalize_path(path)?,
+        None => None,
+    };
+    let body = writer.text(&input.body);
+    let data = writer.value(data);
+    let title = writer
+        .optional(input.title.as_deref())
+        .or_else(|| default_title(&input.kind, &body, &data));
+    let mut draft = Draft {
+        path: writer.optional(path.as_deref()),
+        name: writer.optional(input.name.as_deref()),
+        title,
+        status: input.status,
+        type_name: writer.optional(input.r#type.as_deref()),
+        body,
+        data,
+    };
+    require_project_title(&input.kind, draft.title.as_deref())?;
+    reject_duplicate_error(writer, &input.kind, &draft.data).await?;
+    let argument = draft.type_name.take();
+    draft.type_name = type_of(&writer.txn, &input.kind, project, argument, &draft).await?;
+    let category = settle_status(&writer.txn, &input.kind, project, &mut draft).await?;
+
+    let (id, version) = ids.unwrap_or_else(|| (RecordId::new(), VersionId::new()));
+    let record = records::ActiveModel {
+        id: Set(id.into()),
+        kind: Set(input.kind.clone()),
+        project: Set(project),
+        created_at: Set(writer.now),
+        author: Set(writer.author.clone()),
+        pinned: Set(false),
+        frozen: Set(false),
+        current_version_id: Set(Some(version.into())),
+        claude_session: Set(claude_session),
+    }
+    .insert(&writer.txn)
+    .await?;
+    write_version(writer, &record, version, &draft, category).await?;
+    for tag in &input.tags {
+        let tag = writer.tag(tag);
+        writer
+            .txn
+            .execute_raw(sql(
+                "INSERT INTO record_tags (record_id, key, value) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+                vec![record.id.into(), tag.key.into(), tag.value.into()],
+            ))
+            .await?;
+    }
+    for reference in &input.refs {
+        let reference = writer.reference(reference);
+        links::insert_reference(writer, record.id, &reference).await?;
+    }
+    for link in &input.links {
+        links::insert_link(writer, id, link.to, &link.kind).await?;
+    }
+    Ok((id, version))
+}
+
 async fn reject_duplicate_error(
     writer: &Writer,
     kind: &str,
@@ -215,6 +225,15 @@ pub(crate) async fn revise(
     writer: &mut Writer,
     record: &records::Model,
     patch: VersionPatch,
+) -> Result<VersionId, CoreError> {
+    revise_as(writer, record, patch, VersionId::new()).await
+}
+
+pub(super) async fn revise_as(
+    writer: &mut Writer,
+    record: &records::Model,
+    patch: VersionPatch,
+    version: VersionId,
 ) -> Result<VersionId, CoreError> {
     let current_id = current_version(record)?;
     let current = record_versions::Entity::find_by_id(Uuid::from(current_id))
@@ -262,7 +281,6 @@ pub(crate) async fn revise(
     if draft == previous {
         return Ok(current_id);
     }
-    let version = VersionId::new();
     write_version(writer, record, version, &draft, category).await?;
     writer
         .txn

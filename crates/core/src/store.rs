@@ -8,6 +8,7 @@ mod pending;
 mod read;
 mod session;
 mod set;
+mod upload;
 mod write;
 
 pub use catalog::KindEntry;
@@ -21,7 +22,7 @@ use crate::entity::{records, secret_exceptions};
 use crate::error::CoreError;
 use crate::ids::{EventId, RecordId, VersionId};
 use crate::model::{Author, CallContext, Category, ProjectArg, Reference, Tag};
-use crate::redact::Redactor;
+use crate::redact::{Redacted, Redactor};
 use crate::resolve;
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, EntityTrait,
@@ -258,20 +259,29 @@ impl Store {
         txn: DatabaseTransaction,
         author: &Author,
     ) -> Result<Writer, CoreError> {
-        let mut exceptions = Vec::new();
-        for exception in secret_exceptions::Entity::find().all(&txn).await? {
-            let hash = <[u8; 32]>::try_from(exception.value_hash.as_slice())
-                .map_err(|_| DbErr::Custom("a secret exception hash is not 32 bytes".into()))?;
-            exceptions.push(hash);
-        }
+        let redactor = redactor_of(&txn).await?;
         Ok(Writer {
             txn,
             author: to_json(author)?,
             now: (self.clock)(),
-            redactor: Redactor::new(exceptions),
+            redactor,
             hits: Vec::new(),
         })
     }
+
+    pub async fn redact_text(&self, text: &str) -> Result<Redacted, CoreError> {
+        Ok(redactor_of(&self.db).await?.redact(text))
+    }
+}
+
+async fn redactor_of<C: ConnectionTrait>(conn: &C) -> Result<Redactor, DbErr> {
+    let mut exceptions = Vec::new();
+    for exception in secret_exceptions::Entity::find().all(conn).await? {
+        let hash = <[u8; 32]>::try_from(exception.value_hash.as_slice())
+            .map_err(|_| DbErr::Custom("a secret exception hash is not 32 bytes".into()))?;
+        exceptions.push(hash);
+    }
+    Ok(Redactor::new(exceptions))
 }
 
 pub(crate) struct Writer {

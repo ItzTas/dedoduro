@@ -36,7 +36,7 @@ pub const KINDS: &str = "The kinds; with name, its fields, statuses, link kinds 
 
 pub const DEFINE: &str = "Register a kind (name, summary, schema), status (kind, name, category, project), link_kind (name, from_kinds, to_kinds), type_rule (pattern, type, project) or secret_exception (rule, value).";
 
-pub const REQUEST_UPLOAD: &str = "An upload URL for a new file or a new version of one.";
+pub const REQUEST_UPLOAD: &str = "An upload URL for a new file (name, mime, project, path, attach_to) or a new version of one (record). Send the bytes with curl -T <file> to the URL; its answer is the new record id.";
 
 pub fn add(custom: &[(String, String)]) -> String {
     let mut text = ADD_KINDS.to_string();

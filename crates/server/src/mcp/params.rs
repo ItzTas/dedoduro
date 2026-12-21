@@ -1,3 +1,5 @@
+use dedoduro_core::error::CoreError;
+use dedoduro_core::files::UploadRequest;
 use dedoduro_core::ids::{RecordId, VersionId};
 use dedoduro_core::model::{Category, NewLink, NewRecord, ProjectArg, Reference, Tag, present};
 use rmcp::model::JsonObject;
@@ -331,10 +333,44 @@ pub struct DefineParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-pub struct HookParams {
+pub struct RequestUploadParams {
+    #[schemars(with = "Option<String>")]
+    pub record: Option<RecordId>,
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub project: ProjectArg,
+    pub path: Option<String>,
+    pub name: Option<String>,
+    pub mime: Option<String>,
+    #[schemars(with = "Option<String>")]
+    pub attach_to: Option<RecordId>,
     #[serde(flatten)]
     #[schemars(skip)]
     pub hook: Hook,
+}
+
+impl RequestUploadParams {
+    pub fn request(self) -> Result<UploadRequest, CoreError> {
+        if let Some(record) = self.record {
+            return Ok(UploadRequest::Version {
+                record,
+                mime: self.mime,
+            });
+        }
+        let name = self.name.ok_or_else(|| {
+            CoreError::InvalidArgument("a new file needs name, or pass record".to_string())
+        })?;
+        let mime = self.mime.ok_or_else(|| {
+            CoreError::InvalidArgument("a new file needs mime, or pass record".to_string())
+        })?;
+        Ok(UploadRequest::New {
+            project: self.project,
+            path: self.path,
+            name,
+            mime,
+            attach_to: self.attach_to,
+        })
+    }
 }
 
 pub fn compact(name: &str, schema: &JsonObject) -> Arc<JsonObject> {

@@ -1,4 +1,5 @@
 use crate::app::{AppState, router};
+use crate::storage::spawn_background;
 use std::future::{Future, IntoFuture};
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -11,6 +12,14 @@ pub async fn serve_then_drain(
     drain: Duration,
 ) -> std::io::Result<()> {
     let shutdown = state.mcp_stream_cancellation();
+    if let Some(storage) = state.storage.clone() {
+        spawn_background(
+            state.database.clone(),
+            storage,
+            state.clock.clone(),
+            shutdown.clone(),
+        );
+    }
     let app = router(state);
     let signalled = shutdown.clone();
     let server = axum::serve(listener, app)

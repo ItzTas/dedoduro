@@ -57,6 +57,7 @@ id!(LinkId);
 id!(EventId);
 id!(TokenId);
 id!(PendingId);
+id!(UploadId);
 
 #[cfg(test)]
 mod tests {

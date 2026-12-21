@@ -183,6 +183,12 @@ impl From<CoreError> for ApiError {
                 json!({}),
             ),
             CoreError::StorageOff => (StatusCode::SERVICE_UNAVAILABLE, "storage_off", json!({})),
+            CoreError::UploadRefused => (StatusCode::FORBIDDEN, "upload_refused", json!({})),
+            CoreError::QuotaFull(quota) => (
+                StatusCode::INSUFFICIENT_STORAGE,
+                "storage_full",
+                json!({"used": quota.used, "quota": quota.quota}),
+            ),
             CoreError::NotAvailableYet(what) => (
                 StatusCode::NOT_IMPLEMENTED,
                 "not_available_yet",

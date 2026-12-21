@@ -6,7 +6,7 @@ use crate::auth::Principal;
 use crate::confirm::Requested;
 use crate::mcp::params::{
     AddParams, DefineParams, EditParams, GetParams, Hook, IdParams, KindsParams, LinkParams,
-    ListParams, MoveParams, RefParam, SearchParams, SetParams,
+    ListParams, MoveParams, RefParam, RequestUploadParams, SearchParams, SetParams,
 };
 use crate::ops::{Fetched, Kinds, Listing, Settled, caller};
 use axum::extract::State;
@@ -72,6 +72,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/kinds", post(kinds))
         .route("/api/v1/define", post(define))
         .route("/api/v1/report", post(report))
+        .route("/api/v1/request_upload", post(request_upload))
         .route("/api/v1/session/start", post(session::start))
         .route("/api/v1/session/{session}/end", post(session::end))
         .route("/api/v1/session/{session}/handoff", get(session::handoff))
@@ -206,6 +207,23 @@ async fn define(
         "redacted": defined.redacted,
     }))
     .into_response())
+}
+
+async fn request_upload(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    ApiJson(params): ApiJson<RequestUploadParams>,
+) -> Result<Response, ApiError> {
+    let ctx = caller(&principal, &params.hook, params.project.clone());
+    let answer = state
+        .ops
+        .request_upload(&ctx, params, state.storage.as_ref(), &state.public_url)
+        .await?;
+    Ok((
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        answer,
+    )
+        .into_response())
 }
 
 async fn report(

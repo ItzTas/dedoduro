@@ -8,6 +8,8 @@ publish.workspace = true
 name = "dedoduro_core"
 
 [dependencies]
+base64.workspace = true
+getrandom.workspace = true
 globset.workspace = true
 jsonschema.workspace = true
 regex.workspace = true

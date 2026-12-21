@@ -1,3 +1,4 @@
+use crate::files::QuotaState;
 use crate::ids::{PendingId, RecordId, VersionId};
 use crate::kinds::InvalidData;
 use crate::model::{ErrorMatch, PathError};
@@ -62,6 +63,10 @@ pub enum CoreError {
     FileNeedsUpload,
     #[error("attachments need a [storage] section in dedodurod.toml")]
     StorageOff,
+    #[error("this upload link is not valid")]
+    UploadRefused,
+    #[error("storage is full: {} of {} bytes used", .0.used, .0.quota)]
+    QuotaFull(QuotaState),
     #[error(transparent)]
     Db(#[from] sea_orm::DbErr),
 }

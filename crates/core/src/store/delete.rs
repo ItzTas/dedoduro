@@ -1,6 +1,7 @@
 use super::{CoreError, Store, Writer, find_record, sql};
 use crate::entity::records;
 use crate::errors;
+use crate::files;
 use crate::ids::RecordId;
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use serde::{Deserialize, Serialize};
@@ -250,6 +251,19 @@ pub(super) async fn lock(txn: &DatabaseTransaction, scope: &Scope) -> Result<(),
 }
 
 pub(super) async fn delete(writer: &mut Writer, plan: &DeletePlan) -> Result<(), CoreError> {
+    let prefixes = column(
+        &writer.txn,
+        &format!(
+            "{MEMBERS} SELECT r.id FROM records r JOIN s ON s.id = r.id WHERE r.kind = 'file'"
+        ),
+        vec![members(&plan.scope.ids)],
+    )
+    .await?;
+    let prefixes: Vec<String> = prefixes
+        .into_iter()
+        .map(|record| files::record_prefix(record.into()))
+        .collect();
+    files::queue_deletion(&writer.txn, &prefixes).await?;
     for statement in [
         "DELETE FROM statuses WHERE project IN (SELECT id FROM s)",
         "DELETE FROM type_rules WHERE project IN (SELECT id FROM s)",

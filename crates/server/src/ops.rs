@@ -1,8 +1,10 @@
 use crate::auth::Principal;
+use crate::confirm::clock_time;
 use crate::mcp::params::{
     AddParams, DefineParams, EditParams, GetParams, Hook, IdParams, KindsParams, LinkParams,
-    ListParams, MoveParams, SearchParams, SetParams, View, What,
+    ListParams, MoveParams, RequestUploadParams, SearchParams, SetParams, View, What,
 };
+use crate::storage::Storage;
 use dedoduro_core::clock::Clock;
 use dedoduro_core::entity::records;
 use dedoduro_core::error::CoreError;
@@ -21,6 +23,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::sync::Arc;
 use time::OffsetDateTime;
+use url::Url;
 
 pub const NO_SESSION_RECORD: &str = "this session has no record: the folder is in no project";
 
@@ -86,6 +89,15 @@ pub fn caller(principal: &Principal, hook: &Hook, project: ProjectArg) -> CallCo
         git_remote: present(&hook.git_remote),
         project,
     }
+}
+
+fn human_bytes(bytes: u64) -> String {
+    const UNITS: [(&str, f64); 3] = [("GB", 1e9), ("MB", 1e6), ("KB", 1e3)];
+    let size = bytes as f64;
+    UNITS.iter().find(|(_, scale)| size >= *scale).map_or_else(
+        || format!("{bytes} B"),
+        |(unit, scale)| format!("{:.1} {unit}", size / scale),
+    )
 }
 
 fn needed<T>(value: Option<T>, what: &str) -> Result<T, CoreError> {
@@ -333,6 +345,36 @@ impl Ops {
             Some(name) => Kinds::Detail(self.store.kind_detail(ctx, name).await?),
             None => Kinds::List(self.store.kind_list().await?),
         })
+    }
+
+    pub async fn request_upload(
+        &self,
+        ctx: &CallContext,
+        params: RequestUploadParams,
+        storage: Option<&Storage>,
+        public_url: &Url,
+    ) -> Result<String, Fault> {
+        let storage = storage.ok_or(CoreError::StorageOff)?;
+        let ticket = self
+            .store
+            .request_upload(ctx, params.request()?, storage.quota())
+            .await?;
+        let mut text = format!(
+            "upload with: curl -T <file> '{}/upload/{}?token={}' (expires {} UTC, works once)",
+            public_url.as_str().trim_end_matches('/'),
+            ticket.id,
+            ticket.token.expose(),
+            clock_time(ticket.expires_at),
+        );
+        if ticket.quota.warn() {
+            text.push_str(&format!(
+                "\nstorage: {} of {} used ({}%)",
+                human_bytes(ticket.quota.used),
+                human_bytes(ticket.quota.quota),
+                ticket.quota.percent()
+            ));
+        }
+        Ok(text)
     }
 
     pub async fn custom_kinds(&self) -> Result<Vec<(String, String)>, CoreError> {

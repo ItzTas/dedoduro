@@ -8,9 +8,12 @@ publish = false
 name = "dedodurod_test_support"
 
 [dependencies]
+async-trait.workspace = true
 axum.workspace = true
 dedoduro-core.workspace = true
 dedoduro-test-support.workspace = true
 dedodurod.workspace = true
+futures-util.workspace = true
+object_store.workspace = true
 time.workspace = true
 tokio = { workspace = true, features = ["io-util", "sync"] }

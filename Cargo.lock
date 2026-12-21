@@ -1342,7 +1342,9 @@ dependencies = [
 name = "dedoduro-core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "dedoduro-test-support",
+ "getrandom 0.4.4",
  "globset",
  "jsonschema",
  "regex",
@@ -1405,10 +1407,13 @@ dependencies = [
 name = "dedodurod-test-support"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "dedoduro-core",
  "dedoduro-test-support",
  "dedodurod",
+ "futures-util",
+ "object_store",
  "time",
  "tokio",
 ]

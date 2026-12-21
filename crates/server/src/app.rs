@@ -7,6 +7,7 @@ use crate::ops::Ops;
 use crate::page::Refusal;
 use crate::passkey::{self, Passkeys};
 use crate::storage::Storage;
+use crate::upload;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
@@ -96,6 +97,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/static/passkey.js", get(script))
+        .merge(upload::routes())
         .merge(ceremonies)
         .merge(protect(protected, state.clone()))
         .with_state(state)

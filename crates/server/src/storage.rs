@@ -1,15 +1,25 @@
 use crate::config::StorageConfig;
 use axum::body::Bytes;
-use futures_util::{Stream, StreamExt};
+use dedoduro_core::clock::Clock;
+use dedoduro_core::error::CoreError;
+use dedoduro_core::files::{self, UPLOAD_STALE};
+use futures_util::{Stream, StreamExt, TryStreamExt};
 use object_store::aws::AmazonS3Builder;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{GetResult, ObjectStore, ObjectStoreExt, WriteMultipart};
+use sea_orm::{DatabaseConnection, TransactionTrait};
+use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
+use std::time::Duration;
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 
 const PART_CONCURRENCY: usize = 4;
+const SWEEP_EVERY: Duration = Duration::from_secs(5 * 60);
+const EXPIRE_EVERY: Duration = Duration::from_secs(60 * 60);
+const SWEEP_BATCH: u32 = 100;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -24,6 +34,7 @@ pub enum StorageError {
 #[derive(Clone)]
 pub struct Storage {
     store: Arc<dyn ObjectStore>,
+    quota: u64,
 }
 
 impl Storage {
@@ -39,13 +50,38 @@ impl Storage {
             .build()?;
         Ok(Self {
             store: Arc::new(store),
+            quota: config.quota_bytes,
         })
     }
 
     pub fn memory() -> Self {
+        Self::over(Arc::new(InMemory::new()))
+    }
+
+    pub fn over(store: Arc<dyn ObjectStore>) -> Self {
         Self {
-            store: Arc::new(InMemory::new()),
+            store,
+            quota: u64::MAX,
         }
+    }
+
+    pub fn with_quota(self, quota: u64) -> Self {
+        Self { quota, ..self }
+    }
+
+    pub fn quota(&self) -> u64 {
+        self.quota
+    }
+
+    pub async fn keys(&self) -> Result<Vec<String>, StorageError> {
+        let mut found: Vec<String> = self
+            .store
+            .list(None)
+            .map(|meta| meta.map(|meta| meta.location.to_string()))
+            .try_collect()
+            .await?;
+        found.sort();
+        Ok(found)
     }
 
     pub async fn put_stream<S, E>(
@@ -84,10 +120,12 @@ impl Storage {
 
     pub async fn delete_prefix(&self, prefix: &str) -> Result<(), StorageError> {
         let prefix = Path::from(prefix);
-        let locations = self
+        let listed = self
             .store
             .list(Some(&prefix))
-            .map(|found| found.map(|meta| meta.location))
+            .map(|found| found.map(|meta| meta.location));
+        let locations = futures_util::stream::once(std::future::ready(Ok(prefix.clone())))
+            .chain(listed)
             .boxed();
         let mut deleted = self.store.delete_stream(locations);
         while let Some(result) = deleted.next().await {
@@ -95,6 +133,67 @@ impl Storage {
         }
         Ok(())
     }
+}
+
+pub fn spawn_background(
+    database: DatabaseConnection,
+    storage: Storage,
+    clock: Clock,
+    stop: CancellationToken,
+) {
+    let sweeping = stop.clone();
+    let swept = database.clone();
+    tokio::spawn(async move {
+        every(SWEEP_EVERY, sweeping, || async {
+            if let Err(error) = sweep_once(&swept, &storage).await {
+                tracing::error!(%error, "cannot sweep the queued deletions");
+            }
+        })
+        .await;
+    });
+    tokio::spawn(async move {
+        every(EXPIRE_EVERY, stop, || async {
+            if let Err(error) = expire_once(&database, &clock).await {
+                tracing::error!(%error, "cannot expire the stale uploads");
+            }
+        })
+        .await;
+    });
+}
+
+async fn every<F, Fut>(period: Duration, stop: CancellationToken, mut pass: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let mut ticks = tokio::time::interval(period);
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            _ = ticks.tick() => pass().await,
+        }
+    }
+}
+
+pub async fn sweep_once(database: &DatabaseConnection, storage: &Storage) -> Result<(), CoreError> {
+    for key in files::due_deletions(database, SWEEP_BATCH).await? {
+        match storage.delete_prefix(&key).await {
+            Ok(()) => files::deleted(database, &key).await?,
+            Err(error) => {
+                tracing::warn!(%error, "cannot delete a queued object");
+                files::deletion_failed(database, &key, &error.to_string()).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn expire_once(database: &DatabaseConnection, clock: &Clock) -> Result<(), CoreError> {
+    let txn = database.begin().await?;
+    let keys = files::expire_uploads(&txn, clock() - UPLOAD_STALE).await?;
+    files::queue_deletion(&txn, &keys).await?;
+    txn.commit().await?;
+    Ok(())
 }
 
 async fn feed<S, E>(writer: &mut WriteMultipart, stream: S, limit: u64) -> Result<u64, StorageError>
@@ -200,6 +299,23 @@ mod tests {
         storage.delete_prefix("r1").await.unwrap();
 
         assert_eq!(keys(&storage).await, ["r10/v1"]);
+    }
+
+    #[tokio::test]
+    async fn delete_prefix_removes_an_exact_key() {
+        let storage = Storage::memory();
+        storage
+            .put_bytes("r1/v1", Bytes::from_static(b"a"))
+            .await
+            .unwrap();
+        storage
+            .put_bytes("r1/v2", Bytes::from_static(b"b"))
+            .await
+            .unwrap();
+
+        storage.delete_prefix("r1/v1").await.unwrap();
+
+        assert_eq!(keys(&storage).await, ["r1/v2"]);
     }
 
     #[tokio::test]

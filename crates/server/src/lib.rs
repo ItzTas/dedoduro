@@ -11,5 +11,6 @@ mod page;
 mod passkey;
 pub mod serve;
 pub mod storage;
+mod upload;
 
 const INTERNAL: &str = "internal error; the server log has the details";

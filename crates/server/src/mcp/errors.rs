@@ -142,6 +142,11 @@ fn explain(error: CoreError) -> String {
         CoreError::StorageOff => {
             "attachments need a [storage] section in dedodurod.toml".to_string()
         }
+        CoreError::UploadRefused => "this upload link is not valid".to_string(),
+        CoreError::QuotaFull(quota) => format!(
+            "storage is full: {} of {} bytes used; delete files to free space",
+            quota.used, quota.quota
+        ),
         CoreError::NotAvailableYet(what) => format!("{what} is not available yet"),
         CoreError::PendingNotFound(id) => format!("not found: pending action {id}"),
         CoreError::PendingExpired(id) => {

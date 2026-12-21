@@ -16,8 +16,8 @@ use dedoduro_core::pending::{Action, PendingState};
 use dedoduro_core::store::{Store, Written};
 use errors::Failure;
 use params::{
-    AddParams, DefineParams, EditParams, GetParams, Hook, HookParams, IdParams, KindsParams,
-    LinkParams, ListParams, MoveParams, SearchParams, SetParams,
+    AddParams, DefineParams, EditParams, GetParams, Hook, IdParams, KindsParams, LinkParams,
+    ListParams, MoveParams, RequestUploadParams, SearchParams, SetParams,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::{InputResponses as Answers, RequestState};
@@ -401,14 +401,14 @@ impl Diary {
     #[tool(description = descriptions::REQUEST_UPLOAD)]
     async fn request_upload(
         &self,
-        Parameters(params): Parameters<HookParams>,
+        Parameters(params): Parameters<RequestUploadParams>,
         extensions: Extensions,
     ) -> Result<String, Failure> {
-        context(&extensions, &params.hook, ProjectArg::FromContext)?;
-        if self.storage.is_none() {
-            return Err(CoreError::StorageOff.into());
-        }
-        Err(CoreError::NotAvailableYet("request_upload".to_string()).into())
+        let ctx = context(&extensions, &params.hook, params.project.clone())?;
+        Ok(self
+            .ops
+            .request_upload(&ctx, params, self.storage.as_ref(), &self.public_url)
+            .await?)
     }
 }
 

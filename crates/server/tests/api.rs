@@ -461,13 +461,18 @@ async fn adding_a_file_directly_is_unprocessable() {
 }
 
 #[tokio::test]
-async fn request_upload_is_not_a_route() {
+async fn request_upload_without_storage_is_503() {
     let Some(server) = server().await else { return };
     let api = api(&server).await;
 
-    let answer = api.post("/api/v1/request_upload", json!({})).await;
+    let answer = api
+        .post(
+            "/api/v1/request_upload",
+            json!({"project": "none", "name": "a.bin", "mime": "application/octet-stream"}),
+        )
+        .await;
 
-    assert_eq!(answer.status, 404);
+    assert_eq!(answer.status, 503);
 }
 
 #[tokio::test]
