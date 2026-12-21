@@ -9,6 +9,7 @@ mod mcp;
 mod ops;
 mod page;
 mod passkey;
+mod preview;
 pub mod serve;
 pub mod storage;
 mod upload;

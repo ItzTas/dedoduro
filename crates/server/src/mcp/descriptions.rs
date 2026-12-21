@@ -15,7 +15,7 @@ const ADD_FOOTER: &str =
 
 pub const EDIT: &str = "Add a version with what changes (path, name, title, status, type, body, data; null clears). base_version is the version you read. id current is this session's record, whose body is the handoff. An error's open and solved come from its solutions; status open on an ignored error stops ignoring it.";
 
-pub const GET: &str = "Read a record with links and comments, or one version. On a project, its panel. id current is this session's record.";
+pub const GET: &str = "Read a record with links and comments, or one version. On a project, its panel. On a file, also an image, the first 20 KB of a text file, or its name, size and download link. id current is this session's record.";
 
 pub const HISTORY: &str = "A record's versions and events.";
 

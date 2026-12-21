@@ -1,3 +1,4 @@
+mod download;
 pub(crate) mod error;
 mod session;
 
@@ -8,7 +9,7 @@ use crate::mcp::params::{
     AddParams, DefineParams, EditParams, GetParams, Hook, IdParams, KindsParams, LinkParams,
     ListParams, MoveParams, RefParam, RequestUploadParams, SearchParams, SetParams,
 };
-use crate::ops::{Fetched, Kinds, Listing, Settled, caller};
+use crate::ops::{Fetched, Kinds, Listing, Settled, caller, download_url};
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -73,6 +74,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/define", post(define))
         .route("/api/v1/report", post(report))
         .route("/api/v1/request_upload", post(request_upload))
+        .route("/files/{record}", get(download::current))
+        .route("/files/{record}/{version}", get(download::version))
         .route("/api/v1/session/start", post(session::start))
         .route("/api/v1/session/{session}/end", post(session::end))
         .route("/api/v1/session/{session}/handoff", get(session::handoff))
@@ -104,7 +107,14 @@ async fn fetch(
 ) -> Result<Response, ApiError> {
     let ctx = caller(&principal, &params.hook, ProjectArg::FromContext);
     match state.ops.get(&ctx, params).await? {
-        Fetched::Record(record) => Ok(Json(record).into_response()),
+        Fetched::Record(record) => {
+            let mut value = serde_json::to_value(&record)
+                .map_err(|error| ApiError::internal(&error, "cannot encode a record"))?;
+            if let Some(download) = download_url(&state.public_url, &record) {
+                value["download"] = Value::String(download);
+            }
+            Ok(Json(value).into_response())
+        }
         Fetched::Project { record, panel } => {
             let mut value = serde_json::to_value(&record)
                 .map_err(|error| ApiError::internal(&error, "cannot encode a record"))?;

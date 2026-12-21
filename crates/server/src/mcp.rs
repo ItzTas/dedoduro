@@ -5,7 +5,7 @@ pub(crate) mod params;
 use crate::app::AppState;
 use crate::auth::Principal;
 use crate::confirm::{clock_time, confirm_url};
-use crate::ops::{Fetched, Kinds, Listing, Ops, Settled, caller};
+use crate::ops::{Attachment, Fetched, Kinds, Listing, Ops, Settled, caller};
 use crate::storage::Storage;
 use axum::http::request::Parts;
 use dedoduro_core::error::CoreError;
@@ -250,16 +250,30 @@ impl Diary {
         &self,
         Parameters(params): Parameters<GetParams>,
         extensions: Extensions,
-    ) -> Result<String, Failure> {
+    ) -> Result<CallToolResponse, Failure> {
         let ctx = context(&extensions, &params.hook, ProjectArg::FromContext)?;
         match self.ops.get(&ctx, params).await? {
-            Fetched::Record(record) => encode(&record),
-            Fetched::Project { record, panel } => Ok(format!(
+            Fetched::Record(record) => {
+                let mut content = vec![ContentBlock::text(encode(&record)?)];
+                let shown = self
+                    .ops
+                    .attachment(&record, self.storage.as_ref(), &self.public_url)
+                    .await;
+                match shown {
+                    Some(Attachment::Image { data, mime }) => {
+                        content.push(ContentBlock::image(data, mime));
+                    }
+                    Some(Attachment::Text(text)) => content.push(ContentBlock::text(text)),
+                    None => {}
+                }
+                Ok(CallToolResult::success(content).into())
+            }
+            Fetched::Project { record, panel } => Ok(complete(format!(
                 "{}\n\nid: {}\nversion: {}",
                 render(&panel, PanelLevel::Full),
                 record.id,
                 record.version.id
-            )),
+            ))),
         }
     }
 

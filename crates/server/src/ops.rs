@@ -4,11 +4,14 @@ use crate::mcp::params::{
     AddParams, DefineParams, EditParams, GetParams, Hook, IdParams, KindsParams, LinkParams,
     ListParams, MoveParams, RequestUploadParams, SearchParams, SetParams, View, What,
 };
+use crate::preview;
 use crate::storage::Storage;
 use dedoduro_core::clock::Clock;
 use dedoduro_core::entity::records;
 use dedoduro_core::error::CoreError;
+use dedoduro_core::files::{self, MAX_FILE_BYTES};
 use dedoduro_core::ids::RecordId;
+use dedoduro_core::kinds::FileData;
 use dedoduro_core::model::{Author, CallContext, ProjectArg, Reference, Tag, VersionPatch};
 use dedoduro_core::panel::Panel;
 use dedoduro_core::report::{ReportFilter, render_markdown};
@@ -18,6 +21,7 @@ use dedoduro_core::store::{
     Defined, Definition, HistoryEntry, KindEntry, LinkChange, ListPage, ListQuery, RecordView,
     SetChange, Store, Written,
 };
+use futures_util::StreamExt;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use serde::Serialize;
 use serde_json::Value;
@@ -51,6 +55,11 @@ pub enum Fetched {
         record: Box<RecordView>,
         panel: Box<Panel>,
     },
+}
+
+pub enum Attachment {
+    Image { data: String, mime: &'static str },
+    Text(String),
 }
 
 pub enum Listing {
@@ -98,6 +107,58 @@ fn human_bytes(bytes: u64) -> String {
         || format!("{bytes} B"),
         |(unit, scale)| format!("{:.1} {unit}", size / scale),
     )
+}
+
+pub fn download_url(public_url: &Url, record: &RecordView) -> Option<String> {
+    if record.kind != "file" {
+        return None;
+    }
+    Some(format!(
+        "{}/files/{}/{}",
+        public_url.as_str().trim_end_matches('/'),
+        record.id,
+        record.version.id
+    ))
+}
+
+async fn read_head(storage: &Storage, key: &str, limit: usize) -> Option<Vec<u8>> {
+    let mut chunks = match storage.get(key).await {
+        Ok(found) => found.into_stream(),
+        Err(error) => {
+            tracing::warn!(%error, "cannot read an attachment");
+            return None;
+        }
+    };
+    let mut head = Vec::new();
+    while head.len() <= limit {
+        let Some(chunk) = chunks.next().await else {
+            break;
+        };
+        match chunk {
+            Ok(chunk) => head.extend_from_slice(&chunk),
+            Err(error) => {
+                tracing::warn!(%error, "cannot read an attachment");
+                return None;
+            }
+        }
+    }
+    Some(head)
+}
+
+async fn shown_image(bytes: Vec<u8>, mime: String) -> Option<Attachment> {
+    let prepared = tokio::task::spawn_blocking(move || preview::image(&bytes, &mime))
+        .await
+        .ok()?;
+    match prepared {
+        Ok(image) => Some(Attachment::Image {
+            data: preview::encode(&image.data),
+            mime: image.mime,
+        }),
+        Err(error) => {
+            tracing::info!(%error, "an image attachment cannot be shown, answering with the link");
+            None
+        }
+    }
 }
 
 fn needed<T>(value: Option<T>, what: &str) -> Result<T, CoreError> {
@@ -172,6 +233,45 @@ impl Ops {
         }
         let panel = Box::new(self.store.panel(id, ctx.author.session.as_deref()).await?);
         Ok(Fetched::Project { record, panel })
+    }
+
+    pub async fn attachment(
+        &self,
+        record: &RecordView,
+        storage: Option<&Storage>,
+        public_url: &Url,
+    ) -> Option<Attachment> {
+        let url = download_url(public_url, record)?;
+        let data: FileData = serde_json::from_value(record.version.data.clone()).ok()?;
+        let name = record.version.name.clone().unwrap_or_default();
+        let link = format!(
+            "{name}, {}, download: {url} (send the header from dedo auth header)",
+            human_bytes(data.size)
+        );
+        let Some(storage) = storage else {
+            return Some(Attachment::Text(link));
+        };
+        if data.mime.to_ascii_lowercase().starts_with("image/") {
+            let bytes = read_head(storage, &data.key, MAX_FILE_BYTES as usize).await;
+            if let Some(shown) = shown_image(bytes?, data.mime.clone()).await {
+                return Some(shown);
+            }
+            return Some(Attachment::Text(link));
+        }
+        if !files::is_text(&data.mime, &name) {
+            return Some(Attachment::Text(link));
+        }
+        let Some(head) = read_head(storage, &data.key, preview::TEXT_PREVIEW_BYTES).await else {
+            return Some(Attachment::Text(link));
+        };
+        let shown = preview::text(&head);
+        if shown.cut {
+            return Some(Attachment::Text(format!(
+                "{}\n... cut at 20 KB, the rest: {url}",
+                shown.text
+            )));
+        }
+        Some(Attachment::Text(format!("{}\n{link}", shown.text)))
     }
 
     pub async fn history(
