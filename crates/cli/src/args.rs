@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(name = "dedo", version, about = "The dedoduro diary from the terminal")]
@@ -43,6 +44,10 @@ pub enum Command {
     Confirm {
         id: String,
     },
+    Test {
+        #[command(subcommand)]
+        command: TestCommand,
+    },
     Hook {
         #[command(subcommand)]
         agent: HookAgent,
@@ -54,6 +59,23 @@ pub enum AuthCommand {
     Header {
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum TestCommand {
+    Import {
+        report: PathBuf,
+        #[arg(long)]
+        command: Option<String>,
+        #[arg(long)]
+        environment: Option<String>,
+        #[arg(long)]
+        executes: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
     },
 }
 

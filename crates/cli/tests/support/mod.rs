@@ -4,6 +4,7 @@ use dedoduro_core::migration::migrate;
 use dedoduro_test_support::TestDb;
 use dedodurod::admin;
 use dedodurod::app::{AppState, router};
+use dedodurod::storage::Storage;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::fs;
@@ -141,11 +142,10 @@ pub fn server() -> Option<Server> {
         migrate(db.connection()).await.unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let app = router(AppState::new(
-            clock.clone(),
-            db.connection().clone(),
-            url.parse().unwrap(),
-        ));
+        let app = router(
+            AppState::new(clock.clone(), db.connection().clone(), url.parse().unwrap())
+                .with_storage(Some(Storage::memory())),
+        );
         tokio::spawn(async move { axum::serve(listener, app).await });
         let token = admin::create_token(db.connection(), &clock, "laptop")
             .await

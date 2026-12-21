@@ -124,20 +124,28 @@ impl Client {
         self.send(self.http.post(url).json(body))
     }
 
-    fn send(&self, request: RequestBuilder) -> Result<Reply, ClientError> {
-        let response = request
-            .bearer_auth(self.token.expose())
-            .send()
-            .map_err(ClientError::Unreachable)?;
-        let status = response.status();
-        let body = response.text().map_err(ClientError::Unreachable)?;
-        if status.is_success() {
-            return Ok(Reply { body });
-        }
-        Err(ClientError::Refused {
-            message: envelope_message(&body).unwrap_or_else(|| status.to_string()),
-        })
+    pub fn put_to(&self, url: &str, body: Vec<u8>) -> Result<Reply, ClientError> {
+        let url = Url::parse(url).map_err(|_| {
+            ClientError::Unreadable("the upload address is not a valid URL".to_owned())
+        })?;
+        read(self.http.put(url).body(body))
     }
+
+    fn send(&self, request: RequestBuilder) -> Result<Reply, ClientError> {
+        read(request.bearer_auth(self.token.expose()))
+    }
+}
+
+fn read(request: RequestBuilder) -> Result<Reply, ClientError> {
+    let response = request.send().map_err(ClientError::Unreachable)?;
+    let status = response.status();
+    let body = response.text().map_err(ClientError::Unreachable)?;
+    if status.is_success() {
+        return Ok(Reply { body });
+    }
+    Err(ClientError::Refused {
+        message: envelope_message(&body).unwrap_or_else(|| status.to_string()),
+    })
 }
 
 pub fn endpoint(base: &Url, segments: &[&str], query: &[(&str, &str)]) -> Result<Url, ClientError> {

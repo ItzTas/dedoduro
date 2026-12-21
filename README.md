@@ -139,6 +139,38 @@ Back up the SeaweedFS volume together with the database. The database dump holds
 the bytes exist only in the bucket, so the volume belongs in the same restic backup (Backrest) as
 the dump.
 
+## Test runs and JUnit import
+
+A `test_run` record keeps one run of a test suite: its result, counts and the cases that failed.
+An agent can write one by hand (`mode: manual`, with every case it checked), or hand over a JUnit
+XML report and let the server fill it in. Importing needs the `[storage]` section from the
+previous chapter, because the report is uploaded first.
+
+From a terminal, run your tests with a JUnit report (for nextest, add `[profile.ci.junit]` with
+`path = "junit.xml"` to `.config/nextest.toml`) and import it from the project's folder:
+
+```sh
+cargo nextest run --profile ci
+dedo test import target/nextest/ci/junit.xml --command "cargo nextest run" --environment ci
+```
+
+`dedo test import` prints a line such as `test run <id>: failed (3 failed, 120 passed, 2
+skipped)`. Options: `--executes <id>` links the run to the procedure it executed, `--project`
+picks a project other than the one the folder belongs to, and `--title` replaces the default
+`<command or file name> on <environment or local>`. The XML is kept as a `file` record under
+`test-runs/`, linked to the run with `attached_to`, and secrets in it are redacted like any other
+text attachment.
+
+An agent does the same in two calls: `request_upload` with `mime: application/xml`, send the
+report to the URL, then `add` with `kind: test_run` and `junit: <upload id>`. Fields sent in
+`data` (such as `command` or `environment`) win over what the import found. The import reads
+`failure` and `error` elements as failed cases and `skipped` as skipped. Only failed cases are
+stored, named `<classname>::<name>`, and a timestamp without an offset is read as UTC. nextest,
+pytest, vitest and Playwright reports are covered by tests.
+
+Over the HTTP API, `POST /api/v1/request_upload` answers JSON with `upload`, `url`, `expires_at`,
+`quota` and `text` (the same line the MCP tool answers).
+
 ## Confirming deletes
 
 Deleting a record, unfreezing one and revoking a token all need your confirmation. The agent's

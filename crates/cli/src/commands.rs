@@ -1,4 +1,6 @@
-use crate::args::{AuthCommand, ClaudeCodeEvent, Command, HookAgent, TokenCommand};
+mod test_import;
+
+use crate::args::{AuthCommand, ClaudeCodeEvent, Command, HookAgent, TestCommand, TokenCommand};
 use crate::client::{Client, Connection, endpoint};
 use crate::config::Config;
 use crate::hook::{Place, claude_code};
@@ -74,6 +76,28 @@ pub fn execute(command: Command, context: &Context, streams: &mut Streams) -> an
             command: TokenCommand::Revoke { label },
         } => token_revoke(context, streams, &label),
         Command::Confirm { id } => confirm(context, streams, &id),
+        Command::Test {
+            command:
+                TestCommand::Import {
+                    report,
+                    command,
+                    environment,
+                    executes,
+                    project,
+                    title,
+                },
+        } => test_import::run(
+            context,
+            streams,
+            test_import::Import {
+                report,
+                command,
+                environment,
+                executes,
+                project,
+                title,
+            },
+        ),
         Command::Hook { .. } => unreachable!("hooks are run before commands"),
     }
 }
