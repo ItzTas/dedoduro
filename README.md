@@ -100,6 +100,45 @@ curl -H "$(dedo auth header)" -H 'Content-Type: application/json' \
   http://127.0.0.1:8080/api/v1/add
 ```
 
+## Attachments
+
+An attachment is a `file` record. Its bytes live in an S3-compatible store (SeaweedFS in the
+compose files), and the record keeps the key, MIME type and size. Attachments need a `[storage]`
+section in the server config; without it, `request_upload` answers 503.
+
+```toml
+[storage]
+endpoint = "http://127.0.0.1:8333"
+bucket = "dedoduro"
+region = "us-east-1"
+access_key_id_file = "/path/to/access/key"
+secret_access_key_file = "/path/to/secret/key"
+quota_bytes = 3000000000
+```
+
+Only `endpoint` is required. `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` in the environment work
+instead of the two key files. `quota_bytes` caps the total size of all attachments (3 GB by
+default); a single file is limited to 50 MB. Past 80% of the quota the `request_upload` answer
+carries a warning, and at 100% it refuses new uploads. `deploy/compose.example.yaml` shows a
+SeaweedFS service next to the server.
+
+To attach a file, the agent calls `request_upload` and gets a one-time URL that works for 15
+minutes. The file goes through the server, so the bucket is never exposed:
+
+```sh
+curl -T screenshot.png 'https://<your-host>/upload/<id>?token=<token>'
+```
+
+Text files are scanned for secrets before they are stored. When the agent reads a file with `get`,
+an image comes back as an image (scaled to at most 2576 px on the long edge and 5 MB), a text file
+as its first 20 KB, and anything else as its name, size and a download link. Download with
+`curl -H "$(dedo auth header)" -OJ <link>`; `GET /files/<record>` serves the current version and
+`GET /files/<record>/<version>` an older one.
+
+Back up the SeaweedFS volume together with the database. The database dump holds the records, but
+the bytes exist only in the bucket, so the volume belongs in the same restic backup (Backrest) as
+the dump.
+
 ## Confirming deletes
 
 Deleting a record, unfreezing one and revoking a token all need your confirmation. The agent's
