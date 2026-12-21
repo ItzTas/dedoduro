@@ -2,6 +2,7 @@ use crate::error::CoreError;
 use crate::ids::RecordId;
 use crate::kinds::{TaskData, Who};
 use crate::model::Category;
+use crate::reminders;
 use crate::store::{Store, sql};
 use crate::test_runs::{self, RunResult, RunSummary};
 use sea_orm::{ConnectionTrait, DbErr, FromQueryResult};
@@ -84,6 +85,18 @@ pub struct KindCounts {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct DueReminders {
+    pub for_agents: Limited<String>,
+    pub for_owner: u32,
+}
+
+impl DueReminders {
+    fn total(&self) -> u32 {
+        self.for_agents.total().saturating_add(self.for_owner)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Panel {
     pub project: String,
     pub status: Option<String>,
@@ -98,6 +111,7 @@ pub struct Panel {
     pub counts: Vec<KindCounts>,
     pub latest_run: Option<RunSummary>,
     pub flaky: Limited<String>,
+    pub due_reminders: DueReminders,
     pub attention: u32,
 }
 
@@ -192,7 +206,11 @@ impl Store {
         let failed_run = latest_run
             .as_ref()
             .is_some_and(|run| run.result == Some(RunResult::Failed));
-        let attention = tasks.attention + size(errors.len()) + u32::from(failed_run);
+        let due_reminders = self.due_reminders(project, now).await?;
+        let attention = tasks.attention
+            + size(errors.len())
+            + u32::from(failed_run)
+            + due_reminders.for_agents.total();
         Ok(Panel {
             project: head.title.unwrap_or_default(),
             status: head.status,
@@ -217,7 +235,23 @@ impl Store {
                     })
                     .collect(),
             ),
+            due_reminders,
             attention,
+        })
+    }
+
+    async fn due_reminders(
+        &self,
+        project: RecordId,
+        now: OffsetDateTime,
+    ) -> Result<DueReminders, CoreError> {
+        let due = reminders::due(&self.db, Some(project), now).await?;
+        let (owner, agents): (Vec<_>, Vec<_>) = due
+            .into_iter()
+            .partition(|reminder| reminder.who == Who::Owner);
+        Ok(DueReminders {
+            for_agents: Limited::new(agents.into_iter().map(|reminder| reminder.title).collect()),
+            for_owner: size(owner.len()),
         })
     }
 
@@ -501,11 +535,12 @@ fn short(panel: &Panel) -> String {
     .map(|(label, total)| format!("{label}: {total}"))
     .collect();
     let counts = (!counts.is_empty()).then(|| capitalise(&counts.join(", ")));
+    let reminders = short_reminders(&panel.due_reminders);
     let last_run = panel
         .latest_run
         .as_ref()
         .map(|run| format!("Last test run: {}", run.outcome()));
-    let text = [Some(status), handoff, counts, last_run]
+    let text = [Some(status), handoff, counts, reminders, last_run]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -518,6 +553,21 @@ fn short(panel: &Panel) -> String {
         .take(SHORT_LIMIT - HINT.chars().count())
         .collect();
     format!("{}{HINT}", keep.trim_end())
+}
+
+fn short_reminders(due: &DueReminders) -> Option<String> {
+    if due.total() == 0 {
+        return None;
+    }
+    let head = format!(
+        "Due reminders: {} ({} for you)",
+        due.total(),
+        due.for_agents.total()
+    );
+    if due.for_agents.items.is_empty() {
+        return Some(head);
+    }
+    Some(format!("{head}: {}", due.for_agents.items.join(", ")))
 }
 
 fn capitalise(text: &str) -> String {
@@ -562,6 +612,16 @@ fn full(panel: &Panel) -> String {
     titles(&mut out, "Waiting on owner", &panel.waiting_on_owner);
     titles(&mut out, "Open errors", &panel.open_errors);
     titles(&mut out, "Flaky tests", &panel.flaky);
+    let mut reminders = panel.due_reminders.for_agents.items.clone();
+    if panel.due_reminders.for_owner > 0 {
+        reminders.push(format!("{} for the owner", panel.due_reminders.for_owner));
+    }
+    section(
+        &mut out,
+        &format!("Due reminders ({})", panel.due_reminders.total()),
+        reminders,
+        panel.due_reminders.for_agents.more,
+    );
     section(
         &mut out,
         "Test runs",

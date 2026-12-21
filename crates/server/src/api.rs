@@ -1,5 +1,6 @@
 mod download;
 pub(crate) mod error;
+mod notify;
 mod session;
 
 use crate::app::AppState;
@@ -80,6 +81,9 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/session/{session}/end", post(session::end))
         .route("/api/v1/session/{session}/handoff", get(session::handoff))
         .route("/api/v1/panel", get(session::panel))
+        .route("/api/v1/notify/schedule", get(notify::schedule))
+        .route("/api/v1/notify/delivered", post(notify::delivered))
+        .route("/api/v1/reminders/due", get(notify::due))
 }
 
 async fn add(

@@ -1,6 +1,7 @@
 use crate::error::CoreError;
 use crate::model::Reference;
 use crate::redact::Redactor;
+use crate::schedule::Anchor;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -188,14 +189,33 @@ pub struct TestRunData {
     pub cases: Vec<Case>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Repeat {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReminderData {
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: OffsetDateTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<Repeat>,
+    pub who: Who,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<Anchor>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmptyData {}
 
 pub type SolutionData = EmptyData;
 pub type DocumentData = EmptyData;
-
-pub const UNAVAILABLE: [&str; 1] = ["reminder"];
 
 fn typed<T: DeserializeOwned + Serialize>(data: &Value) -> Result<Value, String> {
     let parsed: T = serde_json::from_value(data.clone()).map_err(|error| error.to_string())?;
@@ -232,6 +252,10 @@ fn builtin_fields(name: &str) -> Option<&'static str> {
         (
             "test_run",
             "mode (automated or manual; required), result (passed, failed or partial; set when the run finishes), command, environment, started_at (RFC 3339 time; default now), finished_at (RFC 3339 time; set when the run finishes), counts ({passed, failed, skipped}; computed from cases when omitted), cases (list of {name, result: passed, failed or skipped, message, refs}; an automated run keeps only its failed cases)",
+        ),
+        (
+            "reminder",
+            "at (RFC 3339 time; required; kept to whole seconds), repeat (daily, weekly, monthly or yearly; optional), who (owner, agent or anyone; default owner); anchor is set by the server (edit may send back the stored one). Snoozing keeps the schedule; to change when a repeating reminder recurs, drop it and add a new one",
         ),
         ("solution", NONE),
         ("document", NONE),
@@ -311,6 +335,15 @@ fn with_defaults(name: &str, data: &mut Value, now: OffsetDateTime) -> Result<()
             .or_insert_with(|| Value::String("anyone".to_string()));
         return Ok(());
     }
+    if name == "reminder" {
+        let Some(object) = data.as_object_mut() else {
+            return Ok(());
+        };
+        object
+            .entry("who")
+            .or_insert_with(|| Value::String("owner".to_string()));
+        return Ok(());
+    }
     if name == "log" {
         return with_log_defaults(data, now);
     }
@@ -320,8 +353,21 @@ fn with_defaults(name: &str, data: &mut Value, now: OffsetDateTime) -> Result<()
     Ok(())
 }
 
+fn typed_reminder(data: &Value) -> Result<Value, String> {
+    let mut parsed: ReminderData =
+        serde_json::from_value(data.clone()).map_err(|error| error.to_string())?;
+    parsed.at = parsed
+        .at
+        .replace_nanosecond(0)
+        .map_err(|error| error.to_string())?
+        .checked_to_offset(time::UtcOffset::UTC)
+        .ok_or_else(|| "at is out of range".to_string())?;
+    serde_json::to_value(parsed).map_err(|error| error.to_string())
+}
+
 fn validate_builtin(name: &str, data: &Value) -> Result<Value, String> {
     match name {
+        "reminder" => typed_reminder(data),
         "log" => typed::<LogData>(data),
         "error" => typed::<ErrorData>(data),
         "task" => typed::<TaskData>(data),
@@ -363,9 +409,6 @@ pub fn validate(kind: &KindDef, data: &Value, now: OffsetDateTime) -> Result<Val
 }
 
 pub fn check(kind: &KindDef, data: &Value, now: OffsetDateTime) -> Result<Value, CoreError> {
-    if kind.builtin && UNAVAILABLE.contains(&kind.name.as_str()) {
-        return Err(CoreError::NotAvailableYet(kind.name.clone()));
-    }
     Ok(validate(kind, data, now)?)
 }
 
@@ -449,11 +492,29 @@ mod tests {
     }
 
     #[test]
-    fn reminder_is_not_available_yet() {
-        let refused = check(&builtin("reminder"), &json!({}), NOW).unwrap_err();
+    fn reminder_requires_at_and_defaults_who() {
+        let rejected = validate(&builtin("reminder"), &json!({}), NOW).unwrap_err();
+        let accepted = validate(
+            &builtin("reminder"),
+            &json!({"at": "2027-01-10T06:00:00.9-03:00"}),
+            NOW,
+        )
+        .unwrap();
 
-        assert!(matches!(refused, CoreError::NotAvailableYet(kind) if kind == "reminder"));
-        assert!(check(&builtin("note"), &json!({}), NOW).is_ok());
+        assert!(rejected.errors[0].contains("at"));
+        assert_eq!(
+            accepted,
+            json!({"at": "2027-01-10T09:00:00Z", "who": "owner"})
+        );
+    }
+
+    #[test]
+    fn reminder_at_out_of_range_is_refused() {
+        let data = json!({"at": "9999-12-31T23:30:00-01:00"});
+
+        let rejected = validate(&builtin("reminder"), &data, NOW).unwrap_err();
+
+        assert!(rejected.errors[0].contains("at is out of range"));
     }
 
     #[test]

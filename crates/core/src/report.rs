@@ -2,6 +2,7 @@ use crate::error::CoreError;
 use crate::ids::RecordId;
 use crate::model::{Category, Reference, Tag};
 use crate::panel::project_title;
+use crate::reminders::COMPLETED_ACTION;
 use crate::store::{Query, Store, sql};
 use crate::test_runs::{RunSummary, summarise};
 use sea_orm::FromQueryResult;
@@ -44,6 +45,7 @@ pub struct Report {
     pub errors_solved: Vec<ReportItem>,
     pub decisions: Vec<ReportItem>,
     pub tasks_done: Vec<ReportItem>,
+    pub reminders_done: Vec<ReportItem>,
     pub test_runs: Vec<RunSummary>,
 }
 
@@ -127,8 +129,32 @@ impl Store {
             errors_solved: items(self.reached(&period, "error", Category::Done).await?),
             decisions: items(self.created(&period, "document", Some("decision")).await?),
             tasks_done: items(self.reached(&period, "task", Category::Done).await?),
+            reminders_done: self.reminders_done(&period).await?,
             test_runs: self.runs(&period).await?,
         })
+    }
+
+    async fn reminders_done(&self, period: &Period<'_>) -> Result<Vec<ReportItem>, CoreError> {
+        let mut rows = self.reached(period, "reminder", Category::Done).await?;
+        rows.extend(self.occurrences_completed(period).await?);
+        rows.sort_by_key(|row| (row.at, row.id));
+        Ok(items(rows))
+    }
+
+    async fn occurrences_completed(&self, period: &Period<'_>) -> Result<Vec<Row>, CoreError> {
+        let mut query = period.query("reminder");
+        query.filter("e.action = {}", COMPLETED_ACTION.to_string());
+        query.filter("e.at >= {}", period.since);
+        query.filter("e.at < {}", period.until);
+        let statement = format!(
+            "SELECT r.id, COALESCE(c.title, c.name) AS title, e.at, '' AS body
+             {FROM} JOIN events e ON e.record_id = r.id
+             WHERE {} ORDER BY e.at, r.id",
+            query.sql()
+        );
+        Ok(Row::find_by_statement(sql(&statement, query.values))
+            .all(&self.db)
+            .await?)
     }
 
     async fn runs(&self, period: &Period<'_>) -> Result<Vec<RunSummary>, CoreError> {
@@ -216,6 +242,7 @@ impl Report {
             && self.errors_solved.is_empty()
             && self.decisions.is_empty()
             && self.tasks_done.is_empty()
+            && self.reminders_done.is_empty()
             && self.test_runs.is_empty()
     }
 }
@@ -265,6 +292,7 @@ pub fn render_markdown(report: &Report) -> String {
     list(&mut out, "Errors solved", &report.errors_solved);
     list(&mut out, "Decisions", &report.decisions);
     list(&mut out, "Tasks done", &report.tasks_done);
+    list(&mut out, "Reminders done", &report.reminders_done);
     if !report.test_runs.is_empty() {
         out.push_str("\n## Test runs\n");
     }

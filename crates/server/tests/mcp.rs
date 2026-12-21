@@ -1,6 +1,6 @@
 use dedoduro_core::ids::RecordId;
 use dedoduro_core::panel::{PanelLevel, render};
-use dedoduro_core::store::Store;
+use dedoduro_core::store::{Store, StoreConfig};
 use dedodurod_test_support::{TestServer, server};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ProtocolVersion};
 use rmcp::service::{
@@ -466,7 +466,11 @@ async fn get_project_returns_panel() {
     let client = client(&server).await;
     let project = add_project(&client, "alpha", "~/Workspace/alpha").await;
     let now = server.now();
-    let store = Store::new(server.db.connection().clone(), Arc::new(move || now));
+    let store = Store::new(
+        server.db.connection().clone(),
+        Arc::new(move || now),
+        StoreConfig::default(),
+    );
     let panel = store
         .panel(project.parse().unwrap(), Some("session-1"))
         .await
@@ -645,18 +649,30 @@ async fn report_view_refuses_list_only_fields() {
 }
 
 #[tokio::test]
-async fn unfinished_features_answer_not_available_yet() {
+async fn editing_a_repeating_reminder_to_done_answers_its_next_date() {
     let Some(server) = server().await else { return };
     let client = client(&server).await;
-
-    let answer = refused(
+    let added = ok(
         &client,
         "add",
-        json!({"kind": "reminder", "project": "none", "title": "check CI"}),
+        json!({
+            "kind": "reminder", "project": "none", "title": "check the backup",
+            "data": {"at": "2026-12-10T09:00:00Z", "repeat": "monthly"}
+        }),
     )
     .await;
 
-    assert!(answer.contains("not available yet"), "{answer}");
+    let edited = ok(
+        &client,
+        "edit",
+        json!({
+            "id": field(&added, "id"), "base_version": field(&added, "version"),
+            "status": "done"
+        }),
+    )
+    .await;
+
+    assert_eq!(field(&edited, "next"), "2027-01-10 09:00");
 }
 
 #[tokio::test]
@@ -748,14 +764,8 @@ async fn kinds_lists_kinds_and_describes_one() {
         all.contains("task: Work that must outlive the session"),
         "{all}"
     );
-    let reminder = all
-        .lines()
-        .find(|line| line.starts_with("reminder: "))
-        .unwrap();
-    assert!(reminder.ends_with("(not available yet)"), "{reminder}");
-    let file = all.lines().find(|line| line.starts_with("file: ")).unwrap();
-    assert!(!file.ends_with("(not available yet)"), "{file}");
-    assert!(!all.contains("note: A free-form note (not"), "{all}");
+    assert!(all.contains("\nreminder: "), "{all}");
+    assert!(all.contains("\nfile: "), "{all}");
     assert!(task["fields"].as_str().unwrap().contains("priority"));
     let statuses: Vec<&str> = task["statuses"]
         .as_array()

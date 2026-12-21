@@ -1,3 +1,4 @@
+use dedoduro_core::schedule::TimeZone;
 use dedoduro_core::secret::Secret;
 use serde::Deserialize;
 use std::fs;
@@ -7,6 +8,7 @@ use thiserror::Error;
 use url::Url;
 
 const DEFAULT_BIND: &str = "0.0.0.0:8080";
+const DEFAULT_TIME_ZONE: &str = "UTC";
 const DEFAULT_BUCKET: &str = "dedoduro";
 const DEFAULT_REGION: &str = "us-east-1";
 const DEFAULT_QUOTA_BYTES: u64 = 3_000_000_000;
@@ -15,6 +17,7 @@ pub struct Config {
     pub bind: SocketAddr,
     pub public_url: Url,
     pub database_url: Secret,
+    pub time_zone: TimeZone,
     pub storage: Option<StorageConfig>,
 }
 
@@ -54,6 +57,8 @@ pub enum ConfigError {
     },
     #[error("the database URL given by {origin} is not a valid URL")]
     InvalidDatabaseUrl { origin: &'static str },
+    #[error("`time_zone` is not a known IANA time zone: {0:?}")]
+    UnknownTimeZone(String),
     #[error("missing required key `endpoint` in [storage]")]
     MissingStorageEndpoint,
     #[error("`endpoint` in [storage] is not a valid URL")]
@@ -79,6 +84,7 @@ struct RawConfig {
     bind: Option<String>,
     public_url: Option<String>,
     database_url_file: Option<PathBuf>,
+    time_zone: Option<String>,
     storage: Option<RawStorage>,
 }
 
@@ -109,6 +115,9 @@ impl Config {
         let public_url = raw.public_url.ok_or(ConfigError::MissingPublicUrl)?;
         let public_url = Url::parse(&public_url).map_err(|_| ConfigError::InvalidPublicUrl)?;
         let database_url = database_url(env, raw.database_url_file.as_deref())?;
+        let zone = raw.time_zone.as_deref().unwrap_or(DEFAULT_TIME_ZONE);
+        let time_zone =
+            TimeZone::get(zone).map_err(|_| ConfigError::UnknownTimeZone(zone.to_string()))?;
         let storage = raw
             .storage
             .map(|raw| storage_config(raw, env))
@@ -117,6 +126,7 @@ impl Config {
             bind,
             public_url,
             database_url,
+            time_zone,
             storage,
         })
     }
@@ -365,6 +375,37 @@ mod tests {
         assert_eq!(storage.bucket, "dedoduro");
         assert_eq!(storage.region, "us-east-1");
         assert_eq!(storage.quota_bytes, 3_000_000_000);
+    }
+
+    #[test]
+    fn time_zone_defaults_to_utc_and_reads_the_key() {
+        let dir = Dir::new();
+        let plain = dir.write("plain.toml", "public_url = \"https://diary.example\"\n");
+        let zoned = dir.write(
+            "zoned.toml",
+            "public_url = \"https://diary.example\"\ntime_zone = \"America/Sao_Paulo\"\n",
+        );
+
+        let default = Config::load(&plain, &env_of(&[DB])).unwrap();
+        let named = Config::load(&zoned, &env_of(&[DB])).unwrap();
+
+        assert_eq!(default.time_zone, TimeZone::default());
+        assert_eq!(named.time_zone, TimeZone::get("America/Sao_Paulo").unwrap());
+    }
+
+    #[test]
+    fn unknown_time_zone_is_named() {
+        let dir = Dir::new();
+        let config_file = dir.write(
+            "dedodurod.toml",
+            "public_url = \"https://diary.example\"\ntime_zone = \"Mars/Olympus\"\n",
+        );
+
+        let error = Config::load(&config_file, &env_of(&[DB])).err().unwrap();
+
+        let text = error.to_string();
+        assert!(text.contains("time_zone"), "{text}");
+        assert!(text.contains("Mars/Olympus"), "{text}");
     }
 
     #[test]

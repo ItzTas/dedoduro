@@ -12,7 +12,7 @@ use dedoduro_core::errors::{
 use dedoduro_core::ids::{RecordId, TokenId};
 use dedoduro_core::migration::migrate;
 use dedoduro_core::model::{Author, CallContext, Category, NewRecord, ProjectArg, VersionPatch};
-use dedoduro_core::store::{Definition, LinkChange, SetChange, Store, Written};
+use dedoduro_core::store::{Definition, LinkChange, SetChange, Store, StoreConfig, Written};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
 use support::TestDb;
@@ -31,7 +31,11 @@ fn ticking_clock() -> Clock {
 async fn setup() -> Option<(TestDb, Store)> {
     let db = support::database().await?;
     migrate(db.connection()).await.unwrap();
-    let store = Store::new(db.connection().clone(), ticking_clock());
+    let store = Store::new(
+        db.connection().clone(),
+        ticking_clock(),
+        StoreConfig::default(),
+    );
     Some((db, store))
 }
 

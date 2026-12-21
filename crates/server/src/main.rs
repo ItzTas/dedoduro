@@ -146,7 +146,9 @@ async fn serve() -> anyhow::Result<()> {
         .map(Storage::s3)
         .transpose()
         .context("cannot set up the object storage")?;
-    let state = AppState::new(system_clock(), database, config.public_url).with_storage(storage);
+    let state = AppState::new(system_clock(), database, config.public_url)
+        .with_time_zone(config.time_zone)
+        .with_storage(storage);
     serve_then_drain(listener, state, shutdown_signal(), DRAIN_TIME)
         .await
         .context("the server stopped")

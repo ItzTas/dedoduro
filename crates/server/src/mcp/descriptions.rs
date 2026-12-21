@@ -4,6 +4,7 @@ const ADD_KINDS: &str = "Create a record; answers its id and version. kind is on
 - error: a problem hit; data message, cause. A near duplicate is refused: link a log with seen_again, or pass distinct: true
 - solution: a fix; link solves to the error; status works, workaround or failed
 - task: work that outlives the session; data due_at, priority, who
+- reminder: bring something back up at a time; data at (RFC 3339, required), repeat (daily|weekly|monthly|yearly), who (owner|agent|anyone); status done on a repeating one moves at to the next date and answers next; link reminds_about to any record
 - document: page, plan or decision, with path and name
 - test_run: a test run; data mode (automated|manual), command, cases; link executes to its procedure. junit: id of an uploaded JUnit XML (request_upload, mime application/xml) fills the counts and failed cases
 - session: one agent session; its body is the handoff
@@ -14,7 +15,7 @@ const ADD_KINDS: &str = "Create a record; answers its id and version. kind is on
 const ADD_FOOTER: &str =
     "kinds(name) lists every field. project: name, id or none (default: from the folder).";
 
-pub const EDIT: &str = "Add a version with what changes (path, name, title, status, type, body, data; null clears). base_version is the version you read. id current is this session's record, whose body is the handoff. An error's open and solved come from its solutions; status open on an ignored error stops ignoring it.";
+pub const EDIT: &str = "Add a version with what changes (path, name, title, status, type, body, data; null clears). To snooze a reminder, edit it with its current data and the new at. base_version is the version you read. id current is this session's record, whose body is the handoff. An error's open and solved come from its solutions; status open on an ignored error stops ignoring it.";
 
 pub const GET: &str = "Read a record with links and comments, or one version. On a project, its panel. On a file, also an image, the first 20 KB of a text file, or its name, size and download link. id current is this session's record.";
 

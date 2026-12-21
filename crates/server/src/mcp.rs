@@ -83,6 +83,9 @@ fn written(written: &Written) -> String {
     if !written.redacted.is_empty() {
         text.push_str(&format!("\nredacted: {}", written.redacted.join(", ")));
     }
+    if let Some(next) = &written.next {
+        text.push_str(&format!("\nnext: {next}"));
+    }
     text
 }
 
@@ -379,14 +382,7 @@ impl Diary {
             Kinds::Detail(detail) => encode(&detail),
             Kinds::List(entries) => Ok(entries
                 .into_iter()
-                .map(|entry| {
-                    let note = if entry.available {
-                        ""
-                    } else {
-                        " (not available yet)"
-                    };
-                    format!("{}: {}{note}", entry.name, entry.summary)
-                })
+                .map(|entry| format!("{}: {}", entry.name, entry.summary))
                 .collect::<Vec<_>>()
                 .join("\n")),
         }

@@ -10,7 +10,7 @@ use dedoduro_core::model::{
     Author, CallContext, Category, NewRecord, ProjectArg, Tag, VersionPatch,
 };
 use dedoduro_core::search::{Hit, SearchQuery};
-use dedoduro_core::store::{LinkChange, Store};
+use dedoduro_core::store::{LinkChange, Store, StoreConfig};
 use serde_json::{Value, json};
 use support::TestDb;
 use time::macros::datetime;
@@ -26,7 +26,11 @@ fn ticking_clock() -> Clock {
 async fn setup() -> Option<(TestDb, Store)> {
     let db = support::database().await?;
     migrate(db.connection()).await.unwrap();
-    let store = Store::new(db.connection().clone(), ticking_clock());
+    let store = Store::new(
+        db.connection().clone(),
+        ticking_clock(),
+        StoreConfig::default(),
+    );
     Some((db, store))
 }
 

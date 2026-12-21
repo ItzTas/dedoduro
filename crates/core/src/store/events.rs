@@ -18,6 +18,15 @@ pub(super) async fn record(
     action: &str,
     old: Value,
 ) -> Result<(), CoreError> {
+    record_detail(writer, record, action, json!({ "old": old })).await
+}
+
+pub(super) async fn record_detail(
+    writer: &Writer,
+    record: RecordId,
+    action: &str,
+    detail: Value,
+) -> Result<(), CoreError> {
     writer
         .txn
         .execute_raw(sql(
@@ -28,7 +37,7 @@ pub(super) async fn record(
                 writer.now.into(),
                 writer.author.clone().into(),
                 action.into(),
-                json!({ "old": old }).into(),
+                detail.into(),
             ],
         ))
         .await?;

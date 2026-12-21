@@ -46,7 +46,11 @@ database_url_file = "/path/to/file/holding/the/database/url"
 ```
 
 `DATABASE_URL` in the environment works instead of `database_url_file`; `.env.example` has a
-value for the compose database. Then:
+value for the compose database.
+
+`time_zone` is optional: an IANA name such as `"America/Sao_Paulo"`, `"UTC"` by default. Reminders
+follow it, so a daily 09:00 reminder stays at 09:00 local time across daylight-saving changes and
+a monthly one on the 31st falls on the last day of shorter months. Then:
 
 ```sh
 export DEDODUROD_CONFIG=/path/to/dedodurod.toml

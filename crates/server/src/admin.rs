@@ -7,7 +7,7 @@ use dedoduro_core::error::CoreError;
 use dedoduro_core::ids::{PendingId, TokenId};
 use dedoduro_core::pending::{Approver, Outcome};
 use dedoduro_core::secret::Secret;
-use dedoduro_core::store::Store;
+use dedoduro_core::store::{Store, StoreConfig};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder,
@@ -142,7 +142,7 @@ pub async fn confirm(
     clock: &Clock,
     id: PendingId,
 ) -> Result<Outcome, CoreError> {
-    Store::new(database.clone(), clock.clone())
+    Store::new(database.clone(), clock.clone(), StoreConfig::default())
         .approve(id, Approver::Container)
         .await
 }

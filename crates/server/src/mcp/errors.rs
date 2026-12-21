@@ -150,7 +150,6 @@ fn explain(error: CoreError) -> String {
             "storage is full: {} of {} bytes used; delete files to free space",
             quota.used, quota.quota
         ),
-        CoreError::NotAvailableYet(what) => format!("{what} is not available yet"),
         CoreError::PendingNotFound(id) => format!("not found: pending action {id}"),
         CoreError::PendingExpired(id) => {
             format!("pending action {id} expired; ask again")

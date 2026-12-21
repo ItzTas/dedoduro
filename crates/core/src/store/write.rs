@@ -1,5 +1,5 @@
 use super::{
-    CallContext, CoreError, Store, Writer, Written, links, lock_record, name_taken,
+    CallContext, CoreError, Store, Writer, Written, events, links, lock_record, name_taken,
     resolve_project, sql,
 };
 use crate::entity::{kinds as kind_rows, record_current, record_versions, records, type_rules};
@@ -7,11 +7,12 @@ use crate::errors;
 use crate::ids::{RecordId, VersionId};
 use crate::kinds::{self, KindDef};
 use crate::model::{Category, NewLink, NewRecord, VersionPatch, normalize_path};
+use crate::reminders;
 use crate::test_runs;
 use globset::GlobBuilder;
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, ConnectionTrait, EntityTrait, QueryFilter};
 use sea_orm::{ColumnTrait, Condition, QueryOrder};
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 const COMPUTED_ERROR_STATUSES: [&str; 2] = ["open", "solved"];
@@ -71,6 +72,7 @@ impl Store {
             id,
             version,
             redacted,
+            next: None,
         })
     }
 
@@ -98,11 +100,13 @@ impl Store {
         if record.kind == "solution" {
             links::refresh_solved_errors(&mut writer, id).await?;
         }
+        let next = writer.next_occurrence.take();
         let redacted = writer.commit().await?;
         Ok(Written {
             id,
             version,
             redacted,
+            next,
         })
     }
 }
@@ -122,7 +126,10 @@ pub(super) async fn insert_record(
     {
         fields.insert("distinct".to_string(), Value::Bool(true));
     }
-    let data = kinds::check(&kind, &data, writer.now)?;
+    let mut data = kinds::check(&kind, &data, writer.now)?;
+    if input.kind == "reminder" {
+        data = reminders::settle(&kind, &data, None, &writer.zone)?;
+    }
     let project = match input.kind.as_str() {
         "project" => None,
         "comment" => comment_project(&writer.txn, &input.links).await?,
@@ -264,7 +271,10 @@ pub(super) async fn revise_as(
     }
     if let Some(data) = patch.data {
         let kind = load_kind(&writer.txn, &record.kind).await?;
-        let data = kinds::check(&kind, &data, writer.now)?;
+        let mut data = kinds::check(&kind, &data, writer.now)?;
+        if record.kind == "reminder" {
+            data = reminders::settle(&kind, &data, Some(&previous.data), &writer.zone)?;
+        }
         draft.data = writer.value(data);
     }
     if let Some(status) = patch.status {
@@ -284,14 +294,39 @@ pub(super) async fn revise_as(
     let argument = writer.optional(patch.r#type.flatten().as_deref());
     let worked_out = type_of(&writer.txn, &record.kind, record.project, argument, &draft).await?;
     draft.type_name = worked_out.or(previous.type_name.clone().filter(|_| !explicit));
-    let category = settle_status(&writer.txn, &record.kind, record.project, &mut draft).await?;
+    let mut category = settle_status(&writer.txn, &record.kind, record.project, &mut draft).await?;
     if record.kind == "test_run" {
         draft.data = test_runs::settle_value(&draft.data, category, writer.now)?;
+    }
+    let mut completion = None;
+    if record.kind == "reminder" && category == Some(Category::Done) {
+        completion = reminders::complete(&draft.data, &writer.zone, writer.now)?;
+    }
+    if let Some(done) = &completion {
+        draft.data = done.data.clone();
+        draft.status = Some(reminders::WAITING.to_string());
+        category = status_category(
+            &writer.txn,
+            &record.kind,
+            record.project,
+            reminders::WAITING,
+        )
+        .await?;
     }
     if draft == previous {
         return Ok(current_id);
     }
     write_version(writer, record, version, &draft, category).await?;
+    if let Some(done) = completion {
+        events::record_detail(
+            writer,
+            record.id.into(),
+            reminders::COMPLETED_ACTION,
+            json!({"occurrence": events::stamp(done.occurrence)?}),
+        )
+        .await?;
+        writer.next_occurrence = Some(writer.zone.format_local(done.next)?);
+    }
     if record.kind == "test_run" {
         test_runs::rewrite_case_refs(writer, record.id, &draft.data).await?;
     }

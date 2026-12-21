@@ -194,11 +194,6 @@ impl From<CoreError> for ApiError {
                 "storage_full",
                 json!({"used": quota.used, "quota": quota.quota}),
             ),
-            CoreError::NotAvailableYet(what) => (
-                StatusCode::NOT_IMPLEMENTED,
-                "not_available_yet",
-                json!({"feature": what}),
-            ),
             CoreError::Db(error) => {
                 return Self::internal(&error, "an API call hit a database error");
             }

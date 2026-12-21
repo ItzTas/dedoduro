@@ -10,7 +10,7 @@ use dedoduro_core::model::{Author, CallContext, NewRecord, ProjectArg, Reference
 use dedoduro_core::panel::{PanelLevel, render};
 use dedoduro_core::report::render_markdown;
 use dedoduro_core::search::SearchQuery;
-use dedoduro_core::store::{LinkChange, SetChange, Store};
+use dedoduro_core::store::{LinkChange, SetChange, Store, StoreConfig};
 use dedoduro_core::test_runs::{self, Counts, Flaky, RunResult};
 use serde_json::{Value, json};
 use support::TestDb;
@@ -130,7 +130,7 @@ async fn fixture() -> Option<Fixture> {
         let seconds = Arc::clone(&seconds);
         Arc::new(move || BASE + time::Duration::seconds(seconds.load(Ordering::SeqCst)))
     };
-    let store = Store::new(db.connection().clone(), clock);
+    let store = Store::new(db.connection().clone(), clock, StoreConfig::default());
     let project: NewRecord = serde_json::from_value(json!({
         "kind": "project", "project": "none", "title": "alpha", "status": "ongoing"
     }))

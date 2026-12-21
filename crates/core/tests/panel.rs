@@ -9,7 +9,7 @@ use dedoduro_core::migration::migrate;
 use dedoduro_core::model::{Author, CallContext, NewRecord, ProjectArg, Reference, VersionPatch};
 use dedoduro_core::panel::{Limited, Panel, PanelLevel, render};
 use dedoduro_core::report::{Report, ReportFilter, ReportSession, render_markdown};
-use dedoduro_core::store::{LinkChange, Store};
+use dedoduro_core::store::{LinkChange, Store, StoreConfig};
 use dedoduro_core::test_runs::{Counts, RunResult, RunSummary};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
@@ -110,7 +110,7 @@ async fn fixture() -> Option<Fixture> {
         let seconds = Arc::clone(&seconds);
         Arc::new(move || BASE + time::Duration::seconds(seconds.load(Ordering::SeqCst)))
     };
-    let store = Store::new(db.connection().clone(), clock);
+    let store = Store::new(db.connection().clone(), clock, StoreConfig::default());
     let project: NewRecord = serde_json::from_value(json!({
         "kind": "project", "project": "none", "title": "alpha", "status": "ongoing",
         "data": {"status_line": "v2 deploy in progress"}
@@ -586,6 +586,7 @@ fn empty_report() -> Report {
         errors_solved: Vec::new(),
         decisions: Vec::new(),
         tasks_done: Vec::new(),
+        reminders_done: Vec::new(),
         test_runs: Vec::new(),
     }
 }

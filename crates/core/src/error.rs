@@ -41,8 +41,6 @@ pub enum CoreError {
     DuplicateError { matches: Vec<ErrorMatch> },
     #[error("{} records are frozen inside the folder", .0.len())]
     FrozenInFolder(Vec<RecordId>),
-    #[error("{0} is available in a later version")]
-    NotAvailableYet(String),
     #[error("no pending action {0}")]
     PendingNotFound(PendingId),
     #[error("pending action {0} expired")]

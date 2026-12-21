@@ -1,5 +1,6 @@
 use dedoduro_core::clock::Clock;
 use dedoduro_core::migration::migrate;
+use dedoduro_core::schedule::TimeZone;
 use dedoduro_core::secret::Secret;
 use dedoduro_test_support::TestDb;
 use dedodurod::admin;
@@ -49,11 +50,15 @@ pub async fn server() -> Option<TestServer> {
 }
 
 pub async fn server_at(public_url: &str) -> Option<TestServer> {
-    start(public_url, None).await
+    start(public_url, None, TimeZone::default()).await
 }
 
 pub async fn server_with_storage(storage: Storage) -> Option<TestServer> {
-    start(PUBLIC_URL, Some(storage)).await
+    start(PUBLIC_URL, Some(storage), TimeZone::default()).await
+}
+
+pub async fn server_in_zone(zone: &str) -> Option<TestServer> {
+    start(PUBLIC_URL, None, TimeZone::get(zone).unwrap()).await
 }
 
 pub fn storage_failing_first_delete() -> Storage {
@@ -63,13 +68,18 @@ pub fn storage_failing_first_delete() -> Storage {
     }))
 }
 
-async fn start(public_url: &str, storage: Option<Storage>) -> Option<TestServer> {
+async fn start(
+    public_url: &str,
+    storage: Option<Storage>,
+    time_zone: TimeZone,
+) -> Option<TestServer> {
     let db = dedoduro_test_support::database().await?;
     migrate(db.connection()).await.unwrap();
     let elapsed = Arc::new(AtomicI64::new(0));
     let clock = fixed_clock(elapsed.clone());
     let app = router(
         AppState::new(clock, db.connection().clone(), public_url.parse().unwrap())
+            .with_time_zone(time_zone)
             .with_storage(storage),
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

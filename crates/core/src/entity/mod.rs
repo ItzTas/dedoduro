@@ -11,6 +11,7 @@ pub mod record_refs;
 pub mod record_tags;
 pub mod record_versions;
 pub mod records;
+pub mod reminder_deliveries;
 pub mod secret_exceptions;
 pub mod session_choices;
 pub mod statuses;

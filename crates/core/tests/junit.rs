@@ -6,7 +6,7 @@ use dedoduro_core::junit::{self, JunitError};
 use dedoduro_core::kinds::{CaseResult, Counts, Mode, RunResult, TestRunData};
 use dedoduro_core::migration::migrate;
 use dedoduro_core::model::{Author, CallContext, NewRecord, ProjectArg};
-use dedoduro_core::store::Store;
+use dedoduro_core::store::{Store, StoreConfig};
 use serde_json::json;
 use std::sync::Arc;
 use time::macros::datetime;
@@ -202,7 +202,7 @@ async fn failure_message_is_redacted() {
     };
     migrate(db.connection()).await.unwrap();
     let clock: Clock = Arc::new(|| NOW);
-    let store = Store::new(db.connection().clone(), clock);
+    let store = Store::new(db.connection().clone(), clock, StoreConfig::default());
     let secret = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
     let xml = format!(
         r#"<testsuite name="s"><testcase classname="a" name="leaks"><failure message="token {secret} rejected"/></testcase></testsuite>"#

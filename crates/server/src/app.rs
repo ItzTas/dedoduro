@@ -15,7 +15,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use dedoduro_core::clock::Clock;
-use dedoduro_core::store::Store;
+use dedoduro_core::schedule::TimeZone;
+use dedoduro_core::store::{Store, StoreConfig};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use sea_orm::DatabaseConnection;
@@ -37,7 +38,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(clock: Clock, database: DatabaseConnection, public_url: Url) -> Self {
-        let store = Arc::new(Store::new(database.clone(), clock.clone()));
+        let store = store_in(&clock, &database, TimeZone::default());
         Self {
             ops: Ops::new(store.clone(), database.clone(), clock.clone()),
             store,
@@ -50,6 +51,15 @@ impl AppState {
         }
     }
 
+    pub fn with_time_zone(self, time_zone: TimeZone) -> Self {
+        let store = store_in(&self.clock, &self.database, time_zone);
+        Self {
+            ops: Ops::new(store.clone(), self.database.clone(), self.clock.clone()),
+            store,
+            ..self
+        }
+    }
+
     pub fn with_storage(self, storage: Option<Storage>) -> Self {
         Self { storage, ..self }
     }
@@ -57,6 +67,14 @@ impl AppState {
     pub fn mcp_stream_cancellation(&self) -> CancellationToken {
         self.shutdown.clone()
     }
+}
+
+fn store_in(clock: &Clock, database: &DatabaseConnection, time_zone: TimeZone) -> Arc<Store> {
+    Arc::new(Store::new(
+        database.clone(),
+        clock.clone(),
+        StoreConfig { time_zone },
+    ))
 }
 
 fn mcp_hosts(public_url: &Url) -> Vec<String> {

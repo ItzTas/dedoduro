@@ -305,6 +305,7 @@ impl Store {
             id: claim.record,
             version: claim.version,
             redacted: hits,
+            next: None,
         })
     }
 }

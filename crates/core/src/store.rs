@@ -24,6 +24,7 @@ use crate::ids::{EventId, RecordId, VersionId};
 use crate::model::{Author, CallContext, Category, ProjectArg, Reference, Tag};
 use crate::redact::{Redacted, Redactor};
 use crate::resolve;
+use crate::schedule::TimeZone;
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, EntityTrait,
     QuerySelect, SqlErr, Statement, TransactionTrait,
@@ -33,9 +34,15 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Default)]
+pub struct StoreConfig {
+    pub time_zone: TimeZone,
+}
+
 pub struct Store {
     pub(crate) db: DatabaseConnection,
     pub(crate) clock: Clock,
+    pub(crate) config: StoreConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -43,6 +50,8 @@ pub struct Written {
     pub id: RecordId,
     pub version: VersionId,
     pub redacted: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -245,8 +254,8 @@ pub enum Definition {
 }
 
 impl Store {
-    pub fn new(db: DatabaseConnection, clock: Clock) -> Self {
-        Self { db, clock }
+    pub fn new(db: DatabaseConnection, clock: Clock, config: StoreConfig) -> Self {
+        Self { db, clock, config }
     }
 
     async fn writer(&self, ctx: &CallContext) -> Result<Writer, CoreError> {
@@ -264,6 +273,8 @@ impl Store {
             txn,
             author: to_json(author)?,
             now: (self.clock)(),
+            zone: self.config.time_zone.clone(),
+            next_occurrence: None,
             redactor,
             hits: Vec::new(),
         })
@@ -288,6 +299,8 @@ pub(crate) struct Writer {
     pub(crate) txn: DatabaseTransaction,
     author: Value,
     now: OffsetDateTime,
+    zone: TimeZone,
+    next_occurrence: Option<String>,
     redactor: Redactor,
     hits: Vec<&'static str>,
 }

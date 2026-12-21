@@ -12,7 +12,7 @@ use dedoduro_core::model::{
 };
 use dedoduro_core::pending::{Action, Approver, PendingState};
 use dedoduro_core::store::{
-    Definition, HistoryEntry, LinkChange, ListQuery, SetChange, Store, Written,
+    Definition, HistoryEntry, LinkChange, ListQuery, SetChange, Store, StoreConfig, Written,
 };
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
@@ -32,7 +32,11 @@ fn ticking_clock() -> Clock {
 async fn setup() -> Option<(TestDb, Store)> {
     let db = support::database().await?;
     migrate(db.connection()).await.unwrap();
-    let store = Store::new(db.connection().clone(), ticking_clock());
+    let store = Store::new(
+        db.connection().clone(),
+        ticking_clock(),
+        StoreConfig::default(),
+    );
     Some((db, store))
 }
 

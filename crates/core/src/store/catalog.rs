@@ -13,7 +13,6 @@ pub struct KindEntry {
     pub name: String,
     pub summary: String,
     pub builtin: bool,
-    pub available: bool,
 }
 
 impl Store {
@@ -25,7 +24,6 @@ impl Store {
         Ok(rows
             .into_iter()
             .map(|row| KindEntry {
-                available: !(row.builtin && kinds::UNAVAILABLE.contains(&row.name.as_str())),
                 name: row.name,
                 summary: row.summary,
                 builtin: row.builtin,
