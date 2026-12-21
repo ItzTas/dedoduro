@@ -221,3 +221,33 @@ async fn failure_message_is_redacted() {
     assert!(message.contains("[REDACTED:github-pat]"), "{message}");
     assert!(!message.contains(secret));
 }
+
+#[test]
+fn huge_duration_is_malformed() {
+    let xml = r#"<testsuite name="s" timestamp="2026-12-14T09:30:00Z" time="1e300"><testcase name="t"/></testsuite>"#;
+
+    let error = junit::import(xml, NOW).unwrap_err();
+
+    assert!(matches!(error, JunitError::Malformed(_)));
+    assert!(error.to_string().contains("out of range"), "{error}");
+}
+
+#[test]
+fn timestamp_near_the_end_of_time_is_malformed() {
+    let xml = r#"<testsuites time="5"><testsuite name="s" timestamp="9999-12-31T23:59:59Z"><testcase name="t"/></testsuite></testsuites>"#;
+
+    let error = junit::import(xml, NOW).unwrap_err();
+
+    assert!(matches!(error, JunitError::Malformed(_)));
+}
+
+#[test]
+fn negative_nan_and_infinite_durations_are_zero() {
+    for time in ["-5", "NaN", "inf"] {
+        let xml = format!(r#"<testsuite name="s" time="{time}"><testcase name="t"/></testsuite>"#);
+
+        let data = junit::import(&xml, NOW).unwrap();
+
+        assert_eq!(data.finished_at, Some(NOW), "{time}");
+    }
+}

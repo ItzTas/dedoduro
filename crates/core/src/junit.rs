@@ -117,13 +117,16 @@ pub fn import(xml: &str, now: OffsetDateTime) -> Result<TestRunData, JunitError>
         true => RunResult::Failed,
         false => RunResult::Passed,
     };
+    let finished_at = started_at
+        .checked_add(seconds(total))
+        .ok_or_else(|| JunitError::Malformed("a duration is out of range".to_string()))?;
     Ok(TestRunData {
         mode: Mode::Automated,
         result: Some(result),
         command: None,
         environment: None,
         started_at,
-        finished_at: Some(started_at + seconds(total)),
+        finished_at: Some(finished_at),
         counts,
         cases,
     })
