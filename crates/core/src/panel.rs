@@ -3,6 +3,7 @@ use crate::ids::RecordId;
 use crate::kinds::{TaskData, Who};
 use crate::model::Category;
 use crate::store::{Store, sql};
+use crate::test_runs::{self, RunResult, RunSummary};
 use sea_orm::{ConnectionTrait, DbErr, FromQueryResult};
 use serde::Serialize;
 use serde_json::Value;
@@ -95,6 +96,8 @@ pub struct Panel {
     pub open_errors: Limited<String>,
     pub plans: Limited<PlanProgress>,
     pub counts: Vec<KindCounts>,
+    pub latest_run: Option<RunSummary>,
+    pub flaky: Limited<String>,
     pub attention: u32,
 }
 
@@ -184,7 +187,12 @@ impl Store {
             self.open_tasks(project, now).await?,
             self.open_errors(project).await?,
         );
-        let attention = tasks.attention + size(errors.len());
+        let latest_run = test_runs::latest(&self.db, project).await?;
+        let flaky = test_runs::flaky(&self.db, project, now).await?;
+        let failed_run = latest_run
+            .as_ref()
+            .is_some_and(|run| run.result == Some(RunResult::Failed));
+        let attention = tasks.attention + size(errors.len()) + u32::from(failed_run);
         Ok(Panel {
             project: head.title.unwrap_or_default(),
             status: head.status,
@@ -197,6 +205,18 @@ impl Store {
             open_errors: Limited::new(errors),
             plans: self.plans(project).await?,
             counts: self.counts(project).await?,
+            latest_run,
+            flaky: Limited::new(
+                flaky
+                    .into_iter()
+                    .map(|case| {
+                        format!(
+                            "{} failed in {} of the last {} runs",
+                            case.case, case.failed, case.runs
+                        )
+                    })
+                    .collect(),
+            ),
             attention,
         })
     }
@@ -481,7 +501,11 @@ fn short(panel: &Panel) -> String {
     .map(|(label, total)| format!("{label}: {total}"))
     .collect();
     let counts = (!counts.is_empty()).then(|| capitalise(&counts.join(", ")));
-    let text = [Some(status), handoff, counts]
+    let last_run = panel
+        .latest_run
+        .as_ref()
+        .map(|run| format!("Last test run: {}", run.outcome()));
+    let text = [Some(status), handoff, counts, last_run]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -537,6 +561,17 @@ fn full(panel: &Panel) -> String {
     titles(&mut out, "Overdue tasks", &panel.overdue);
     titles(&mut out, "Waiting on owner", &panel.waiting_on_owner);
     titles(&mut out, "Open errors", &panel.open_errors);
+    titles(&mut out, "Flaky tests", &panel.flaky);
+    section(
+        &mut out,
+        "Test runs",
+        panel
+            .latest_run
+            .iter()
+            .map(|run| format!("{}: {}", run.title, run.outcome()))
+            .collect(),
+        0,
+    );
     section(
         &mut out,
         "Relations",

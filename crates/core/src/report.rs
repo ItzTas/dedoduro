@@ -3,6 +3,7 @@ use crate::ids::RecordId;
 use crate::model::{Category, Reference, Tag};
 use crate::panel::project_title;
 use crate::store::{Query, Store, sql};
+use crate::test_runs::{RunSummary, summarise};
 use sea_orm::FromQueryResult;
 use serde::Serialize;
 use time::OffsetDateTime;
@@ -43,6 +44,15 @@ pub struct Report {
     pub errors_solved: Vec<ReportItem>,
     pub decisions: Vec<ReportItem>,
     pub tasks_done: Vec<ReportItem>,
+    pub test_runs: Vec<RunSummary>,
+}
+
+#[derive(FromQueryResult)]
+struct RunRow {
+    id: Uuid,
+    title: Option<String>,
+    status: Option<String>,
+    data: serde_json::Value,
 }
 
 #[derive(FromQueryResult)]
@@ -117,7 +127,25 @@ impl Store {
             errors_solved: items(self.reached(&period, "error", Category::Done).await?),
             decisions: items(self.created(&period, "document", Some("decision")).await?),
             tasks_done: items(self.reached(&period, "task", Category::Done).await?),
+            test_runs: self.runs(&period).await?,
         })
+    }
+
+    async fn runs(&self, period: &Period<'_>) -> Result<Vec<RunSummary>, CoreError> {
+        let mut query = period.query("test_run");
+        query.filter("(v.data->>'started_at')::timestamptz >= {}", period.since);
+        query.filter("(v.data->>'started_at')::timestamptz < {}", period.until);
+        let statement = format!(
+            "SELECT r.id, COALESCE(c.title, c.name) AS title, c.status, v.data
+             {FROM} WHERE {} ORDER BY (v.data->>'started_at')::timestamptz, r.id",
+            query.sql()
+        );
+        let rows = RunRow::find_by_statement(sql(&statement, query.values))
+            .all(&self.db)
+            .await?;
+        rows.into_iter()
+            .map(|row| summarise(row.id, row.title, row.status, row.data))
+            .collect()
     }
 
     async fn created(
@@ -188,6 +216,7 @@ impl Report {
             && self.errors_solved.is_empty()
             && self.decisions.is_empty()
             && self.tasks_done.is_empty()
+            && self.test_runs.is_empty()
     }
 }
 
@@ -236,6 +265,17 @@ pub fn render_markdown(report: &Report) -> String {
     list(&mut out, "Errors solved", &report.errors_solved);
     list(&mut out, "Decisions", &report.decisions);
     list(&mut out, "Tasks done", &report.tasks_done);
+    if !report.test_runs.is_empty() {
+        out.push_str("\n## Test runs\n");
+    }
+    for run in &report.test_runs {
+        out.push_str(&format!(
+            "- {}: {}: {}\n",
+            stamp(run.started_at),
+            run.title,
+            run.outcome()
+        ));
+    }
     if report.is_empty() {
         out.push_str("\nNothing recorded in this period.\n");
     }

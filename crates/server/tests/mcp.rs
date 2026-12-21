@@ -649,24 +649,14 @@ async fn unfinished_features_answer_not_available_yet() {
     let Some(server) = server().await else { return };
     let client = client(&server).await;
 
-    let answers = [
-        refused(
-            &client,
-            "add",
-            json!({"kind": "reminder", "project": "none", "title": "check CI"}),
-        )
-        .await,
-        refused(
-            &client,
-            "add",
-            json!({"kind": "test_run", "project": "none", "title": "nextest"}),
-        )
-        .await,
-    ];
+    let answer = refused(
+        &client,
+        "add",
+        json!({"kind": "reminder", "project": "none", "title": "check CI"}),
+    )
+    .await;
 
-    for answer in answers {
-        assert!(answer.contains("not available yet"), "{answer}");
-    }
+    assert!(answer.contains("not available yet"), "{answer}");
 }
 
 #[tokio::test]
@@ -758,13 +748,11 @@ async fn kinds_lists_kinds_and_describes_one() {
         all.contains("task: Work that must outlive the session"),
         "{all}"
     );
-    for kind in ["reminder", "test_run"] {
-        let line = all
-            .lines()
-            .find(|line| line.starts_with(&format!("{kind}: ")))
-            .unwrap();
-        assert!(line.ends_with("(not available yet)"), "{line}");
-    }
+    let reminder = all
+        .lines()
+        .find(|line| line.starts_with("reminder: "))
+        .unwrap();
+    assert!(reminder.ends_with("(not available yet)"), "{reminder}");
     let file = all.lines().find(|line| line.starts_with("file: ")).unwrap();
     assert!(!file.ends_with("(not available yet)"), "{file}");
     assert!(!all.contains("note: A free-form note (not"), "{all}");

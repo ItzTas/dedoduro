@@ -5,6 +5,7 @@ const ADD_KINDS: &str = "Create a record; answers its id and version. kind is on
 - solution: a fix; link solves to the error; status works, workaround or failed
 - task: work that outlives the session; data due_at, priority, who
 - document: page, plan or decision, with path and name
+- test_run: a test run; data mode (automated|manual), command, cases; link executes to its procedure
 - session: one agent session; its body is the handoff
 - project: title is its name; refs path (~/...) or git find it
 - comment: needs a comments_on link

@@ -1,4 +1,5 @@
 use crate::error::CoreError;
+use crate::model::Reference;
 use crate::redact::Redactor;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -121,6 +122,72 @@ pub struct FileData {
     pub size: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Automated,
+    Manual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunResult {
+    Passed,
+    Failed,
+    Partial,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaseResult {
+    Passed,
+    Failed,
+    Skipped,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Counts {
+    pub passed: u32,
+    pub failed: u32,
+    pub skipped: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Case {
+    pub name: String,
+    pub result: CaseResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<Reference>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestRunData {
+    pub mode: Mode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<RunResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub started_at: OffsetDateTime,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub finished_at: Option<OffsetDateTime>,
+    #[serde(default)]
+    pub counts: Counts,
+    #[serde(default)]
+    pub cases: Vec<Case>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmptyData {}
@@ -128,7 +195,7 @@ pub struct EmptyData {}
 pub type SolutionData = EmptyData;
 pub type DocumentData = EmptyData;
 
-pub const UNAVAILABLE: [&str; 2] = ["reminder", "test_run"];
+pub const UNAVAILABLE: [&str; 1] = ["reminder"];
 
 fn typed<T: DeserializeOwned + Serialize>(data: &Value) -> Result<Value, String> {
     let parsed: T = serde_json::from_value(data.clone()).map_err(|error| error.to_string())?;
@@ -161,6 +228,10 @@ fn builtin_fields(name: &str) -> Option<&'static str> {
         (
             "file",
             "key (storage key), mime (media type), size (bytes); all set by an upload, never by a caller",
+        ),
+        (
+            "test_run",
+            "mode (automated or manual; required), result (passed, failed or partial; set when the run finishes), command, environment, started_at (RFC 3339 time; default now), finished_at (RFC 3339 time; set when the run finishes), counts ({passed, failed, skipped}; computed from cases when omitted), cases (list of {name, result: passed, failed or skipped, message, refs}; an automated run keeps only its failed cases)",
         ),
         ("solution", NONE),
         ("document", NONE),
@@ -216,6 +287,17 @@ fn with_log_defaults(data: &mut Value, now: OffsetDateTime) -> Result<(), String
     Ok(())
 }
 
+fn with_run_defaults(data: &mut Value, now: OffsetDateTime) -> Result<(), String> {
+    let stamp = now
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|error| error.to_string())?;
+    let Some(object) = data.as_object_mut() else {
+        return Ok(());
+    };
+    object.entry("started_at").or_insert(Value::String(stamp));
+    Ok(())
+}
+
 fn with_defaults(name: &str, data: &mut Value, now: OffsetDateTime) -> Result<(), String> {
     if name == "task" {
         let Some(object) = data.as_object_mut() else {
@@ -232,6 +314,9 @@ fn with_defaults(name: &str, data: &mut Value, now: OffsetDateTime) -> Result<()
     if name == "log" {
         return with_log_defaults(data, now);
     }
+    if name == "test_run" {
+        return with_run_defaults(data, now);
+    }
     Ok(())
 }
 
@@ -243,6 +328,7 @@ fn validate_builtin(name: &str, data: &Value) -> Result<Value, String> {
         "session" => typed::<SessionData>(data),
         "project" => typed::<ProjectData>(data),
         "file" => typed::<FileData>(data),
+        "test_run" => typed::<TestRunData>(data),
         _ => typed::<EmptyData>(data),
     }
 }
@@ -364,12 +450,37 @@ mod tests {
 
     #[test]
     fn reminder_is_not_available_yet() {
-        for name in ["reminder", "test_run"] {
-            let refused = check(&builtin(name), &json!({}), NOW).unwrap_err();
+        let refused = check(&builtin("reminder"), &json!({}), NOW).unwrap_err();
 
-            assert!(matches!(refused, CoreError::NotAvailableYet(kind) if kind == name));
-        }
+        assert!(matches!(refused, CoreError::NotAvailableYet(kind) if kind == "reminder"));
         assert!(check(&builtin("note"), &json!({}), NOW).is_ok());
+    }
+
+    #[test]
+    fn test_run_requires_mode() {
+        let rejected = validate(&builtin("test_run"), &json!({}), NOW).unwrap_err();
+        let accepted = validate(&builtin("test_run"), &json!({"mode": "manual"}), NOW).unwrap();
+
+        assert!(rejected.errors[0].contains("mode"));
+        assert!(rejected.fields.contains("automated"));
+        assert_eq!(
+            accepted,
+            json!({
+                "mode": "manual",
+                "started_at": "2026-12-15T10:00:00Z",
+                "counts": {"passed": 0, "failed": 0, "skipped": 0},
+                "cases": []
+            })
+        );
+    }
+
+    #[test]
+    fn case_result_rejects_unknown() {
+        let data = json!({"mode": "manual", "cases": [{"name": "a", "result": "flaky"}]});
+
+        let rejected = validate(&builtin("test_run"), &data, NOW).unwrap_err();
+
+        assert!(rejected.errors[0].contains("flaky"));
     }
 
     #[test]

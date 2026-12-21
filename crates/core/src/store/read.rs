@@ -161,6 +161,7 @@ impl Store {
             .collect();
         let refs = record_refs::Entity::find()
             .filter(record_refs::Column::RecordId.eq(record.id))
+            .filter(record_refs::Column::FromCase.eq(false))
             .order_by_asc(record_refs::Column::Kind)
             .order_by_asc(record_refs::Column::Value)
             .all(&self.db)

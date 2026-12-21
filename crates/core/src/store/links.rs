@@ -175,7 +175,7 @@ pub(super) async fn insert_reference(
         .txn
         .execute_raw(sql(
             "INSERT INTO record_refs (record_id, kind, value, extra, from_case) VALUES ($1, $2, $3, $4, false)
-             ON CONFLICT (record_id, kind, value) DO UPDATE SET extra = excluded.extra",
+             ON CONFLICT (record_id, kind, value) DO UPDATE SET extra = excluded.extra, from_case = false",
             vec![
                 record.into(),
                 reference.kind.clone().into(),

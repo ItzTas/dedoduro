@@ -125,6 +125,7 @@ async fn tags(
 async fn current_refs(writer: &Writer, id: RecordId) -> Result<Vec<Reference>, CoreError> {
     let rows = record_refs::Entity::find()
         .filter(record_refs::Column::RecordId.eq(Uuid::from(id)))
+        .filter(record_refs::Column::FromCase.eq(false))
         .order_by_asc(record_refs::Column::Kind)
         .order_by_asc(record_refs::Column::Value)
         .all(&writer.txn)
@@ -151,7 +152,7 @@ async fn refs(
         writer
             .txn
             .execute_raw(sql(
-                "DELETE FROM record_refs WHERE record_id = $1 AND kind = $2 AND value = $3",
+                "DELETE FROM record_refs WHERE record_id = $1 AND kind = $2 AND value = $3 AND NOT from_case",
                 vec![
                     Uuid::from(id).into(),
                     reference.kind.into(),

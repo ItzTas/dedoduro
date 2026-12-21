@@ -16,3 +16,4 @@ pub mod resolve;
 pub mod search;
 pub mod secret;
 pub mod store;
+pub mod test_runs;

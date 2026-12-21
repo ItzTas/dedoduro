@@ -10,6 +10,7 @@ use dedoduro_core::model::{Author, CallContext, NewRecord, ProjectArg, Reference
 use dedoduro_core::panel::{Limited, Panel, PanelLevel, render};
 use dedoduro_core::report::{Report, ReportFilter, ReportSession, render_markdown};
 use dedoduro_core::store::{LinkChange, Store};
+use dedoduro_core::test_runs::{Counts, RunResult, RunSummary};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
 use support::TestDb;
@@ -170,6 +171,58 @@ fn short_is_cut_at_600_chars_with_hint() {
          Handoff: schema migrated, next: dedo tree\n\
          Overdue tasks: 2, waiting on owner: 1, open errors: 1"
     );
+}
+
+#[test]
+fn short_ends_with_the_last_test_run() {
+    let run = |result, status: &str, counts| RunSummary {
+        id: RecordId::new(),
+        title: "nextest".to_string(),
+        result,
+        counts,
+        finished_at: None,
+        started_at: BASE,
+        status: status.to_string(),
+    };
+    let lines = [
+        (
+            run(
+                Some(RunResult::Failed),
+                "finished",
+                Counts {
+                    passed: 120,
+                    failed: 3,
+                    skipped: 2,
+                },
+            ),
+            "Last test run: failed (3 failed, 120 passed, 2 skipped)",
+        ),
+        (
+            run(
+                Some(RunResult::Passed),
+                "finished",
+                Counts {
+                    passed: 120,
+                    failed: 0,
+                    skipped: 0,
+                },
+            ),
+            "Last test run: passed (120 passed)",
+        ),
+        (
+            run(None, "running", Counts::default()),
+            "Last test run: running",
+        ),
+    ];
+
+    for (latest_run, line) in lines {
+        let panel = Panel {
+            latest_run: Some(latest_run),
+            ..full_panel()
+        };
+
+        assert!(render(&panel, PanelLevel::Short).ends_with(line));
+    }
 }
 
 #[test]
@@ -533,6 +586,7 @@ fn empty_report() -> Report {
         errors_solved: Vec::new(),
         decisions: Vec::new(),
         tasks_done: Vec::new(),
+        test_runs: Vec::new(),
     }
 }
 

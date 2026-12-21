@@ -7,6 +7,7 @@ use crate::errors;
 use crate::ids::{RecordId, VersionId};
 use crate::kinds::{self, KindDef};
 use crate::model::{Category, NewLink, NewRecord, VersionPatch, normalize_path};
+use crate::test_runs;
 use globset::GlobBuilder;
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, ConnectionTrait, EntityTrait, QueryFilter};
 use sea_orm::{ColumnTrait, Condition, QueryOrder};
@@ -150,6 +151,9 @@ pub(super) async fn insert_record(
     let argument = draft.type_name.take();
     draft.type_name = type_of(&writer.txn, &input.kind, project, argument, &draft).await?;
     let category = settle_status(&writer.txn, &input.kind, project, &mut draft).await?;
+    if input.kind == "test_run" {
+        draft.data = test_runs::settle_value(&draft.data, category, writer.now)?;
+    }
 
     let (id, version) = ids.unwrap_or_else(|| (RecordId::new(), VersionId::new()));
     let record = records::ActiveModel {
@@ -166,6 +170,9 @@ pub(super) async fn insert_record(
     .insert(&writer.txn)
     .await?;
     write_version(writer, &record, version, &draft, category).await?;
+    if input.kind == "test_run" {
+        test_runs::rewrite_case_refs(writer, record.id, &draft.data).await?;
+    }
     for tag in &input.tags {
         let tag = writer.tag(tag);
         writer
@@ -278,10 +285,16 @@ pub(super) async fn revise_as(
     let worked_out = type_of(&writer.txn, &record.kind, record.project, argument, &draft).await?;
     draft.type_name = worked_out.or(previous.type_name.clone().filter(|_| !explicit));
     let category = settle_status(&writer.txn, &record.kind, record.project, &mut draft).await?;
+    if record.kind == "test_run" {
+        draft.data = test_runs::settle_value(&draft.data, category, writer.now)?;
+    }
     if draft == previous {
         return Ok(current_id);
     }
     write_version(writer, record, version, &draft, category).await?;
+    if record.kind == "test_run" {
+        test_runs::rewrite_case_refs(writer, record.id, &draft.data).await?;
+    }
     writer
         .txn
         .execute_raw(sql(
