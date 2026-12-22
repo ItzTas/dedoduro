@@ -1,4 +1,5 @@
 use super::connect;
+use crate::render::flatten;
 use crate::{Context, Streams};
 use serde::Deserialize;
 use std::fmt::Write as _;
@@ -71,14 +72,14 @@ fn render(mut reminders: Vec<Reminder>, now: OffsetDateTime) -> String {
             let _ = writeln!(
                 text,
                 "{}",
-                reminder.project.as_deref().unwrap_or(NO_PROJECT)
+                flatten(reminder.project.as_deref().unwrap_or(NO_PROJECT))
             );
             heading = Some(&reminder.project);
         }
         let _ = writeln!(
             text,
             "  - {} ({}, {})",
-            reminder.title,
+            flatten(&reminder.title),
             reminder.who,
             lateness(now - reminder.at)
         );
@@ -136,6 +137,23 @@ mod tests {
         assert_eq!(
             text,
             "alpha\n  - a owner (owner, 1h late)\n  - a agent late (agent, 5h late)\n  - a anyone (anyone, 2h late)\n\nbeta\n  - b agent (agent, 3h late)\n\nNo project\n  - loose (owner, 5m late)\n"
+        );
+    }
+
+    #[test]
+    fn render_flattens_titles_and_project_names() {
+        let reminders = vec![reminder(
+            Some("al\u{1b}[2Jpha"),
+            "check\nCI\u{1b}]0;owned\u{7}\r\tnow",
+            "agent",
+            Duration::hours(1),
+        )];
+
+        let text = render(reminders, NOW);
+
+        assert_eq!(
+            text,
+            "al [2Jpha\n  - check CI ]0;owned now (agent, 1h late)\n"
         );
     }
 

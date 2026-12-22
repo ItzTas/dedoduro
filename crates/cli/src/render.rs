@@ -123,3 +123,22 @@ fn suffix(status: Option<&str>) -> String {
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
+
+pub fn flatten(text: &str) -> String {
+    text.split(|character: char| character.is_control() || character.is_whitespace())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flatten_drops_control_characters_and_joins_lines() {
+        let text = "Rotate\u{1b}[31m key\u{7}\n- fake\r\n\tline  end";
+
+        assert_eq!(flatten(text), "Rotate [31m key - fake line end");
+    }
+}

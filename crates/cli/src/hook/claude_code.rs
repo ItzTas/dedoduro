@@ -3,6 +3,7 @@ use crate::Context;
 use crate::client::{ClientError, Connection};
 use crate::config::{Config, Level};
 use crate::notify::inbox::{self, InboxLine};
+use crate::render::flatten;
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -254,13 +255,6 @@ pub fn user_prompt_submit(text: &str, context: &Context) -> anyhow::Result<Optio
         },
     })
     .map(Some)
-}
-
-fn flatten(text: &str) -> String {
-    text.split(|character: char| character.is_control() || character.is_whitespace())
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn unseen(lines: Vec<InboxLine>, file: &mut SessionFile) -> Vec<InboxLine> {
