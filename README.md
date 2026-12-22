@@ -98,7 +98,9 @@ Each sign-in is a grant. `dedo token list` shows it under the client's name (`Cl
 
 A grant does not expire by itself. An access token lasts an hour. A refresh token is replaced each
 time it is used and lasts 30 days from then, so a client left unused for 30 days has to sign in
-again. Using a refresh token or an authorization code a second time revokes the grant.
+again. Using a refresh token or an authorization code a second time revokes the grant. The server
+deletes them about a day after they expire, and from then on a reuse is refused without revoking
+anything.
 
 ## Claude Code plugin
 

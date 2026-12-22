@@ -1307,6 +1307,60 @@ async fn expired_code_is_invalid_grant() {
         &exchange(&server, &client_id, &code, &[]).await,
         "invalid_grant",
     );
+    assert!(labels(&server).await.is_empty());
+    assert_eq!(
+        count(
+            &server,
+            "SELECT count(*) FROM oauth_codes WHERE used_at IS NULL"
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn exchange_needs_no_redirect_uri() {
+    let Some((server, passkey)) = owned_server().await else {
+        return;
+    };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let code = authorized_code(&server, &passkey, &client_id).await;
+    let tokens = issued(&exchange(&server, &client_id, &code, &[("redirect_uri", None)]).await);
+    assert_eq!(api(&server, &tokens.access).await.status, 200);
+}
+
+#[tokio::test]
+async fn replaying_an_expired_code_still_revokes_the_grant() {
+    let Some((server, passkey)) = owned_server().await else {
+        return;
+    };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let code = authorized_code(&server, &passkey, &client_id).await;
+    let tokens = issued(&exchange(&server, &client_id, &code, &[]).await);
+    server.advance(600);
+    assert_refused(
+        &exchange(&server, &client_id, &code, &[]).await,
+        "invalid_grant",
+    );
+    assert_eq!(api(&server, &tokens.access).await.status, 401);
+}
+
+#[tokio::test]
+async fn reusing_a_rotated_refresh_token_after_it_expired_still_revokes_the_grant() {
+    let Some((server, _, client_id, first)) = signed_in_client().await else {
+        return;
+    };
+    server.advance(86_400);
+    let second = issued(&refresh(&server, &client_id, &first.refresh, &[]).await);
+    server.advance(29 * 86_400);
+    assert_refused(
+        &refresh(&server, &client_id, &first.refresh, &[]).await,
+        "invalid_grant",
+    );
+    assert_refused(
+        &refresh(&server, &client_id, &second.refresh, &[]).await,
+        "invalid_grant",
+    );
 }
 
 #[tokio::test]
@@ -1383,6 +1437,14 @@ async fn refresh_token_lasts_thirty_days_from_its_rotation() {
     assert_refused(
         &refresh(&server, &client_id, &second.refresh, &[]).await,
         "invalid_grant",
+    );
+    assert_eq!(
+        count(
+            &server,
+            "SELECT count(*) FROM tokens WHERE revoked_at IS NULL"
+        )
+        .await,
+        1
     );
 }
 
@@ -1606,13 +1668,7 @@ async fn token_endpoint_reads_clients_only_from_the_database() {
 #[tokio::test]
 async fn token_request_needs_each_parameter_once_in_a_form() {
     let Some(server) = server().await else { return };
-    for name in [
-        "grant_type",
-        "code",
-        "redirect_uri",
-        "client_id",
-        "code_verifier",
-    ] {
+    for name in ["grant_type", "code", "client_id", "code_verifier"] {
         for value in [None, Some("")] {
             assert_refused(
                 &exchange(&server, "ddc_x", "ddk_x", &[(name, value)]).await,
@@ -1638,6 +1694,20 @@ async fn token_request_needs_each_parameter_once_in_a_form() {
         )
         .await;
     assert_refused(&repeated, "invalid_request");
+    let repeated_redirect = server
+        .post_form(
+            "/oauth/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", "ddk_x"),
+                ("client_id", "ddc_x"),
+                ("code_verifier", VERIFIER),
+                ("redirect_uri", REDIRECT),
+                ("redirect_uri", REDIRECT),
+            ],
+        )
+        .await;
+    assert_refused(&repeated_redirect, "invalid_request");
     let not_a_form = post_json(
         &server,
         "/oauth/token",
@@ -1678,4 +1748,39 @@ async fn token_calls_delete_rows_expired_more_than_a_day_ago() {
     server.advance(1);
     refresh(&server, &client_id, "ddf_unknown", &[]).await;
     assert_eq!(count(&server, tokens).await, 1);
+}
+
+#[tokio::test]
+async fn exchange_waiting_on_a_client_being_deleted_is_invalid_grant() {
+    let Some((server, passkey)) = owned_server().await else {
+        return;
+    };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let other = registered_client(&server, "http://localhost/callback").await;
+    let code = authorized_code(&server, &passkey, &client_id).await;
+    let deleting = server.db.connection().begin().await.unwrap();
+    deleting
+        .execute_unprepared(&format!(
+            "UPDATE oauth_requests SET client_id = '{other}' WHERE client_id = '{client_id}'; DELETE FROM oauth_clients WHERE id = '{client_id}'"
+        ))
+        .await
+        .unwrap();
+    let commit_once_the_exchange_waits = async {
+        let waiting = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
+        let mut polls = 0;
+        while count(&server, waiting).await == 0 {
+            polls += 1;
+            assert!(polls < 100_000, "the exchange never waited for the client");
+        }
+        deleting.commit().await.unwrap();
+    };
+    let (answer, ()) = tokio::join!(
+        exchange(&server, &client_id, &code, &[]),
+        commit_once_the_exchange_waits
+    );
+    assert_refused(&answer, "invalid_grant");
+    for table in ["oauth_grants", "oauth_tokens", "tokens"] {
+        let rows = format!("SELECT count(*) FROM {table}");
+        assert_eq!(count(&server, &rows).await, 0, "{table}");
+    }
 }

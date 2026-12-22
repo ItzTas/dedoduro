@@ -190,7 +190,7 @@ async fn exchange(
     now: OffsetDateTime,
 ) -> Result<Issued, TokenError> {
     let code = parameters.required("code")?;
-    let redirect_uri = parameters.required("redirect_uri")?;
+    let redirect_uri = parameters.optional("redirect_uri");
     let client_id = parameters.required("client_id")?;
     let verifier = parameters.required("code_verifier")?;
     let client = stored_client(&state.database, client_id).await?;
@@ -198,14 +198,14 @@ async fn exchange(
     let code = oauth_codes::Entity::find_by_id(hash.clone())
         .one(&state.database)
         .await?
-        .filter(|code| code.expires_at > now)
+        .filter(|code| code.used_at.is_some() || code.expires_at > now)
         .ok_or(TokenError::InvalidGrant)?;
     let request = oauth_requests::Entity::find_by_id(code.request_id)
         .one(&state.database)
         .await?
         .ok_or(TokenError::InvalidGrant)?;
     let matches = request.client_id == client.id
-        && request.redirect_uri == redirect_uri
+        && redirect_uri.is_none_or(|uri| uri == request.redirect_uri)
         && request.code_challenge == URL_SAFE_NO_PAD.encode(hash_token(verifier))
         && same_resource(parameters.optional("resource"), &request.resource);
     if !matches {
@@ -260,7 +260,9 @@ async fn refresh(
     let found = oauth_tokens::Entity::find_by_id(hash.clone())
         .one(&state.database)
         .await?
-        .filter(|found| found.kind == TokenKind::Refresh && found.expires_at > now)
+        .filter(|found| {
+            found.kind == TokenKind::Refresh && (found.used_at.is_some() || found.expires_at > now)
+        })
         .ok_or(TokenError::InvalidGrant)?;
     let grant = oauth_grants::Entity::find_by_id(found.token_id)
         .one(&state.database)
