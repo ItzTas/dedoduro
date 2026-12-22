@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use tempfile::TempDir;
-use time::{OffsetDateTime, Time};
+use time::{OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 use tokio::runtime::{Builder, Runtime};
 
 const START: i64 = 1_797_328_800;
@@ -77,6 +77,11 @@ impl WallClock for MiddayClock {
 
     fn local_time(&self) -> Time {
         Time::from_hms(12, 0, 0).unwrap()
+    }
+
+    fn local(&self, at: OffsetDateTime) -> PrimitiveDateTime {
+        let local = at.to_offset(UtcOffset::from_hms(-3, 0, 0).unwrap());
+        PrimitiveDateTime::new(local.date(), local.time())
     }
 }
 

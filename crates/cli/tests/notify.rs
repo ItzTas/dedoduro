@@ -12,7 +12,7 @@ use std::io::{self, Cursor, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use support::{Outcome, Sandbox, Server, server};
-use time::{OffsetDateTime, Time};
+use time::{OffsetDateTime, PrimitiveDateTime, Time};
 
 const NOW: i64 = 1_797_328_800;
 const DEAD_SERVER: &str = "http://127.0.0.1:9";
@@ -118,6 +118,10 @@ impl WallClock for Recorder {
 
     fn local_time(&self) -> Time {
         self.local.get()
+    }
+
+    fn local(&self, at: OffsetDateTime) -> PrimitiveDateTime {
+        PrimitiveDateTime::new(at.date(), at.time())
     }
 }
 

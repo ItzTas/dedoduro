@@ -43,6 +43,7 @@ pub fn hook(agent: HookAgent, context: &Context, streams: &mut Streams) {
     let output = match event {
         ClaudeCodeEvent::PreToolUse => claude_code::pre_tool_use(&input, &context.dirs.home),
         ClaudeCodeEvent::SessionStart => Ok(claude_code::session_start(&input, context)),
+        ClaudeCodeEvent::UserPromptSubmit => claude_code::user_prompt_submit(&input, context),
         ClaudeCodeEvent::Stop => claude_code::stop(&input, context),
         ClaudeCodeEvent::SessionEnd => claude_code::session_end(&input, context).map(|()| None),
     };

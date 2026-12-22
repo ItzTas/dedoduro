@@ -1,5 +1,5 @@
 mod desktop;
-mod inbox;
+pub(crate) mod inbox;
 mod systemd;
 
 pub use desktop::{Desktop, DesktopError, NotifySend, SystemClock, WallClock};

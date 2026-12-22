@@ -1,12 +1,14 @@
-use super::{PanelCache, Place};
+use super::{PanelCache, Place, Seen, SessionFile, Sessions};
 use crate::Context;
 use crate::client::{ClientError, Connection};
 use crate::config::{Config, Level};
+use crate::notify::inbox::{self, InboxLine};
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::time::Duration;
+use time::Date;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 const SESSION_END_TIMEOUT: Duration = Duration::from_secs(1);
@@ -38,6 +40,14 @@ struct PreToolUse {
 
 #[derive(Serialize)]
 struct SessionStart {
+    #[serde(rename = "hookEventName")]
+    event: &'static str,
+    #[serde(rename = "additionalContext")]
+    additional_context: String,
+}
+
+#[derive(Serialize)]
+struct UserPromptSubmit {
     #[serde(rename = "hookEventName")]
     event: &'static str,
     #[serde(rename = "additionalContext")]
@@ -142,11 +152,20 @@ fn try_session_start(input: Input, context: &Context) -> anyhow::Result<Option<S
         }
     };
     match start(&connection, &input, place.as_ref()) {
-        Ok(started) => announce(started, folder, &cache),
+        Ok(started) => {
+            remember_session(&input.session_id, started.project_id.clone(), context);
+            announce(started, folder, &cache)
+        }
         Err(error) => {
             eprintln!("dedo hook: {error}");
             fall_back(level, folder, &cache)
         }
+    }
+}
+
+fn remember_session(session: &str, project: Option<String>, context: &Context) {
+    if let Err(error) = Sessions::new(context.dirs.sessions_dir()).start(session, project) {
+        eprintln!("dedo hook: cannot write the session file: {error}");
     }
 }
 
@@ -201,6 +220,65 @@ fn fall_back(
         Some(panel) => session_context(format!("(stale) {panel}")),
         None => session_context(UNREACHABLE.to_owned()),
     }
+}
+
+pub fn user_prompt_submit(text: &str, context: &Context) -> anyhow::Result<Option<String>> {
+    let input = parse(text)?;
+    let sessions = Sessions::new(context.dirs.sessions_dir());
+    let Some(mut file) = sessions.load(&input.session_id)? else {
+        return Ok(None);
+    };
+    let lines: Vec<InboxLine> = inbox::read(&context.dirs.inbox_file())?;
+    let fresh = unseen(lines, &mut file);
+    if fresh.is_empty() {
+        return Ok(None);
+    }
+    sessions.save(&input.session_id, &file)?;
+    let clock = context.notify.clock;
+    let today = clock.local(clock.utc()).date();
+    let entries: Vec<String> = fresh
+        .iter()
+        .map(|line| {
+            format!(
+                "- {} (due {}, id {})",
+                line.title,
+                due_label(clock.local(line.occurrence), today),
+                line.reminder
+            )
+        })
+        .collect();
+    encode(&Specific {
+        output: UserPromptSubmit {
+            event: "UserPromptSubmit",
+            additional_context: format!("dedoduro reminders:\n{}", entries.join("\n")),
+        },
+    })
+    .map(Some)
+}
+
+fn unseen(lines: Vec<InboxLine>, file: &mut SessionFile) -> Vec<InboxLine> {
+    let mut fresh = Vec::new();
+    for line in lines {
+        let mine = line.project == file.project && matches!(line.who.as_str(), "agent" | "anyone");
+        let seen = Seen {
+            reminder: line.reminder.clone(),
+            occurrence: line.occurrence,
+        };
+        if !mine || file.seen.contains(&seen) {
+            continue;
+        }
+        file.seen.push(seen);
+        fresh.push(line);
+    }
+    fresh
+}
+
+fn due_label(due: time::PrimitiveDateTime, today: Date) -> String {
+    let time = format!("{:02}:{:02}", due.hour(), due.minute());
+    if due.date() == today {
+        return time;
+    }
+    format!("{} {time}", due.date())
 }
 
 pub fn stop(text: &str, context: &Context) -> anyhow::Result<Option<String>> {

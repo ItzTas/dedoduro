@@ -7,6 +7,7 @@ const ADD_KINDS: &str = "Create a record; answers its id and version. kind is on
 - reminder: bring something back up at a time; data at (RFC 3339, required), repeat (daily|weekly|monthly|yearly), who (owner|agent|anyone); status done on a repeating one moves at to the next date and answers next; link reminds_about to any record
 - document: page, plan or decision, with path and name
 - test_run: a test run; data mode (automated|manual), command, cases; link executes to its procedure. junit: id of an uploaded JUnit XML (request_upload, mime application/xml) fills the counts and failed cases
+- file: made by request_upload, not by add; link it to the record or error it proves
 - session: one agent session; its body is the handoff
 - project: title is its name; refs path (~/...) or git find it
 - comment: needs a comments_on link

@@ -79,9 +79,10 @@ claude --plugin-dir plugin
 ```
 
 The plugin adds the MCP server `dedoduro`, which authenticates with the token from `dedo login`.
-Four hooks call `dedo`. Before each dedoduro tool call, one adds the session id, folder and git
+Five hooks call `dedo`. Before each dedoduro tool call, one adds the session id, folder and git
 remote, so the server knows which project and session wrote a record. At session start, one puts
-the project panel into the agent's context. At stop, one asks for a handoff, once, if the session
+the project panel into the agent's context. Before each prompt, one adds the reminders meant for
+the agent (see Reminders). At stop, one asks for a handoff, once, if the session
 wrote records and left none. When the session ends, one closes its session record. A skill tells
 the agent when to write each kind of record.
 
@@ -174,6 +175,50 @@ pytest, vitest and Playwright reports are covered by tests.
 
 Over the HTTP API, `POST /api/v1/request_upload` answers JSON with `upload`, `url`, `expires_at`,
 `quota` and `text` (the same line the MCP tool answers).
+
+## Reminders
+
+A `reminder` record says when to bring something back up. `data` has `at` (RFC 3339, required),
+`repeat` (`daily`, `weekly`, `monthly` or `yearly`) and `who` (`owner` by default, `agent` or
+`anyone`). A reminder is `waiting` until someone marks it `done` or `dropped`. Marking a repeating
+one done moves `at` to the next date, and snoozing means editing `at`. Link it to what it is
+about with `reminds_about`.
+
+Dates follow the server's `time_zone`, so a daily 09:00 reminder stays at 09:00 local time. List
+what is due, for every project or one:
+
+```sh
+dedo due
+dedo due --project billing
+```
+
+Notifications run on your laptop. `dedo notify install` writes a systemd user timer that runs
+`dedo notify` every 15 minutes. Each run asks the server what comes due soon and schedules a
+transient timer for the exact time, so a 14:00 reminder fires at 14:00. When one fires, `dedo`
+writes a line to the inbox, `~/.local/state/dedoduro/inbox.jsonl`, and shows a desktop popup for
+the reminders meant for you. `dedo notify uninstall` removes the timer.
+
+Set the options in `~/.config/dedoduro/config.toml`; these are the defaults:
+
+```toml
+[notify]
+interval_minutes = 15
+desktop = true
+inbox = true
+desktop_who = ["owner", "anyone"]
+urgency = "normal"
+```
+
+`interval_minutes` is how often the timer refreshes the schedule. `desktop` and `inbox` turn each
+channel on or off. `desktop_who` picks which `who` values get a popup, `urgency` is `low`,
+`normal` or `critical`, and `quiet_hours`, unset by default and written like `"22:00-08:00"`, holds popups back inside that window. Run `dedo
+notify install` again after changing the interval.
+
+The Claude Code plugin reads the inbox before each prompt. Reminders with `who: agent` or
+`anyone` for the session's project, and not shown to it yet, go into the agent's context as
+`dedoduro reminders:` followed by one line per reminder. Each is shown once per session. The hook
+reads only local files and never calls the server. The agent marks the reminder `done` once it has
+dealt with it.
 
 ## Confirming deletes
 

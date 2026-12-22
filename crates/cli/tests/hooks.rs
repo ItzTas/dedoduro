@@ -645,3 +645,220 @@ fn session_end_gives_up_when_the_server_hangs() {
     assert_eq!(outcome.code, 0);
     assert_eq!(outcome.stdout, "");
 }
+
+const SESSION: &str = "797240a4-fc4e-40c5-bfba-207ee7d03f7f";
+
+fn session_file(sandbox: &Sandbox) -> PathBuf {
+    sandbox
+        .dirs
+        .cache
+        .join("sessions")
+        .join(format!("{SESSION}.json"))
+}
+
+fn write_session(sandbox: &Sandbox, project: Option<&str>) {
+    fs::create_dir_all(sandbox.dirs.cache.join("sessions")).unwrap();
+    fs::write(
+        session_file(sandbox),
+        json!({"project": project, "seen": []}).to_string(),
+    )
+    .unwrap();
+}
+
+fn inbox_line(reminder: &str, occurrence: &str, project: Option<&str>, who: &str) -> Value {
+    json!({
+        "reminder": reminder,
+        "occurrence": occurrence,
+        "project": project,
+        "project_name": project.map(|_| "alpha"),
+        "title": format!("title of {reminder}"),
+        "who": who,
+        "fired_at": "2026-12-15T10:00:00Z"
+    })
+}
+
+fn write_inbox(sandbox: &Sandbox, lines: &[Value]) {
+    fs::create_dir_all(&sandbox.dirs.state).unwrap();
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    fs::write(sandbox.dirs.state.join("inbox.jsonl"), text).unwrap();
+}
+
+fn prompt(sandbox: &Sandbox) -> support::Outcome {
+    hook(
+        sandbox,
+        "user-prompt-submit",
+        &fixture("user-prompt-submit", None),
+    )
+}
+
+#[test]
+fn user_prompt_submit_injects_new_agent_reminders_once() {
+    let sandbox = Sandbox::new();
+    write_session(&sandbox, Some("p-1"));
+    write_inbox(
+        &sandbox,
+        &[
+            inbox_line("r-1", "2026-12-15T12:30:00Z", Some("p-1"), "agent"),
+            inbox_line("r-2", "2026-12-16T12:30:00Z", Some("p-1"), "anyone"),
+        ],
+    );
+
+    let first = prompt(&sandbox);
+
+    let output = &answer(&first)["hookSpecificOutput"];
+    assert_eq!(output["hookEventName"], "UserPromptSubmit");
+    assert_eq!(
+        output["additionalContext"],
+        "dedoduro reminders:\n- title of r-1 (due 09:30, id r-1)\n- title of r-2 (due 2026-12-16 09:30, id r-2)"
+    );
+    let second = prompt(&sandbox);
+    assert_eq!(second.code, 0);
+    assert_eq!(second.stdout, "");
+    write_inbox(
+        &sandbox,
+        &[
+            inbox_line("r-1", "2026-12-15T12:30:00Z", Some("p-1"), "agent"),
+            inbox_line("r-1", "2026-12-17T12:30:00Z", Some("p-1"), "agent"),
+        ],
+    );
+    let third = prompt(&sandbox);
+    assert_eq!(
+        answer(&third)["hookSpecificOutput"]["additionalContext"],
+        "dedoduro reminders:\n- title of r-1 (due 2026-12-17 09:30, id r-1)"
+    );
+}
+
+#[test]
+fn user_prompt_submit_skips_owner_and_other_projects() {
+    let sandbox = Sandbox::new();
+    write_session(&sandbox, Some("p-1"));
+    write_inbox(
+        &sandbox,
+        &[
+            inbox_line("r-1", "2026-12-15T12:30:00Z", Some("p-1"), "owner"),
+            inbox_line("r-2", "2026-12-15T12:30:00Z", Some("p-2"), "agent"),
+            inbox_line("r-3", "2026-12-15T12:30:00Z", None, "agent"),
+        ],
+    );
+
+    let outcome = prompt(&sandbox);
+
+    assert_eq!(outcome.code, 0);
+    assert_eq!(outcome.stdout, "");
+}
+
+#[test]
+fn user_prompt_submit_matches_lines_without_a_project_to_sessions_without_one() {
+    let sandbox = Sandbox::new();
+    write_session(&sandbox, None);
+    write_inbox(
+        &sandbox,
+        &[
+            inbox_line("r-1", "2026-12-15T12:30:00Z", None, "agent"),
+            inbox_line("r-2", "2026-12-15T12:30:00Z", Some("p-1"), "agent"),
+        ],
+    );
+
+    let outcome = prompt(&sandbox);
+
+    assert_eq!(
+        answer(&outcome)["hookSpecificOutput"]["additionalContext"],
+        "dedoduro reminders:\n- title of r-1 (due 09:30, id r-1)"
+    );
+}
+
+#[test]
+fn user_prompt_submit_needs_no_server() {
+    let sandbox = Sandbox::logged_in(&refused_server(), "token");
+    write_session(&sandbox, Some("p-1"));
+    write_inbox(
+        &sandbox,
+        &[inbox_line(
+            "r-1",
+            "2026-12-15T12:30:00Z",
+            Some("p-1"),
+            "agent",
+        )],
+    );
+
+    let outcome = prompt(&sandbox);
+
+    assert!(
+        outcome.stdout.contains("title of r-1"),
+        "{}",
+        outcome.stdout
+    );
+}
+
+#[test]
+fn user_prompt_submit_is_silent_without_session_file() {
+    let sandbox = Sandbox::new();
+    write_inbox(
+        &sandbox,
+        &[inbox_line(
+            "r-1",
+            "2026-12-15T12:30:00Z",
+            Some("p-1"),
+            "agent",
+        )],
+    );
+
+    let outcome = prompt(&sandbox);
+
+    assert_eq!(outcome.code, 0);
+    assert_eq!(outcome.stdout, "");
+    assert_eq!(outcome.stderr, "");
+}
+
+#[test]
+fn user_prompt_submit_is_silent_on_unreadable_files() {
+    let sandbox = Sandbox::new();
+    fs::create_dir_all(sandbox.dirs.cache.join("sessions")).unwrap();
+    fs::write(session_file(&sandbox), "not json").unwrap();
+
+    let outcome = prompt(&sandbox);
+
+    assert_eq!(outcome.code, 0);
+    assert_eq!(outcome.stdout, "");
+}
+
+#[test]
+fn session_start_writes_session_file() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    let project = server.project("alpha", "~/work");
+
+    hook(
+        &sandbox,
+        "session-start",
+        &session_start_input(&sandbox, SESSION),
+    );
+
+    let saved: Value =
+        serde_json::from_str(&fs::read_to_string(session_file(&sandbox)).unwrap()).unwrap();
+    assert_eq!(saved, json!({"project": project, "seen": []}));
+}
+
+#[test]
+fn session_start_keeps_the_reminders_already_shown_on_resume() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    let project = server.project("alpha", "~/work");
+    fs::create_dir_all(sandbox.dirs.cache.join("sessions")).unwrap();
+    let seen = json!([{"reminder": "r-1", "occurrence": "2026-12-15T12:30:00Z"}]);
+    fs::write(
+        session_file(&sandbox),
+        json!({"project": null, "seen": seen}).to_string(),
+    )
+    .unwrap();
+
+    hook(
+        &sandbox,
+        "session-start",
+        &session_start_input(&sandbox, SESSION),
+    );
+
+    let saved: Value =
+        serde_json::from_str(&fs::read_to_string(session_file(&sandbox)).unwrap()).unwrap();
+    assert_eq!(saved, json!({"project": project, "seen": seen}));
+}

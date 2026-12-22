@@ -1,9 +1,11 @@
 pub mod claude_code;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use time::OffsetDateTime;
 
 pub struct Place {
     pub folder: String,
@@ -126,6 +128,68 @@ fn is_file_stem(text: &str) -> bool {
         && text
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || character == '-')
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    pub reminder: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub occurrence: OffsetDateTime,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct SessionFile {
+    pub project: Option<String>,
+    #[serde(default)]
+    pub seen: Vec<Seen>,
+}
+
+pub struct Sessions {
+    dir: PathBuf,
+}
+
+impl Sessions {
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    fn path(&self, session: &str) -> io::Result<PathBuf> {
+        if !is_file_stem(session) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the session id is not a plain identifier",
+            ));
+        }
+        Ok(self.dir.join(format!("{session}.json")))
+    }
+
+    pub fn load(&self, session: &str) -> io::Result<Option<SessionFile>> {
+        let text = match fs::read_to_string(self.path(session)?) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        serde_json::from_str(&text)
+            .map(Some)
+            .map_err(io::Error::other)
+    }
+
+    pub fn save(&self, session: &str, file: &SessionFile) -> io::Result<()> {
+        let path = self.path(session)?;
+        fs::create_dir_all(&self.dir)?;
+        let text = serde_json::to_string(file).map_err(io::Error::other)?;
+        fs::write(path, text)
+    }
+
+    pub fn start(&self, session: &str, project: Option<String>) -> io::Result<()> {
+        let seen = self
+            .load(session)
+            .ok()
+            .flatten()
+            .map(|file| file.seen)
+            .unwrap_or_default();
+        self.save(session, &SessionFile { project, seen })
+    }
 }
 
 pub struct PanelCache {

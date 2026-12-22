@@ -56,6 +56,10 @@ impl Dirs {
         self.state.join("deliveries.jsonl")
     }
 
+    pub(crate) fn sessions_dir(&self) -> PathBuf {
+        self.cache.join("sessions")
+    }
+
     pub(crate) fn panel_cache(&self) -> PathBuf {
         self.cache.join("panel")
     }

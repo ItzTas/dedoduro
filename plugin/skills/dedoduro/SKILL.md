@@ -33,6 +33,34 @@ Before you stop, if you created or changed records, write the handoff on your ow
 `edit(id: "current", body: ...)`. Say what was done, where you stopped, and the next step. The
 next session reads it in its project panel. The Stop hook reminds you once if you forgot.
 
+## Attachments
+
+To attach a file, call `request_upload` and send the bytes with `curl -T <file> '<url>'`. The URL
+works once and expires after 15 minutes. Never put file contents in a tool call as base64.
+
+Link a screenshot or log to the run or error it proves, with `attach_to` on the upload. When you
+read a file with `get`, images come back as images and text files as their first 20 KB.
+
+## Test runs
+
+Write a manual test procedure as a `document`. Record each run as a `test_run` that `executes` the
+document, with one case per step you checked and its result.
+
+For an automated run, import its JUnit XML instead of typing the cases. From a terminal, use
+`dedo test import <report.xml>`. Through the tools, upload the report with `request_upload` (mime
+`application/xml`), then `add(kind: "test_run", junit: <upload id>)`. Fields you pass in `data`
+override what the import found.
+
+## Reminders
+
+When something has to be checked later, add a `reminder`. Its `data.at` is the time, and
+`data.who` says who it is for: `agent` for you or the next session, `owner` for the person, or
+`anyone`. Link it to the record it is about with `reminds_about`.
+
+Reminders for the agent show up at the start of a prompt, under `dedoduro reminders:`. Handle each
+one, then mark it done with `edit(id: ..., status: "done")`. A repeating reminder moves to its next date.
+To put one off, edit its `at` instead.
+
 ## Which project
 
 The folder picks the project. Pass `project` only when the folder matches none, or more than one.

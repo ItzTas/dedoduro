@@ -1,7 +1,7 @@
 use crate::config::Urgency;
 use std::io;
 use std::process::{Command, Stdio};
-use time::{OffsetDateTime, Time};
+use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DesktopError {
@@ -45,6 +45,7 @@ impl Desktop for NotifySend {
 pub trait WallClock {
     fn utc(&self) -> OffsetDateTime;
     fn local_time(&self) -> Time;
+    fn local(&self, at: OffsetDateTime) -> PrimitiveDateTime;
 }
 
 pub struct SystemClock;
@@ -59,6 +60,33 @@ impl WallClock for SystemClock {
         let hour = u8::try_from(now.hour()).unwrap_or_default();
         let minute = u8::try_from(now.minute()).unwrap_or_default();
         Time::from_hms(hour, minute, 0).unwrap_or(Time::MIDNIGHT)
+    }
+
+    fn local(&self, at: OffsetDateTime) -> PrimitiveDateTime {
+        let Ok(instant) = jiff::Timestamp::from_nanosecond(at.unix_timestamp_nanos()) else {
+            return PrimitiveDateTime::new(at.date(), at.time());
+        };
+        let zoned = instant.to_zoned_datetime(jiff::tz::TimeZone::system());
+        let date = u8::try_from(zoned.month())
+            .ok()
+            .and_then(|month| Month::try_from(month).ok())
+            .and_then(|month| {
+                Date::from_calendar_date(
+                    i32::from(zoned.year()),
+                    month,
+                    u8::try_from(zoned.day()).ok()?,
+                )
+                .ok()
+            });
+        let time = Time::from_hms(
+            u8::try_from(zoned.hour()).unwrap_or_default(),
+            u8::try_from(zoned.minute()).unwrap_or_default(),
+            0,
+        );
+        match (date, time) {
+            (Some(date), Ok(time)) => PrimitiveDateTime::new(date, time),
+            _ => PrimitiveDateTime::new(at.date(), at.time()),
+        }
     }
 }
 
