@@ -116,6 +116,16 @@ const waiting = {
 
 const buttons = document.querySelectorAll("button[data-ceremony]");
 
+window.addEventListener("pageshow", (event) => {
+  if (!event.persisted) {
+    return;
+  }
+  buttons.forEach((button) => {
+    button.disabled = false;
+  });
+  document.getElementById("status").textContent = "";
+});
+
 buttons.forEach((button) => {
   button.addEventListener("click", async () => {
     const status = document.getElementById("status");

@@ -137,7 +137,9 @@ only = false
   passkey.
 
 The sign-in has to finish in the browser that started it, within the 10 minutes the consent page
-lasts. The server connects to the provider directly and does not use `HTTP_PROXY` or
+lasts. The server checks this with a cookie. Over HTTPS it is a `__Host-` cookie, which only an HTTPS
+server on your `public_url` host can set. On a loopback HTTP address, servers on other ports of the same host
+share cookies with dedoduro, so the check holds only if you trust them. The server connects to the provider directly and does not use `HTTP_PROXY` or
 `HTTPS_PROXY`.
 
 ## Claude Code plugin

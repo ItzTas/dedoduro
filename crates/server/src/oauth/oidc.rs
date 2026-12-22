@@ -29,10 +29,12 @@ use url::Url;
 use uuid::Uuid;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
-const COOKIE: &str = "dedoduro_oidc";
+const HOST_COOKIE: &str = "__Host-dedoduro_oidc";
+const LOOPBACK_COOKIE: &str = "dedoduro_oidc";
 const CALLBACK_PATH: &str = "/oauth/oidc/callback";
 const UNREACHABLE: &str = "cannot use the sign-in provider";
-const UNUSABLE_ANSWER: &str = "the sign-in provider's answer could not be used";
+const UNUSABLE_ANSWER: &str =
+    "the sign-in provider's answer could not be used; go back and try again";
 const OTHER_BROWSER: &str =
     "this sign-in did not start in this browser; start it again from the app";
 const UNKNOWN_SIGN_IN: &str = "this sign-in expired; start it again from the app";
@@ -275,23 +277,27 @@ fn redirect_uri(oauth: &OAuth) -> String {
     format!("{}{CALLBACK_PATH}", oauth.issuer)
 }
 
-fn cookie(oauth: &OAuth, value: &str, max_age: i64) -> String {
-    let secure = if oauth.issuer.starts_with("https:") {
-        "; Secure"
-    } else {
-        ""
-    };
-    format!("{COOKIE}={value}; HttpOnly; SameSite=Lax; Path=/oauth/oidc; Max-Age={max_age}{secure}")
+fn cookie_kind(oauth: &OAuth) -> (&'static str, &'static str) {
+    if oauth.issuer.starts_with("https:") {
+        return (HOST_COOKIE, "Secure; ");
+    }
+    (LOOPBACK_COOKIE, "")
 }
 
-fn browser_state(headers: &HeaderMap) -> Option<&str> {
+fn cookie(oauth: &OAuth, value: &str, max_age: i64) -> String {
+    let (name, secure) = cookie_kind(oauth);
+    format!("{name}={value}; {secure}HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}")
+}
+
+fn browser_state<'a>(oauth: &OAuth, headers: &'a HeaderMap) -> Option<&'a str> {
+    let (expected, _) = cookie_kind(oauth);
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(name, _)| *name == COOKIE)
+        .find(|(name, _)| *name == expected)
         .map(|(_, value)| value)
 }
 
@@ -448,7 +454,7 @@ async fn handle_return(
 ) -> Result<Response, Refusal> {
     let sent_state = query
         .get("state")
-        .filter(|sent| browser_state(headers) == Some(sent.as_str()))
+        .filter(|sent| browser_state(oauth, headers) == Some(sent.as_str()))
         .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, OTHER_BROWSER))?;
     let attempt = claim(state, sent_state).await?;
     if query.contains_key("error") {

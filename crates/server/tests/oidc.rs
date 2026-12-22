@@ -26,9 +26,11 @@ const UNUSABLE: &str = "the sign-in provider";
 #[derive(Default)]
 struct Behaviour {
     issuer: Option<String>,
+    authorization_endpoint: Option<String>,
     token_endpoint: Option<String>,
     claims: Value,
     token_answer: Option<(u16, String)>,
+    token_padding: usize,
     discovery_padding: usize,
 }
 
@@ -98,9 +100,13 @@ async fn discovery(State(provider): State<Arc<Provider>>) -> Json<Value> {
         .token_endpoint
         .clone()
         .unwrap_or_else(|| format!("{}/token", provider.issuer));
+    let authorization_endpoint = behaviour
+        .authorization_endpoint
+        .clone()
+        .unwrap_or_else(|| format!("{}/auth?tenant=7", provider.issuer));
     Json(json!({
         "issuer": issuer,
-        "authorization_endpoint": format!("{}/auth?tenant=7", provider.issuer),
+        "authorization_endpoint": authorization_endpoint,
         "token_endpoint": token_endpoint,
         "padding": "x".repeat(behaviour.discovery_padding),
     }))
@@ -126,7 +132,11 @@ async fn token(
         return (status, location, body.clone()).into_response();
     }
     let payload = URL_SAFE_NO_PAD.encode(behaviour.claims.to_string());
-    Json(json!({"id_token": format!("e30.{payload}.c2ln")})).into_response()
+    Json(json!({
+        "id_token": format!("e30.{payload}.c2ln"),
+        "padding": "x".repeat(behaviour.token_padding),
+    }))
+    .into_response()
 }
 
 struct SignIn {
@@ -206,7 +216,7 @@ fn redirected_code(answer: &Answer) -> HashMap<String, String> {
 fn assert_cookie_cleared(answer: &Answer) {
     assert_eq!(
         answer.header("set-cookie"),
-        Some("dedoduro_oidc=; HttpOnly; SameSite=Lax; Path=/oauth/oidc; Max-Age=0; Secure"),
+        Some("__Host-dedoduro_oidc=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"),
         "{}",
         answer.headers
     );
@@ -245,7 +255,7 @@ async fn oidc_sign_in_redirects_back_with_code() {
     assert_eq!(
         cookie,
         format!(
-            "dedoduro_oidc={state}; HttpOnly; SameSite=Lax; Path=/oauth/oidc; Max-Age=600; Secure"
+            "__Host-dedoduro_oidc={state}; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=600"
         )
     );
     assert_eq!(
@@ -269,7 +279,7 @@ async fn oidc_sign_in_redirects_back_with_code() {
     let done = callback(
         &server,
         &[("code", "provider-code"), ("state", state)],
-        Some(&format!("dedoduro_oidc={state}")),
+        Some(&format!("__Host-dedoduro_oidc={state}")),
     )
     .await;
 
@@ -304,7 +314,7 @@ async fn oidc_sign_in_redirects_back_with_code() {
 }
 
 #[tokio::test]
-async fn a_loopback_address_offers_the_provider_without_a_secure_cookie() {
+async fn a_loopback_address_signs_in_with_an_unprefixed_cookie() {
     let provider = Provider::serve().await;
     let Some(server) = server_with_oidc_at("http://127.0.0.1:8080", provider.config()).await else {
         return;
@@ -313,9 +323,55 @@ async fn a_loopback_address_offers_the_provider_without_a_secure_cookie() {
     assert!(page.body.contains("data-ceremony=\"oidc\""));
     assert!(!page.body.contains("cannot sign in here"), "{}", page.body);
     let id = request_id(&page);
-    let answer = post_start(&server, &id, &[]).await;
-    let cookie = answer.header("set-cookie").unwrap();
-    assert!(cookie.ends_with("Max-Age=600"), "{cookie}");
+
+    let started = post_start(&server, &id, &[]).await;
+    let url: Url = json(&started)["redirect"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let query = parameters(&url);
+    let state = &query["state"];
+    assert_eq!(
+        started.header("set-cookie").unwrap(),
+        format!("dedoduro_oidc={state}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600")
+    );
+    provider.change(|behaviour| behaviour.claims = provider.claims(&server, &query["nonce"]));
+    let sent = [("code", "provider-code"), ("state", state.as_str())];
+
+    let prefixed = callback(
+        &server,
+        &sent,
+        Some(&format!("__Host-dedoduro_oidc={state}")),
+    )
+    .await;
+    let done = callback(&server, &sent, Some(&format!("dedoduro_oidc={state}"))).await;
+
+    assert_eq!(prefixed.status, 400, "{}", prefixed.body);
+    redirected_code(&done);
+    for answer in [prefixed, done] {
+        assert_eq!(
+            answer.header("set-cookie"),
+            Some("dedoduro_oidc=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
+        );
+    }
+}
+
+#[tokio::test]
+async fn oidc_is_ignored_while_oauth_is_off() {
+    let provider = Provider::serve().await;
+    let Some(server) = server_with_oidc_at("http://dedoduro.lan:8080", provider.config()).await
+    else {
+        return;
+    };
+
+    let health = server.get("/healthz", None).await;
+    let start = post_start(&server, "0198c1de-0000-7000-8000-000000000000", &[]).await;
+    let back = server.get("/oauth/oidc/callback?state=x", None).await;
+
+    assert_eq!(health.status, 200, "{}", health.body);
+    assert_eq!(start.status, 401, "{}", start.body);
+    assert_eq!(back.status, 401, "{}", back.body);
 }
 
 #[tokio::test]
@@ -392,17 +448,12 @@ async fn oidc_failed_exchange_leaves_the_request_to_try_again() {
         return;
     };
     let id = pending_request(&server).await;
-    let oversized = format!(
-        "{{\"id_token\": \"a.b.c\", \"padding\": \"{}\"}}",
-        "x".repeat(65 * 1024)
-    );
     for (status, body) in [
         (400, "{\"error\": \"invalid_grant\"}".to_owned()),
         (307, String::new()),
         (200, "not JSON".to_owned()),
         (200, "{\"access_token\": \"a\"}".to_owned()),
         (200, "{\"id_token\": \"a.b.c\"}".to_owned()),
-        (200, oversized),
     ] {
         let sign_in = start(&server, &id).await;
         let before = provider.exchanges();
@@ -412,12 +463,27 @@ async fn oidc_failed_exchange_leaves_the_request_to_try_again() {
 
         assert_eq!(answer.status, 502, "{status}: {}", answer.body);
         assert!(!answer.body.contains("invalid_grant"), "{}", answer.body);
+        assert!(
+            answer.body.contains("go back and try again"),
+            "{}",
+            answer.body
+        );
         assert_eq!(provider.exchanges(), before + 1, "{status}");
     }
     let sign_in = start(&server, &id).await;
     let claims = provider.claims(&server, &sign_in.nonce);
     provider.change(|behaviour| {
         behaviour.token_answer = None;
+        behaviour.token_padding = 65 * 1024;
+        behaviour.claims = claims;
+    });
+    let large = come_back(&server, &sign_in).await;
+    assert_eq!(large.status, 502, "{}", large.body);
+
+    let sign_in = start(&server, &id).await;
+    let claims = provider.claims(&server, &sign_in.nonce);
+    provider.change(|behaviour| {
+        behaviour.token_padding = 0;
         behaviour.claims = claims;
     });
     redirected_code(&come_back(&server, &sign_in).await);
@@ -485,7 +551,12 @@ async fn oidc_callback_from_another_browser_is_refused() {
     provider.change(|behaviour| behaviour.claims = claims);
     let query = [("code", "provider-code"), ("state", sign_in.state.as_str())];
 
-    for cookie in [None, Some("dedoduro_oidc=another-state")] {
+    let unprefixed = format!("dedoduro_oidc={}", sign_in.state);
+    for cookie in [
+        None,
+        Some("__Host-dedoduro_oidc=another-state"),
+        Some(unprefixed.as_str()),
+    ] {
         let answer = callback(&server, &query, cookie).await;
         assert_eq!(answer.status, 400, "{cookie:?}: {}", answer.body);
         assert_cookie_cleared(&answer);
@@ -603,6 +674,13 @@ async fn discovery_refuses_a_plain_http_endpoint_and_a_large_document() {
 
     provider.change(|behaviour| {
         behaviour.token_endpoint = None;
+        behaviour.authorization_endpoint = Some("http://provider.example/auth".to_owned());
+    });
+    let plain = post_start(&server, &id, &[]).await;
+    assert_eq!(plain.status, 502, "{}", plain.body);
+
+    provider.change(|behaviour| {
+        behaviour.authorization_endpoint = None;
         behaviour.discovery_padding = 65 * 1024;
     });
     let large = post_start(&server, &id, &[]).await;
