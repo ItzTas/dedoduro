@@ -1,5 +1,6 @@
 use etcetera::base_strategy::{BaseStrategy, choose_base_strategy};
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -169,12 +170,21 @@ impl From<QuietHours> for String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotifyConfig {
+    #[serde(deserialize_with = "at_least_one_minute")]
     pub interval_minutes: u32,
     pub desktop: bool,
     pub inbox: bool,
     pub desktop_who: Vec<Who>,
     pub quiet_hours: Option<QuietHours>,
     pub urgency: Urgency,
+}
+
+fn at_least_one_minute<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let minutes = u32::deserialize(deserializer)?;
+    if minutes == 0 {
+        return Err(D::Error::custom("interval_minutes must be at least 1"));
+    }
+    Ok(minutes)
 }
 
 impl Default for NotifyConfig {
@@ -296,6 +306,23 @@ mod tests {
         ] {
             assert!(text.parse::<QuietHours>().is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn notify_interval_zero_is_refused() {
+        let refused =
+            toml::from_str::<Config>("server = \"http://x\"\n[notify]\ninterval_minutes = 0\n")
+                .unwrap_err();
+        let one: Config =
+            toml::from_str("server = \"http://x\"\n[notify]\ninterval_minutes = 1\n").unwrap();
+
+        assert!(
+            refused
+                .to_string()
+                .contains("interval_minutes must be at least 1"),
+            "{refused}"
+        );
+        assert_eq!(one.notify.interval_minutes, 1);
     }
 
     #[test]
