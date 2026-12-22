@@ -3,6 +3,7 @@ use crate::api::{self, ApiError, no_route, wrong_method};
 use crate::auth::protect;
 use crate::confirm;
 use crate::mcp::Diary;
+use crate::oauth::{self, ClientDocuments, HttpDocuments, OAuth};
 use crate::ops::Ops;
 use crate::page::Refusal;
 use crate::passkey::{self, Passkeys};
@@ -33,12 +34,15 @@ pub struct AppState {
     pub(crate) passkeys: Arc<Passkeys>,
     pub(crate) ops: Ops,
     pub(crate) storage: Option<Storage>,
+    pub(crate) oauth: Option<Arc<OAuth>>,
     pub(crate) shutdown: CancellationToken,
 }
 
 impl AppState {
     pub fn new(clock: Clock, database: DatabaseConnection, public_url: Url) -> Self {
         let store = store_in(&clock, &database, TimeZone::default());
+        let oauth = oauth::issuer(&public_url)
+            .map(|issuer| Arc::new(OAuth::new(issuer, Arc::new(HttpDocuments))));
         Self {
             ops: Ops::new(store.clone(), database.clone(), clock.clone()),
             store,
@@ -47,6 +51,7 @@ impl AppState {
             database,
             public_url,
             storage: None,
+            oauth,
             shutdown: CancellationToken::new(),
         }
     }
@@ -62,6 +67,17 @@ impl AppState {
 
     pub fn with_storage(self, storage: Option<Storage>) -> Self {
         Self { storage, ..self }
+    }
+
+    pub fn with_client_documents(self, documents: Arc<dyn ClientDocuments>) -> Self {
+        let oauth = self
+            .oauth
+            .map(|oauth| Arc::new(OAuth::new(oauth.issuer.clone(), documents)));
+        Self { oauth, ..self }
+    }
+
+    pub fn oauth(&self) -> Option<&OAuth> {
+        self.oauth.as_deref()
     }
 
     pub fn mcp_stream_cancellation(&self) -> CancellationToken {
@@ -112,7 +128,11 @@ pub fn router(state: AppState) -> Router {
     let ceremonies = passkey::routes()
         .merge(confirm::public_routes())
         .route_layer(from_fn_with_state(state.clone(), same_origin));
-    Router::new()
+    let public = match &state.oauth {
+        Some(oauth) => Router::new().merge(oauth::routes(&oauth.issuer)),
+        None => Router::new(),
+    };
+    public
         .route("/healthz", get(healthz))
         .route("/static/passkey.js", get(script))
         .merge(upload::routes())

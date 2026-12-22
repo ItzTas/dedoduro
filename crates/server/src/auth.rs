@@ -6,14 +6,18 @@ use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use dedoduro_core::entity::tokens;
 use dedoduro_core::ids::TokenId;
+use dedoduro_core::secret::Secret;
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait, Condition, DbErr, EntityTrait, QueryFilter};
 use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
 
 pub const TOKEN_PREFIX: &str = "ddr_";
+const RANDOM_BYTES: usize = 32;
 const LAST_USED_INTERVAL: Duration = Duration::minutes(1);
 
 #[derive(Clone, Debug)]
@@ -26,20 +30,29 @@ pub fn hash_token(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
 
+pub fn random_token(prefix: &str) -> Result<Secret, getrandom::Error> {
+    let mut bytes = [0u8; RANDOM_BYTES];
+    getrandom::fill(&mut bytes)?;
+    Ok(Secret::new(format!(
+        "{prefix}{}",
+        URL_SAFE_NO_PAD.encode(bytes)
+    )))
+}
+
 pub fn protect(router: Router<AppState>, state: AppState) -> Router<AppState> {
     router.layer(from_fn_with_state(state, authenticate))
 }
 
 async fn authenticate(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
     let Some(token) = bearer(request.headers()) else {
-        return unauthorized();
+        return unauthorized(&state);
     };
     match principal(&state, token).await {
         Ok(Some(principal)) => {
             request.extensions_mut().insert(principal);
             next.run(request).await
         }
-        Ok(None) => unauthorized(),
+        Ok(None) => unauthorized(&state),
         Err(error) if request.uri().path().starts_with("/api/v1/") => {
             ApiError::internal(&error, "cannot check the token").into_response()
         }
@@ -64,10 +77,14 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
     Some(token)
 }
 
-fn unauthorized() -> Response {
+fn unauthorized(state: &AppState) -> Response {
+    let challenge = state
+        .oauth
+        .as_ref()
+        .map_or_else(|| "Bearer".to_owned(), |oauth| oauth.challenge());
     (
         StatusCode::UNAUTHORIZED,
-        [(WWW_AUTHENTICATE, "Bearer")],
+        [(WWW_AUTHENTICATE, challenge)],
         "unauthorized",
     )
         .into_response()

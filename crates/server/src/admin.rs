@@ -1,6 +1,4 @@
-use crate::auth::{TOKEN_PREFIX, hash_token};
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use crate::auth::{TOKEN_PREFIX, hash_token, random_token};
 use dedoduro_core::clock::Clock;
 use dedoduro_core::entity::{passkey_codes, tokens};
 use dedoduro_core::error::CoreError;
@@ -19,7 +17,6 @@ use time::{Duration, OffsetDateTime};
 use url::Url;
 use uuid::Uuid;
 
-const RANDOM_BYTES: usize = 32;
 const CODE_LIFETIME: Duration = Duration::minutes(15);
 
 #[derive(Debug, Error)]
@@ -58,29 +55,23 @@ impl From<tokens::Model> for TokenInfo {
     }
 }
 
-fn random() -> Result<String, AdminError> {
-    let mut bytes = [0u8; RANDOM_BYTES];
-    getrandom::fill(&mut bytes).map_err(AdminError::Random)?;
-    Ok(URL_SAFE_NO_PAD.encode(bytes))
-}
-
 pub async fn create_token(
     database: &DatabaseConnection,
     clock: &Clock,
     label: &str,
 ) -> Result<Secret, AdminError> {
-    let token = format!("{TOKEN_PREFIX}{}", random()?);
+    let token = random_token(TOKEN_PREFIX).map_err(AdminError::Random)?;
     let row = tokens::ActiveModel {
         id: Set(TokenId::new().into()),
         label: Set(label.to_owned()),
-        hash: Set(hash_token(&token)),
+        hash: Set(hash_token(token.expose())),
         client: Set(None),
         created_at: Set(clock()),
         last_used_at: Set(None),
         revoked_at: Set(None),
     };
     match row.insert(database).await {
-        Ok(_) => Ok(Secret::new(token)),
+        Ok(_) => Ok(token),
         Err(error) if matches!(error.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) => {
             Err(AdminError::LabelTaken(label.to_owned()))
         }
@@ -119,10 +110,10 @@ pub async fn passkey_code(
     clock: &Clock,
     public_url: &Url,
 ) -> Result<(Secret, Url), AdminError> {
-    let code = random()?;
+    let code = random_token("").map_err(AdminError::Random)?;
     passkey_codes::ActiveModel {
         id: Set(Uuid::now_v7()),
-        hash: Set(hash_token(&code)),
+        hash: Set(hash_token(code.expose())),
         expires_at: Set(clock() + CODE_LIFETIME),
         used_at: Set(None),
     }
@@ -133,8 +124,10 @@ pub async fn passkey_code(
         "{}/passkey/register",
         public_url.path().trim_end_matches('/')
     ));
-    link.query_pairs_mut().clear().append_pair("code", &code);
-    Ok((Secret::new(code), link))
+    link.query_pairs_mut()
+        .clear()
+        .append_pair("code", code.expose());
+    Ok((code, link))
 }
 
 pub async fn confirm(
