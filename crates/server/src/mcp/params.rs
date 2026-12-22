@@ -354,6 +354,16 @@ pub struct RequestUploadParams {
 impl RequestUploadParams {
     pub fn request(self) -> Result<UploadRequest, CoreError> {
         if let Some(record) = self.record {
+            let mixed = self.name.is_some()
+                || self.path.is_some()
+                || self.attach_to.is_some()
+                || self.project != ProjectArg::FromContext;
+            if mixed {
+                return Err(CoreError::InvalidArgument(
+                    "record asks for a new version; leave out name, path, project and attach_to"
+                        .to_string(),
+                ));
+            }
             return Ok(UploadRequest::Version {
                 record,
                 mime: self.mime,

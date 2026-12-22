@@ -499,6 +499,39 @@ async fn version_request_refuses_a_record_that_is_not_a_file() {
 }
 
 #[tokio::test]
+async fn version_request_refuses_new_file_fields() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let sent = harness
+        .send("a.bin", "application/octet-stream", b"one")
+        .await;
+    let fields = [
+        ("name", json!("b.bin")),
+        ("path", json!("docs")),
+        ("project", json!("none")),
+        ("attach_to", sent["id"].clone()),
+    ];
+
+    for (field, value) in fields {
+        let mut request = json!({"record": sent["id"]});
+        request[field] = value;
+
+        let refused = harness.post("/api/v1/request_upload", request).await;
+
+        assert_eq!(refused.status, 400, "{field}: {}", refused.body);
+        assert!(
+            refused.body.contains(
+                "record asks for a new version; leave out name, path, project and attach_to"
+            ),
+            "{field}: {}",
+            refused.body
+        );
+    }
+    assert_eq!(harness.count("SELECT count(*) FROM uploads").await, 1);
+}
+
+#[tokio::test]
 async fn attach_to_links_the_file() {
     let Some(harness) = harness().await else {
         return;
