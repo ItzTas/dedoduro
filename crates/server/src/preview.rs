@@ -83,7 +83,11 @@ fn unchanged(bytes: &[u8], mime: &str) -> Result<Option<Image>, PreviewError> {
     if !fits(bytes.len()) {
         return Ok(None);
     }
-    let (width, height) = checked_dimensions(reader(bytes), Some(*format))?;
+    let (width, height) = match checked_dimensions(reader(bytes), Some(*format)) {
+        Ok(dimensions) => dimensions,
+        Err(PreviewError::TooLarge) => return Err(PreviewError::TooLarge),
+        Err(PreviewError::Image(_)) => return Ok(None),
+    };
     if width.max(height) > MAX_IMAGE_EDGE {
         return Ok(None);
     }
@@ -220,6 +224,16 @@ mod tests {
         assert!(base64_len(shown.data.len()) <= MAX_IMAGE_BASE64);
         assert_eq!(shown.mime, "image/jpeg");
         assert!(size_of(&shown.data).0 <= MAX_IMAGE_EDGE);
+    }
+
+    #[test]
+    fn png_labelled_jpeg_is_decoded() {
+        let original = solid(100, 80, ImageFormat::Png);
+
+        let shown = image(&original, "image/jpeg").unwrap();
+
+        assert_eq!(shown.mime, "image/png");
+        assert_eq!(size_of(&shown.data), (100, 80));
     }
 
     #[test]
