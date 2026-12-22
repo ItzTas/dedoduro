@@ -565,6 +565,7 @@ async fn delete_queues_and_sweeps_objects() {
     .unwrap();
 
     assert_eq!(harness.files().await, 0);
+    assert_eq!(harness.count("SELECT count(*) FROM uploads").await, 0);
     assert_eq!(harness.storage.keys().await.unwrap().len(), 1);
     assert_eq!(
         harness.count("SELECT count(*) FROM blob_deletions").await,

@@ -267,6 +267,7 @@ pub(super) async fn delete(writer: &mut Writer, plan: &DeletePlan) -> Result<(),
     for statement in [
         "DELETE FROM statuses WHERE project IN (SELECT id FROM s)",
         "DELETE FROM type_rules WHERE project IN (SELECT id FROM s)",
+        "DELETE FROM uploads WHERE record_id IN (SELECT id FROM s)",
         "DELETE FROM records WHERE id IN (SELECT id FROM s)",
     ] {
         writer
