@@ -6,6 +6,7 @@ pub use desktop::{Desktop, DesktopError, NotifySend, SystemClock, WallClock};
 pub use systemd::{Scheduled, SystemSystemctl, Systemctl, SystemdTimers, TimerError, Timers};
 
 use crate::args::NotifyCommand;
+use crate::atomic;
 use crate::client::{ClientError, Connection};
 use crate::config::{Config, NotifyConfig, Who};
 use crate::{Context, Streams};
@@ -149,15 +150,14 @@ fn read_cache(context: &Context) -> anyhow::Result<Option<Schedule>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
     };
-    Ok(serde_json::from_str(&text).ok())
+    serde_json::from_str(&text)
+        .map(Some)
+        .with_context(|| format!("cannot parse {}", path.display()))
 }
 
 fn write_cache(context: &Context, schedule: &Schedule) -> anyhow::Result<()> {
     let path = context.dirs.schedule_cache();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(&path, serde_json::to_string(schedule)?)
+    atomic::write(&path, serde_json::to_string(schedule)?)
         .with_context(|| format!("cannot write {}", path.display()))
 }
 

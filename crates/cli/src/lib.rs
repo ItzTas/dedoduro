@@ -1,4 +1,5 @@
 mod args;
+mod atomic;
 mod client;
 mod commands;
 mod config;

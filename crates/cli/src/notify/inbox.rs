@@ -1,3 +1,4 @@
+use crate::atomic;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
@@ -49,8 +50,5 @@ pub fn replace<T: Serialize>(path: &Path, lines: &[T]) -> io::Result<()> {
         text.push_str(&serde_json::to_string(line).map_err(io::Error::other)?);
         text.push('\n');
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, text)
+    atomic::write(path, text)
 }

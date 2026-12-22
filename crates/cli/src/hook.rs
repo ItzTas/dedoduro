@@ -1,5 +1,6 @@
 pub mod claude_code;
 
+use crate::atomic;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::fs;
@@ -176,9 +177,8 @@ impl Sessions {
 
     pub fn save(&self, session: &str, file: &SessionFile) -> io::Result<()> {
         let path = self.path(session)?;
-        fs::create_dir_all(&self.dir)?;
         let text = serde_json::to_string(file).map_err(io::Error::other)?;
-        fs::write(path, text)
+        atomic::write(&path, text)
     }
 
     pub fn start(&self, session: &str, project: Option<String>) -> io::Result<()> {

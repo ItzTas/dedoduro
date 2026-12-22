@@ -560,6 +560,37 @@ fn notify_asks_for_a_login_first() {
     }
 }
 
+#[test]
+fn fire_reports_a_corrupt_cache() {
+    let sandbox = Sandbox::logged_in(DEAD_SERVER, "token");
+    let recorder = Recorder::new();
+    let cache = sandbox.dirs.cache.join("notify/schedule.json");
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    fs::write(&cache, "not json").unwrap();
+
+    let outcome = notify(
+        &sandbox,
+        &recorder,
+        &[
+            "notify",
+            "fire",
+            "01939a4e-7b2c-7000-8000-0000000000aa",
+            "1",
+        ],
+    );
+
+    assert_eq!(outcome.code, 1);
+    assert!(
+        outcome
+            .stderr
+            .starts_with(&format!("dedo: cannot parse {}: ", cache.display())),
+        "{}",
+        outcome.stderr
+    );
+    assert!(recorder.popups().is_empty());
+    assert!(inbox(&sandbox).is_empty());
+}
+
 fn unavailable_server() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
