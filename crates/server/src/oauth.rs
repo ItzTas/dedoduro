@@ -1,6 +1,7 @@
 mod authorize;
 mod clients;
 mod fetch;
+mod token;
 
 use crate::app::AppState;
 use axum::routing::{get, post};
@@ -105,6 +106,7 @@ pub(crate) fn routes(issuer: &str) -> Router<AppState> {
         )
         .route("/oauth/register", post(clients::register))
         .route("/oauth/authorize", get(authorize::authorize))
+        .route("/oauth/token", post(token::token))
 }
 
 pub(crate) fn ceremony_routes() -> Router<AppState> {

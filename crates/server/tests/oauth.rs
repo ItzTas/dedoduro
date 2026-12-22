@@ -1,7 +1,13 @@
+use dedodurod::admin;
 use dedodurod_test_support::{
     Answer, FakeDocuments, Owner, TestServer, owner, register, server, server_at,
     server_with_client_documents, sign,
 };
+use rmcp::RoleClient;
+use rmcp::model::{CallToolRequestParams, ProtocolVersion};
+use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RunningService};
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -12,6 +18,8 @@ const RESOURCE_METADATA: &str =
     "Bearer resource_metadata=\"https://dedoduro.test/.well-known/oauth-protected-resource/mcp\"";
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const DOCUMENT: &str = "https://app.example/client.json";
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const REDIRECT: &str = "http://localhost:49152/callback";
 
 fn json(answer: &Answer) -> Value {
     serde_json::from_str(&answer.body).unwrap_or_else(|_| panic!("not JSON: {}", answer.body))
@@ -996,4 +1004,678 @@ async fn metadata_document_with_a_padded_redirect_is_invalid() {
             .body
             .contains("the client metadata document is invalid")
     );
+}
+
+type Mcp = RunningService<RoleClient, ()>;
+
+struct Tokens {
+    access: String,
+    refresh: String,
+}
+
+async fn owned_server() -> Option<(TestServer, Owner)> {
+    let server = server().await?;
+    let passkey = owner();
+    register(&server, &passkey).await;
+    Some((server, passkey))
+}
+
+async fn authorized_code(server: &TestServer, passkey: &Owner, client_id: &str) -> String {
+    let page = server.get(&authorize_path(client_id, &[]), None).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let done = signed_in(server, passkey, &request_id(&page)).await;
+    assert_eq!(done.status, 200, "{}", done.body);
+    let redirect: Url = json(&done)["redirect"].as_str().unwrap().parse().unwrap();
+    parameters(&redirect)["code"].clone()
+}
+
+async fn post_token(
+    server: &TestServer,
+    pairs: &[(&str, &str)],
+    changes: &[(&str, Option<&str>)],
+) -> Answer {
+    let mut pairs = pairs.to_vec();
+    for (name, value) in changes {
+        pairs.retain(|(existing, _)| existing != name);
+        if let Some(value) = value {
+            pairs.push((name, value));
+        }
+    }
+    server.post_form("/oauth/token", &pairs).await
+}
+
+async fn exchange(
+    server: &TestServer,
+    client_id: &str,
+    code: &str,
+    changes: &[(&str, Option<&str>)],
+) -> Answer {
+    let pairs = [
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("redirect_uri", REDIRECT),
+        ("client_id", client_id),
+        ("code_verifier", VERIFIER),
+    ];
+    post_token(server, &pairs, changes).await
+}
+
+async fn refresh(
+    server: &TestServer,
+    client_id: &str,
+    token: &str,
+    changes: &[(&str, Option<&str>)],
+) -> Answer {
+    let pairs = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", token),
+        ("client_id", client_id),
+    ];
+    post_token(server, &pairs, changes).await
+}
+
+fn issued(answer: &Answer) -> Tokens {
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let body = json(answer);
+    Tokens {
+        access: body["access_token"].as_str().unwrap().to_owned(),
+        refresh: body["refresh_token"].as_str().unwrap().to_owned(),
+    }
+}
+
+async fn granted(server: &TestServer, passkey: &Owner, client_id: &str) -> Tokens {
+    let code = authorized_code(server, passkey, client_id).await;
+    issued(&exchange(server, client_id, &code, &[]).await)
+}
+
+async fn signed_in_client() -> Option<(TestServer, Owner, String, Tokens)> {
+    let (server, passkey) = owned_server().await?;
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let tokens = granted(&server, &passkey, &client_id).await;
+    Some((server, passkey, client_id, tokens))
+}
+
+async fn api(server: &TestServer, bearer: &str) -> Answer {
+    server
+        .get("/api/v1/tokens", Some(&format!("Bearer {bearer}")))
+        .await
+}
+
+fn assert_refused(answer: &Answer, error: &str) {
+    assert_eq!(answer.status, 400, "{}", answer.body);
+    assert_eq!(json(answer)["error"], error, "{}", answer.body);
+    assert!(json(answer)["error_description"].is_string());
+    assert!(answer.headers.contains("cache-control: no-store"));
+}
+
+async fn labels(server: &TestServer) -> Vec<String> {
+    admin::list_tokens(server.db.connection())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|token| token.label)
+        .collect()
+}
+
+async fn mcp(server: &TestServer, access: &str) -> Mcp {
+    let config =
+        StreamableHttpClientTransportConfig::with_uri(format!("http://{}/mcp", server.address))
+            .auth_header(access);
+    let transport: StreamableHttpClientTransport<reqwest::Client> =
+        StreamableHttpClientTransport::from_config(config);
+    ().serve_with_lifecycle(
+        transport,
+        ClientLifecycleMode::Discover {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+        },
+    )
+    .await
+    .unwrap()
+}
+
+async fn tool(client: &Mcp, name: &'static str, arguments: Value) -> String {
+    let Value::Object(arguments) = arguments else {
+        panic!("arguments must be an object");
+    };
+    let result = client
+        .call_tool(CallToolRequestParams::new(name).with_arguments(arguments))
+        .await
+        .unwrap();
+    let text: String = result
+        .content
+        .iter()
+        .filter_map(|content| content.as_text())
+        .map(|content| content.text.clone())
+        .collect();
+    assert_eq!(result.is_error, Some(false), "{name}: {text}");
+    text
+}
+
+async fn add_and_get(client: &Mcp) -> Value {
+    let added = tool(
+        client,
+        "add",
+        json!({"kind": "note", "title": "from OAuth", "project": "none"}),
+    )
+    .await;
+    let id = added
+        .lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .unwrap_or_else(|| panic!("no id in {added}"));
+    let read = tool(client, "get", json!({"id": id})).await;
+    let from = read.find('{').unwrap();
+    serde_json::from_str(&read[from..]).unwrap_or_else(|_| panic!("not JSON: {read}"))
+}
+
+#[tokio::test]
+async fn code_exchange_returns_tokens_without_caching() {
+    let Some((server, passkey)) = owned_server().await else {
+        return;
+    };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let code = authorized_code(&server, &passkey, &client_id).await;
+    let answer = exchange(
+        &server,
+        &client_id,
+        &code,
+        &[("resource", Some("https://Dedoduro.test/mcp/"))],
+    )
+    .await;
+    assert!(answer.headers.contains("cache-control: no-store"));
+    let tokens = issued(&answer);
+    assert_eq!(
+        json(&answer),
+        json!({
+            "access_token": tokens.access,
+            "token_type": "Bearer",
+            "expires_in": 3600,
+            "refresh_token": tokens.refresh
+        })
+    );
+    assert!(tokens.access.starts_with("dda_"));
+    assert!(tokens.refresh.starts_with("ddf_"));
+    for (kind, token, lifetime) in [
+        ("access", &tokens.access, "1 hour"),
+        ("refresh", &tokens.refresh, "720 hours"),
+    ] {
+        let stored = format!(
+            "SELECT count(*) FROM oauth_tokens WHERE kind = '{kind}' AND hash = decode('{}', 'hex') AND expires_at = created_at + interval '{lifetime}'",
+            hex(&dedodurod::auth::hash_token(token))
+        );
+        assert_eq!(count(&server, &stored).await, 1, "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn access_token_opens_mcp_and_api() {
+    let Some((server, _, _, tokens)) = signed_in_client().await else {
+        return;
+    };
+    let client = mcp(&server, &tokens.access).await;
+    let tools = client.list_all_tools().await.unwrap();
+    assert!(tools.iter().any(|tool| tool.name == "add"));
+    assert_eq!(api(&server, &tokens.access).await.status, 200);
+    assert_eq!(
+        count(
+            &server,
+            "SELECT count(*) FROM tokens WHERE last_used_at IS NOT NULL"
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn code_works_once_and_replay_revokes_the_grant() {
+    let Some((server, passkey)) = owned_server().await else {
+        return;
+    };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let code = authorized_code(&server, &passkey, &client_id).await;
+    let tokens = issued(&exchange(&server, &client_id, &code, &[]).await);
+    assert_eq!(api(&server, &tokens.access).await.status, 200);
+    assert_refused(
+        &exchange(&server, &client_id, &code, &[]).await,
+        "invalid_grant",
+    );
+    assert_eq!(api(&server, &tokens.access).await.status, 401);
+    assert_refused(
+        &refresh(&server, &client_id, &tokens.refresh, &[]).await,
+        "invalid_grant",
+    );
+    assert_eq!(count(&server, "SELECT count(*) FROM oauth_grants").await, 1);
+}
+
+#[tokio::test]
+async fn replay_with_wrong_verifier_does_not_revoke() {
+    let Some((server, passkey)) = owned_server().await else {
+        return;
+    };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let other = registered_client(&server, "http://localhost/callback").await;
+    let code = authorized_code(&server, &passkey, &client_id).await;
+    let tokens = issued(&exchange(&server, &client_id, &code, &[]).await);
+    for change in [
+        ("code_verifier", Some("not-the-verifier")),
+        ("redirect_uri", Some("http://localhost:1/callback")),
+        ("client_id", Some(other.as_str())),
+        ("resource", Some("https://dedoduro.test")),
+    ] {
+        assert_refused(
+            &exchange(&server, &client_id, &code, &[change]).await,
+            "invalid_grant",
+        );
+    }
+    assert_eq!(api(&server, &tokens.access).await.status, 200);
+}
+
+#[tokio::test]
+async fn wrong_verifier_or_redirect_is_invalid_grant() {
+    let Some((server, passkey)) = owned_server().await else {
+        return;
+    };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let other = registered_client(&server, "http://localhost/callback").await;
+    let code = authorized_code(&server, &passkey, &client_id).await;
+    for change in [
+        ("code_verifier", Some(CHALLENGE)),
+        ("redirect_uri", Some("http://localhost:49152/callback/")),
+        ("redirect_uri", Some("http://localhost/callback")),
+        ("client_id", Some(other.as_str())),
+        ("resource", Some("https://dedoduro.test")),
+        ("resource", Some("not a url")),
+        ("code", Some("ddk_unknown")),
+    ] {
+        assert_refused(
+            &exchange(&server, &client_id, &code, &[change]).await,
+            "invalid_grant",
+        );
+    }
+    assert!(labels(&server).await.is_empty());
+    issued(&exchange(&server, &client_id, &code, &[]).await);
+}
+
+#[tokio::test]
+async fn expired_code_is_invalid_grant() {
+    let Some((server, passkey)) = owned_server().await else {
+        return;
+    };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let code = authorized_code(&server, &passkey, &client_id).await;
+    server.advance(600);
+    assert_refused(
+        &exchange(&server, &client_id, &code, &[]).await,
+        "invalid_grant",
+    );
+}
+
+#[tokio::test]
+async fn refresh_rotates_and_old_refresh_revokes_the_grant() {
+    let Some((server, _, client_id, first)) = signed_in_client().await else {
+        return;
+    };
+    let answer = refresh(&server, &client_id, &first.refresh, &[]).await;
+    assert!(answer.headers.contains("cache-control: no-store"));
+    let second = issued(&answer);
+    assert_ne!(second.access, first.access);
+    assert_ne!(second.refresh, first.refresh);
+    assert_eq!(api(&server, &second.access).await.status, 200);
+    assert_eq!(count(&server, "SELECT count(*) FROM oauth_grants").await, 1);
+    assert_refused(
+        &refresh(&server, &client_id, &first.refresh, &[]).await,
+        "invalid_grant",
+    );
+    assert_eq!(api(&server, &first.access).await.status, 401);
+    assert_eq!(api(&server, &second.access).await.status, 401);
+    assert_refused(
+        &refresh(&server, &client_id, &second.refresh, &[]).await,
+        "invalid_grant",
+    );
+}
+
+#[tokio::test]
+async fn refresh_with_another_client_or_resource_consumes_nothing() {
+    let Some((server, _, client_id, tokens)) = signed_in_client().await else {
+        return;
+    };
+    let other = registered_client(&server, "http://localhost/callback").await;
+    for change in [
+        ("client_id", Some(other.as_str())),
+        ("resource", Some("https://dedoduro.test")),
+        ("refresh_token", Some("ddf_unknown")),
+        ("refresh_token", Some(tokens.access.as_str())),
+    ] {
+        assert_refused(
+            &refresh(&server, &client_id, &tokens.refresh, &[change]).await,
+            "invalid_grant",
+        );
+    }
+    let next = issued(
+        &refresh(
+            &server,
+            &client_id,
+            &tokens.refresh,
+            &[("resource", Some("https://Dedoduro.test/mcp/"))],
+        )
+        .await,
+    );
+    assert_refused(
+        &refresh(
+            &server,
+            &client_id,
+            &tokens.refresh,
+            &[("client_id", Some(&other))],
+        )
+        .await,
+        "invalid_grant",
+    );
+    assert_eq!(api(&server, &next.access).await.status, 200);
+}
+
+#[tokio::test]
+async fn refresh_token_lasts_thirty_days_from_its_rotation() {
+    let Some((server, _, client_id, first)) = signed_in_client().await else {
+        return;
+    };
+    server.advance(30 * 86_400 - 1);
+    let second = issued(&refresh(&server, &client_id, &first.refresh, &[]).await);
+    server.advance(30 * 86_400);
+    assert_refused(
+        &refresh(&server, &client_id, &second.refresh, &[]).await,
+        "invalid_grant",
+    );
+}
+
+#[tokio::test]
+async fn access_token_expires_after_an_hour() {
+    let Some((server, _, client_id, tokens)) = signed_in_client().await else {
+        return;
+    };
+    server.advance(3599);
+    assert_eq!(api(&server, &tokens.access).await.status, 200);
+    server.advance(1);
+    assert_eq!(api(&server, &tokens.access).await.status, 401);
+    let next = issued(&refresh(&server, &client_id, &tokens.refresh, &[]).await);
+    assert_eq!(api(&server, &next.access).await.status, 200);
+}
+
+#[tokio::test]
+async fn refresh_token_is_not_a_bearer() {
+    let Some((server, _, _, tokens)) = signed_in_client().await else {
+        return;
+    };
+    assert_eq!(api(&server, &tokens.refresh).await.status, 401);
+    let answer = server
+        .post_json(
+            "/mcp",
+            &json!({}),
+            &[&format!("Authorization: Bearer {}", tokens.refresh)],
+        )
+        .await;
+    assert_eq!(answer.status, 401);
+}
+
+#[tokio::test]
+async fn grant_shows_in_token_list_with_client_name() {
+    let Some((server, _, _, tokens)) = signed_in_client().await else {
+        return;
+    };
+    let listed = json(&api(&server, &tokens.access).await);
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["label"], "Claude Code");
+    assert_eq!(listed[0]["client"], "Claude Code");
+    assert_eq!(listed[0]["revoked_at"], Value::Null);
+}
+
+#[tokio::test]
+async fn second_grant_of_same_client_gets_numbered_label() {
+    let Some((server, passkey, client_id, _)) = signed_in_client().await else {
+        return;
+    };
+    granted(&server, &passkey, &client_id).await;
+    server.advance(1);
+    granted(&server, &passkey, &client_id).await;
+    assert_eq!(
+        labels(&server).await,
+        ["Claude Code", "Claude Code (2)", "Claude Code (3)"]
+    );
+    server.revoke("Claude Code").await;
+    server.advance(1);
+    granted(&server, &passkey, &client_id).await;
+    assert_eq!(labels(&server).await.last().unwrap(), "Claude Code");
+}
+
+#[tokio::test]
+async fn clients_sharing_a_name_signing_in_at_once_get_distinct_labels() {
+    let Some((server, passkey)) = owned_server().await else {
+        return;
+    };
+    let first = registered_client(&server, "http://localhost/callback").await;
+    let second = registered_client(&server, "http://localhost/callback").await;
+    let first_code = authorized_code(&server, &passkey, &first).await;
+    let second_code = authorized_code(&server, &passkey, &second).await;
+    let (one, two) = tokio::join!(
+        exchange(&server, &first, &first_code, &[]),
+        exchange(&server, &second, &second_code, &[])
+    );
+    issued(&one);
+    issued(&two);
+    let mut found = labels(&server).await;
+    found.sort();
+    assert_eq!(found, ["Claude Code", "Claude Code (2)"]);
+}
+
+fn exactly_one_issued(one: Answer, two: Answer) -> Tokens {
+    let (winner, loser) = if one.status == 200 {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    assert_refused(&loser, "invalid_grant");
+    issued(&winner)
+}
+
+#[tokio::test]
+async fn simultaneous_redemptions_of_one_code_count_as_a_replay() {
+    let Some((server, passkey)) = owned_server().await else {
+        return;
+    };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let code = authorized_code(&server, &passkey, &client_id).await;
+    let (one, two) = tokio::join!(
+        exchange(&server, &client_id, &code, &[]),
+        exchange(&server, &client_id, &code, &[])
+    );
+    let tokens = exactly_one_issued(one, two);
+    assert_eq!(api(&server, &tokens.access).await.status, 401);
+}
+
+#[tokio::test]
+async fn simultaneous_uses_of_one_refresh_token_count_as_a_replay() {
+    let Some((server, _, client_id, tokens)) = signed_in_client().await else {
+        return;
+    };
+    let (one, two) = tokio::join!(
+        refresh(&server, &client_id, &tokens.refresh, &[]),
+        refresh(&server, &client_id, &tokens.refresh, &[])
+    );
+    let next = exactly_one_issued(one, two);
+    assert_eq!(api(&server, &next.access).await.status, 401);
+}
+
+#[tokio::test]
+async fn revoking_the_grant_stops_its_tokens() {
+    let Some((server, _, client_id, tokens)) = signed_in_client().await else {
+        return;
+    };
+    admin::revoke_token(server.db.connection(), &server.clock(), "Claude Code")
+        .await
+        .unwrap();
+    assert_eq!(api(&server, &tokens.access).await.status, 401);
+    assert_refused(
+        &refresh(&server, &client_id, &tokens.refresh, &[]).await,
+        "invalid_grant",
+    );
+}
+
+#[tokio::test]
+async fn unauthorized_answers_are_identical() {
+    let Some((server, passkey, client_id, expired)) = signed_in_client().await else {
+        return;
+    };
+    server.advance(3600);
+    let revoked = granted(&server, &passkey, &client_id).await;
+    server.revoke("Claude Code (2)").await;
+    let unknown = api(&server, "dda_unknown").await;
+    assert_eq!(unknown.status, 401);
+    assert_eq!(www_authenticate(&unknown), RESOURCE_METADATA.to_lowercase());
+    for bearer in [&expired.access, &revoked.access, &expired.refresh] {
+        let answer = api(&server, bearer).await;
+        assert_eq!(answer.status, unknown.status);
+        assert_eq!(www_authenticate(&answer), www_authenticate(&unknown));
+        assert_eq!(answer.body, unknown.body);
+    }
+}
+
+#[tokio::test]
+async fn access_token_needs_a_resource_of_this_server() {
+    let Some((server, _, _, tokens)) = signed_in_client().await else {
+        return;
+    };
+    server
+        .db
+        .connection()
+        .execute_unprepared("UPDATE oauth_grants SET resource = 'https://old.example/mcp'")
+        .await
+        .unwrap();
+    assert_eq!(api(&server, &tokens.access).await.status, 401);
+}
+
+#[tokio::test]
+async fn records_written_with_oauth_carry_the_grant_label() {
+    let Some((server, _, _, tokens)) = signed_in_client().await else {
+        return;
+    };
+    let read = add_and_get(&mcp(&server, &tokens.access).await).await;
+    assert_eq!(read["author"]["label"], "Claude Code");
+}
+
+#[tokio::test]
+async fn full_flow_with_metadata_document_client() {
+    let documents = FakeDocuments::new();
+    documents.serve(DOCUMENT, &document(DOCUMENT));
+    let Some(server) = server_with_client_documents(documents.clone()).await else {
+        return;
+    };
+    let passkey = owner();
+    register(&server, &passkey).await;
+    let tokens = granted(&server, &passkey, DOCUMENT).await;
+    let read = add_and_get(&mcp(&server, &tokens.access).await).await;
+    assert_eq!(read["version"]["author"]["label"], "Claude Code");
+    server.advance(25 * 3600);
+    issued(&refresh(&server, DOCUMENT, &tokens.refresh, &[]).await);
+    assert_eq!(documents.fetches(), 1);
+}
+
+#[tokio::test]
+async fn a_client_with_a_grant_outlives_the_unused_client_cleanup() {
+    let Some((server, _, client_id, tokens)) = signed_in_client().await else {
+        return;
+    };
+    server.advance(25 * 3600);
+    registered_client(&server, "http://localhost/callback").await;
+    issued(&refresh(&server, &client_id, &tokens.refresh, &[]).await);
+}
+
+#[tokio::test]
+async fn token_endpoint_reads_clients_only_from_the_database() {
+    let documents = FakeDocuments::new();
+    documents.serve(DOCUMENT, &document(DOCUMENT));
+    let Some(server) = server_with_client_documents(documents.clone()).await else {
+        return;
+    };
+    for client_id in [DOCUMENT, "ddc_missing", "ddc_\0"] {
+        let answer = refresh(&server, client_id, "ddf_unknown", &[]).await;
+        assert_eq!(answer.status, 401, "{client_id:?}: {}", answer.body);
+        assert_eq!(json(&answer), json!({"error": "invalid_client"}));
+        assert!(answer.headers.contains("cache-control: no-store"));
+    }
+    assert_eq!(documents.fetches(), 0);
+}
+
+#[tokio::test]
+async fn token_request_needs_each_parameter_once_in_a_form() {
+    let Some(server) = server().await else { return };
+    for name in [
+        "grant_type",
+        "code",
+        "redirect_uri",
+        "client_id",
+        "code_verifier",
+    ] {
+        for value in [None, Some("")] {
+            assert_refused(
+                &exchange(&server, "ddc_x", "ddk_x", &[(name, value)]).await,
+                "invalid_request",
+            );
+        }
+    }
+    for name in ["refresh_token", "client_id"] {
+        assert_refused(
+            &refresh(&server, "ddc_x", "ddf_x", &[(name, None)]).await,
+            "invalid_request",
+        );
+    }
+    let repeated = server
+        .post_form(
+            "/oauth/token",
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", "ddf_x"),
+                ("client_id", "ddc_x"),
+                ("client_id", "ddc_x"),
+            ],
+        )
+        .await;
+    assert_refused(&repeated, "invalid_request");
+    let not_a_form = post_json(
+        &server,
+        "/oauth/token",
+        &json!({"grant_type": "refresh_token"}),
+    )
+    .await;
+    assert_refused(&not_a_form, "invalid_request");
+    assert_refused(
+        &exchange(
+            &server,
+            "ddc_x",
+            "ddk_x",
+            &[("grant_type", Some("password"))],
+        )
+        .await,
+        "unsupported_grant_type",
+    );
+}
+
+#[tokio::test]
+async fn token_calls_delete_rows_expired_more_than_a_day_ago() {
+    let Some((server, _, client_id, _)) = signed_in_client().await else {
+        return;
+    };
+    let requests = "SELECT count(*) FROM oauth_requests";
+    let tokens = "SELECT count(*) FROM oauth_tokens";
+    server.advance(600 + 86_400);
+    refresh(&server, &client_id, "ddf_unknown", &[]).await;
+    assert_eq!(count(&server, requests).await, 1);
+    assert_eq!(count(&server, tokens).await, 2);
+    server.advance(1);
+    refresh(&server, &client_id, "ddf_unknown", &[]).await;
+    assert_eq!(count(&server, requests).await, 0);
+    assert_eq!(count(&server, "SELECT count(*) FROM oauth_codes").await, 0);
+    server.advance(2999);
+    refresh(&server, &client_id, "ddf_unknown", &[]).await;
+    assert_eq!(count(&server, tokens).await, 2);
+    server.advance(1);
+    refresh(&server, &client_id, "ddf_unknown", &[]).await;
+    assert_eq!(count(&server, tokens).await, 1);
 }

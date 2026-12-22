@@ -1,5 +1,6 @@
 use crate::api::ApiError;
 use crate::app::AppState;
+use crate::oauth::resources;
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
@@ -8,7 +9,8 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use dedoduro_core::entity::tokens;
+use dedoduro_core::entity::oauth_tokens::TokenKind;
+use dedoduro_core::entity::{oauth_grants, oauth_tokens, tokens};
 use dedoduro_core::ids::TokenId;
 use dedoduro_core::secret::Secret;
 use sea_orm::sea_query::Expr;
@@ -17,6 +19,7 @@ use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
 
 pub const TOKEN_PREFIX: &str = "ddr_";
+pub(crate) const ACCESS_TOKEN_PREFIX: &str = "dda_";
 const RANDOM_BYTES: usize = 32;
 const LAST_USED_INTERVAL: Duration = Duration::minutes(1);
 
@@ -71,7 +74,10 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
     }
     let value = value.to_str().ok()?;
     let (scheme, token) = value.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("bearer") || !token.starts_with(TOKEN_PREFIX) {
+    let known = [TOKEN_PREFIX, ACCESS_TOKEN_PREFIX]
+        .iter()
+        .any(|prefix| token.starts_with(prefix));
+    if !scheme.eq_ignore_ascii_case("bearer") || !known {
         return None;
     }
     Some(token)
@@ -91,10 +97,11 @@ fn unauthorized(state: &AppState) -> Response {
 }
 
 async fn principal(state: &AppState, token: &str) -> Result<Option<Principal>, DbErr> {
-    let found = tokens::Entity::find()
-        .filter(tokens::Column::Hash.eq(hash_token(token)))
-        .one(&state.database)
-        .await?;
+    let found = if token.starts_with(ACCESS_TOKEN_PREFIX) {
+        granted_row(state, token).await?
+    } else {
+        machine_row(state, token).await?
+    };
     let Some(found) = found.filter(|row| row.revoked_at.is_none()) else {
         return Ok(None);
     };
@@ -103,6 +110,37 @@ async fn principal(state: &AppState, token: &str) -> Result<Option<Principal>, D
         token: found.id.into(),
         label: found.label,
     }))
+}
+
+async fn machine_row(state: &AppState, token: &str) -> Result<Option<tokens::Model>, DbErr> {
+    tokens::Entity::find()
+        .filter(tokens::Column::Hash.eq(hash_token(token)))
+        .one(&state.database)
+        .await
+}
+
+async fn granted_row(state: &AppState, token: &str) -> Result<Option<tokens::Model>, DbErr> {
+    let Some(oauth) = &state.oauth else {
+        return Ok(None);
+    };
+    let now = (state.clock)();
+    let access = oauth_tokens::Entity::find_by_id(hash_token(token))
+        .one(&state.database)
+        .await?
+        .filter(|access| access.kind == TokenKind::Access && access.expires_at > now);
+    let Some(access) = access else {
+        return Ok(None);
+    };
+    let grant = oauth_grants::Entity::find_by_id(access.token_id)
+        .one(&state.database)
+        .await?
+        .filter(|grant| resources(&oauth.issuer).contains(&grant.resource));
+    let Some(grant) = grant else {
+        return Ok(None);
+    };
+    tokens::Entity::find_by_id(grant.token_id)
+        .one(&state.database)
+        .await
 }
 
 async fn record_use(state: &AppState, row: &tokens::Model) {
