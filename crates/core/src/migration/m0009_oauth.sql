@@ -26,7 +26,7 @@ CREATE TABLE oauth_requests (
 );
 
 CREATE INDEX oauth_requests_client ON oauth_requests (client_id);
-CREATE INDEX oauth_requests_unfinished_expiry ON oauth_requests (expires_at) WHERE finished_at IS NULL;
+CREATE INDEX oauth_requests_expiry ON oauth_requests (expires_at);
 CREATE INDEX oauth_requests_unfinished_age ON oauth_requests (created_at, id) WHERE finished_at IS NULL;
 
 CREATE TABLE oauth_codes (
@@ -36,6 +36,8 @@ CREATE TABLE oauth_codes (
   used_at timestamptz,
   token_id uuid REFERENCES tokens (id) ON DELETE CASCADE
 );
+
+CREATE INDEX oauth_codes_request ON oauth_codes (request_id);
 
 CREATE TABLE oauth_grants (
   token_id uuid PRIMARY KEY REFERENCES tokens (id) ON DELETE CASCADE,
@@ -53,3 +55,4 @@ CREATE TABLE oauth_tokens (
 );
 
 CREATE INDEX oauth_tokens_token ON oauth_tokens (token_id);
+CREATE INDEX oauth_tokens_expiry ON oauth_tokens (expires_at);

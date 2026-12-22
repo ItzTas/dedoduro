@@ -1,4 +1,6 @@
-use super::clients::{Client, ClientRefusal, client, is_document_id, redirect_allowed};
+use super::clients::{
+    Client, ClientRefusal, client, has_control_or_space, is_document_id, redirect_allowed,
+};
 use super::{OAuth, loopback_host, normalize_resource, resources};
 use crate::app::AppState;
 use crate::auth::{hash_token, random_token};
@@ -140,7 +142,7 @@ async fn known_client<'a>(
     let redirect_uri = query
         .redirect_uri
         .as_deref()
-        .filter(|uri| !uri.chars().any(|c| c.is_control() || c.is_whitespace()))
+        .filter(|uri| !has_control_or_space(uri))
         .filter(|uri| redirect_allowed(&found, uri))
         .and_then(|uri| Some((uri, uri.parse::<Url>().ok()?)))
         .ok_or_else(|| {

@@ -943,3 +943,57 @@ async fn authorize_is_absent_without_https() {
     let answer = server.get(&authorize_path("ddc_x", &[]), None).await;
     assert_eq!(answer.status, 401);
 }
+
+#[tokio::test]
+async fn authorize_with_a_nul_in_the_client_id_is_an_unknown_client() {
+    let Some(server) = server().await else { return };
+    let answer = server.get(&authorize_path("ddc_\0", &[]), None).await;
+    assert_eq!(answer.status, 400, "{}", answer.body);
+    assert!(!answer.headers.contains("location:"));
+    assert!(answer.body.contains("the client is not registered"));
+}
+
+const PADDED_REDIRECTS: [&str; 5] = [
+    "http://localhost/callback\0",
+    "\u{1}http://localhost/callback",
+    "http://localhost/callback ",
+    " https://app.example/cb",
+    "https://app.example/c\nb",
+];
+
+#[tokio::test]
+async fn register_refuses_a_redirect_with_control_characters_or_spaces() {
+    let Some(server) = server().await else { return };
+    for redirect in PADDED_REDIRECTS {
+        let answer = post_json(
+            &server,
+            "/oauth/register",
+            &json!({"redirect_uris": [redirect]}),
+        )
+        .await;
+        assert_eq!(answer.status, 400, "{redirect:?}: {}", answer.body);
+        assert_eq!(
+            json(&answer)["error"],
+            "invalid_redirect_uri",
+            "{redirect:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn metadata_document_with_a_padded_redirect_is_invalid() {
+    let documents = FakeDocuments::new();
+    let mut padded = document(DOCUMENT);
+    padded["redirect_uris"] = json!(["http://localhost/callback", "https://app.example/cb "]);
+    documents.serve(DOCUMENT, &padded);
+    let Some(server) = server_with_client_documents(documents).await else {
+        return;
+    };
+    let answer = server.get(&authorize_path(DOCUMENT, &[]), None).await;
+    assert_eq!(answer.status, 400, "{}", answer.body);
+    assert!(
+        answer
+            .body
+            .contains("the client metadata document is invalid")
+    );
+}

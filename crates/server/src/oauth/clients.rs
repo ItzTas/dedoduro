@@ -77,6 +77,9 @@ pub(super) async fn client(
     oauth: &OAuth,
     client_id: &str,
 ) -> Result<Client, ClientRefusal> {
+    if has_control_or_space(client_id) {
+        return Err(ClientRefusal::Unknown);
+    }
     let row = oauth_clients::Entity::find_by_id(client_id)
         .one(&state.database)
         .await?;
@@ -192,7 +195,15 @@ fn redirect_uris(value: Option<&Value>) -> Result<Vec<String>, String> {
         .collect()
 }
 
+pub(super) fn has_control_or_space(text: &str) -> bool {
+    text.chars()
+        .any(|character| character.is_control() || character.is_whitespace())
+}
+
 fn valid_redirect_uri(uri: &str) -> bool {
+    if has_control_or_space(uri) {
+        return false;
+    }
     let Ok(url) = uri.parse::<Url>() else {
         return false;
     };
