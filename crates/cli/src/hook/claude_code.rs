@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::time::Duration;
-use time::Date;
+use time::{Date, OffsetDateTime};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 const SESSION_END_TIMEOUT: Duration = Duration::from_secs(1);
@@ -153,12 +153,14 @@ fn try_session_start(input: Input, context: &Context) -> anyhow::Result<Option<S
             return fall_back(level, folder, &cache);
         }
     };
+    let since = context.notify.clock.utc();
     match start(&connection, &input, place.as_ref()) {
         Ok(started) => {
             remember_session(
                 &input.session_id,
                 started.project_id.clone(),
                 started.due.clone(),
+                since,
                 context,
             );
             announce(started, folder, &cache)
@@ -170,9 +172,15 @@ fn try_session_start(input: Input, context: &Context) -> anyhow::Result<Option<S
     }
 }
 
-fn remember_session(session: &str, project: Option<String>, due: Vec<Seen>, context: &Context) {
-    let now = context.notify.clock.utc();
-    if let Err(error) = Sessions::new(context.dirs.sessions_dir()).start(session, project, due, now)
+fn remember_session(
+    session: &str,
+    project: Option<String>,
+    due: Vec<Seen>,
+    since: OffsetDateTime,
+    context: &Context,
+) {
+    if let Err(error) =
+        Sessions::new(context.dirs.sessions_dir()).start(session, project, due, since)
     {
         eprintln!("dedo hook: cannot write the session file: {error}");
     }
