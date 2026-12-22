@@ -454,6 +454,78 @@ async fn a_change_the_store_rejects_is_refused_and_the_rest_apply() {
 }
 
 #[tokio::test]
+async fn a_body_with_a_nul_character_is_refused_and_the_rest_apply() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+
+    let outcomes = sync(
+        &store,
+        vec![
+            present(PLANS, "a.md", "good"),
+            present(PLANS, "b.md", "bad\0body"),
+            present(PLANS, "c.md", "good too"),
+        ],
+    )
+    .await;
+
+    assert_eq!(
+        results(&outcomes),
+        [
+            SyncResult::Added,
+            SyncResult::Refused {
+                reason: "the content has a NUL character".to_string()
+            },
+            SyncResult::Added
+        ]
+    );
+}
+
+#[tokio::test]
+async fn one_repository_written_two_ways_adds_no_prefix() {
+    let https = "https://github.com/x/dedoduro";
+    let Some((_db, store, _)) = setup_with_remotes(&[REMOTE, https]).await else {
+        return;
+    };
+
+    let added = one(&store, present(PLANS, "a.md", "body")).await;
+
+    let view = store.get(added.record.unwrap()).await.unwrap();
+    assert_eq!(view.version.path.as_deref(), Some(PLANS));
+}
+
+#[tokio::test]
+async fn only_the_project_own_repositories_count_for_the_prefix() {
+    let Some((_db, store, _)) = setup_with_remotes(&[]).await else {
+        return;
+    };
+    for (title, refs) in [
+        (
+            "diary",
+            json!([
+                {"kind": "git", "value": REMOTE},
+                {"kind": "path", "value": "~/dedoduro"}
+            ]),
+        ),
+        (
+            "other",
+            json!([{"kind": "git", "value": "git@github.com:x/other.git"}]),
+        ),
+    ] {
+        add(
+            &store,
+            json!({"kind": "project", "project": "none", "title": title, "refs": refs}),
+        )
+        .await;
+    }
+
+    let added = one(&store, present(PLANS, "a.md", "body")).await;
+
+    let view = store.get(added.record.unwrap()).await.unwrap();
+    assert_eq!(view.version.path.as_deref(), Some(PLANS));
+}
+
+#[tokio::test]
 async fn project_with_two_repositories_prefixes_the_path() {
     let other = "git@github.com:x/dedoduro-web.git";
     let Some((_db, store, _)) = setup_with_remotes(&[REMOTE, other]).await else {

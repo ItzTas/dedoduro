@@ -7,8 +7,9 @@ use crate::model::{
 };
 use crate::redact::Redactor;
 use crate::resolve::{self, normalize_remote};
-use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter};
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter};
 use serde_json::json;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 const ROOT: &str = "docs/superpowers/";
@@ -144,12 +145,15 @@ impl Store {
                 .ok_or_else(|| CoreError::NoProject {
                     cwd: ctx.cwd.clone(),
                 })?;
-        let repositories = record_refs::Entity::find()
+        let repositories: HashSet<String> = record_refs::Entity::find()
             .filter(record_refs::Column::RecordId.eq(Uuid::from(project)))
             .filter(record_refs::Column::Kind.eq("git"))
-            .count(&self.db)
-            .await?;
-        let prefix = if repositories < 2 {
+            .all(&self.db)
+            .await?
+            .into_iter()
+            .map(|row| normalize_remote(&row.value).unwrap_or(row.value))
+            .collect();
+        let prefix = if repositories.len() < 2 {
             String::new()
         } else {
             repository_of(ctx).map_or_else(String::new, |repository| format!("{repository}/"))
@@ -329,15 +333,17 @@ impl Store {
         body: &str,
         settled: &[bool],
     ) -> Result<Option<(usize, Document)>, CoreError> {
-        let body = shelf.redactor.redact(body).text;
-        let deletions = entries
+        let deletions: Vec<(usize, &Place)> = entries
             .iter()
             .enumerate()
-            .filter(|(index, entry)| entry.body.is_none() && !settled[*index]);
-        for (index, entry) in deletions {
-            let Ok(place) = &entry.place else {
-                continue;
-            };
+            .filter(|(index, entry)| entry.body.is_none() && !settled[*index])
+            .filter_map(|(index, entry)| Some((index, entry.place.as_ref().ok()?)))
+            .collect();
+        if deletions.is_empty() {
+            return Ok(None);
+        }
+        let body = shelf.redactor.redact(body).text;
+        for (index, place) in deletions {
             let Some(document) = self.document_at(shelf, place).await? else {
                 continue;
             };
@@ -365,7 +371,11 @@ fn entry(prefix: &str, change: FileChange) -> Entry {
         FileChange::Present { path, name, body } => (path, name, Some(body)),
         FileChange::Deleted { path, name } => (path, name, None),
     };
-    let place = place_of(prefix, &path, &name);
+    let place = if body.as_deref().is_some_and(|body| body.contains('\0')) {
+        Err("the content has a NUL character".to_string())
+    } else {
+        place_of(prefix, &path, &name)
+    };
     Entry {
         path,
         name,
