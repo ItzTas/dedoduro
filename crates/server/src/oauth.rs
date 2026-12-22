@@ -21,7 +21,7 @@ fn loopback_host(url: &Url) -> bool {
 
 pub(crate) struct OAuth {
     pub(crate) issuer: String,
-    pub(crate) documents: Arc<dyn ClientDocuments>,
+    documents: Arc<dyn ClientDocuments>,
 }
 
 impl OAuth {
@@ -52,7 +52,7 @@ pub(crate) fn resources(issuer: &str) -> [String; 2] {
     [issuer.to_owned(), format!("{issuer}/mcp")]
 }
 
-pub(crate) fn normalize_resource(value: &str) -> Option<String> {
+fn normalize_resource(value: &str) -> Option<String> {
     let url: Url = value.parse().ok()?;
     if url.fragment().is_some() {
         return None;

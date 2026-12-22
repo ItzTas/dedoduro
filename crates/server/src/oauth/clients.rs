@@ -26,15 +26,15 @@ const MAX_NAME_CHARS: usize = 100;
 const UNNAMED: &str = "unnamed client";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Client {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) redirect_uris: Vec<String>,
-    pub(crate) metadata_document: bool,
+pub(super) struct Client {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) redirect_uris: Vec<String>,
+    pub(super) metadata_document: bool,
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum ClientRefusal {
+pub(super) enum ClientRefusal {
     #[error("the client is not registered")]
     Unknown,
     #[error("the client metadata document is invalid: {0}")]
@@ -47,7 +47,7 @@ pub(crate) enum ClientRefusal {
     Database(#[from] DbErr),
 }
 
-pub(crate) fn is_document_id(client_id: &str) -> Option<Url> {
+pub(super) fn is_document_id(client_id: &str) -> Option<Url> {
     let url: Url = client_id.parse().ok()?;
     (url.scheme() == "https" && url.path().len() > 1 && url.fragment().is_none()).then_some(url)
 }
@@ -72,7 +72,7 @@ impl From<oauth_clients::Model> for Client {
     }
 }
 
-pub(crate) async fn client(
+pub(super) async fn client(
     state: &AppState,
     oauth: &OAuth,
     client_id: &str,
@@ -220,9 +220,10 @@ fn invisible(character: char) -> bool {
 fn flatten_name(name: &str) -> String {
     let mut flat = String::new();
     for character in name.chars() {
-        let character = match character {
-            '\t' | '\n' | '\u{2028}' | '\u{2029}' => ' ',
-            other => other,
+        let character = if character.is_whitespace() {
+            ' '
+        } else {
+            character
         };
         if character.is_control() || invisible(character) {
             continue;
@@ -239,7 +240,7 @@ fn flatten_name(name: &str) -> String {
         .to_owned()
 }
 
-pub(crate) fn redirect_allowed(client: &Client, redirect_uri: &str) -> bool {
+pub(super) fn redirect_allowed(client: &Client, redirect_uri: &str) -> bool {
     if client.redirect_uris.iter().any(|uri| uri == redirect_uri) {
         return true;
     }
@@ -492,6 +493,13 @@ mod tests {
         let mut tabbed = valid();
         tabbed["client_name"] = json!("  A\tB\u{2028}C\u{2029}D  ");
         assert_eq!(document(tabbed).unwrap().name, "A B C D");
+        for space in [
+            '\r', '\u{b}', '\u{c}', '\u{85}', '\u{a0}', '\u{2003}', '\u{202f}', '\u{3000}',
+        ] {
+            let mut spaced = valid();
+            spaced["client_name"] = json!(format!("A{space}{space}B"));
+            assert_eq!(document(spaced).unwrap().name, "A B", "{space:?}");
+        }
         let mut blank = valid();
         blank["client_name"] = json!("\n\u{7}");
         assert!(matches!(

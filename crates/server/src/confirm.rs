@@ -4,7 +4,7 @@ use crate::auth::Principal;
 use crate::mcp::params::Hook;
 use crate::ops::caller;
 use crate::page::{Refusal, page, render};
-use crate::passkey::{CeremonyKey, remember_use, stored};
+use crate::passkey::{CeremonyKey, stored};
 use askama::Template;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -188,15 +188,15 @@ async fn confirm_finish(
 ) -> Result<Json<Value>, Refusal> {
     let (_, status) = state.store.pending(id).await.map_err(refusal)?;
     waiting(id, &status)?;
-    let result = state
+    let key = state
         .passkeys
-        .end(CeremonyKey::Pending(id), &credential, (state.clock)())?;
-    let keys = stored(&state.database).await?;
-    let key = keys
-        .iter()
-        .find(|key| key.passkey.cred_id() == result.cred_id())
-        .ok_or_else(|| Refusal::new(StatusCode::FORBIDDEN, "the passkey check failed"))?;
-    remember_use(&state.database, key, &result).await?;
+        .verify(
+            &state.database,
+            CeremonyKey::Pending(id),
+            &credential,
+            (state.clock)(),
+        )
+        .await?;
     let outcome = state
         .store
         .approve(id, Approver::Passkey(key.id))

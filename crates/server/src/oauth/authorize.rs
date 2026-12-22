@@ -3,7 +3,7 @@ use super::{OAuth, loopback_host, normalize_resource, resources};
 use crate::app::AppState;
 use crate::auth::{hash_token, random_token};
 use crate::page::{Refusal, render};
-use crate::passkey::{CeremonyKey, remember_use, stored};
+use crate::passkey::{CeremonyKey, stored};
 use askama::Template;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
@@ -24,7 +24,9 @@ use webauthn_rs::prelude::PublicKeyCredential;
 
 const SIGN_IN_LIFETIME: Duration = Duration::minutes(10);
 const CODE_LIFETIME: Duration = Duration::minutes(10);
-const REQUEST_RETENTION: Duration = Duration::hours(1);
+const MAX_UNFINISHED_REQUESTS: i64 = 1000;
+const MAX_STATE_BYTES: usize = 2048;
+const CHALLENGE_CHARS: usize = 43;
 const SELF_REGISTERED: &str = "registered itself; its name is not verified";
 const EXPIRED: &str = "this sign-in expired; start it again from the app";
 
@@ -118,11 +120,11 @@ fn error_redirect(
     ))
 }
 
-async fn known_client(
+async fn known_client<'a>(
     state: &AppState,
     oauth: &OAuth,
-    query: &Authorization,
-) -> Result<(Client, Url), Refusal> {
+    query: &'a Authorization,
+) -> Result<(Client, &'a str, Url), Refusal> {
     let Some(client_id) = query.client_id.as_deref() else {
         return Err(Refusal::new(
             StatusCode::BAD_REQUEST,
@@ -139,14 +141,22 @@ async fn known_client(
         .redirect_uri
         .as_deref()
         .filter(|uri| redirect_allowed(&found, uri))
-        .and_then(|uri| uri.parse::<Url>().ok())
+        .and_then(|uri| Some((uri, uri.parse::<Url>().ok()?)))
         .ok_or_else(|| {
             Refusal::new(
                 StatusCode::BAD_REQUEST,
                 "redirect_uri is missing or is not registered for this client",
             )
         })?;
-    Ok((found, redirect_uri))
+    let (sent, parsed) = redirect_uri;
+    Ok((found, sent, parsed))
+}
+
+fn s256_challenge(challenge: &str) -> bool {
+    challenge.len() == CHALLENGE_CHARS
+        && challenge
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 fn origin_of(client: &Client) -> String {
@@ -178,7 +188,23 @@ pub(super) async fn authorize(
 
 async fn prepare(state: &AppState, query: &Authorization) -> Result<Response, Refusal> {
     let oauth = enabled(state)?;
-    let (found, redirect_uri) = known_client(state, oauth, query).await?;
+    let (found, sent_redirect_uri, redirect_uri) = known_client(state, oauth, query).await?;
+    if query
+        .state
+        .as_ref()
+        .is_some_and(|state| state.len() > MAX_STATE_BYTES)
+    {
+        let url = callback(
+            oauth,
+            &redirect_uri,
+            None,
+            &[
+                ("error", "invalid_request"),
+                ("error_description", "state is longer than 2048 bytes"),
+            ],
+        );
+        return Ok(see_other(&url));
+    }
     if query.response_type.as_deref() != Some("code") {
         return Ok(error_redirect(
             oauth,
@@ -188,11 +214,9 @@ async fn prepare(state: &AppState, query: &Authorization) -> Result<Response, Re
             None,
         ));
     }
-    let Some(code_challenge) = query
-        .code_challenge
-        .as_deref()
-        .filter(|_| query.code_challenge_method.as_deref() == Some("S256"))
-    else {
+    let Some(code_challenge) = query.code_challenge.as_deref().filter(|challenge| {
+        query.code_challenge_method.as_deref() == Some("S256") && s256_challenge(challenge)
+    }) else {
         return Ok(error_redirect(
             oauth,
             &redirect_uri,
@@ -221,7 +245,8 @@ async fn prepare(state: &AppState, query: &Authorization) -> Result<Response, Re
     let registered = !stored(&state.database).await?.is_empty();
     let now = (state.clock)();
     oauth_requests::Entity::delete_many()
-        .filter(oauth_requests::Column::ExpiresAt.lt(now - REQUEST_RETENTION))
+        .filter(oauth_requests::Column::FinishedAt.is_null())
+        .filter(oauth_requests::Column::ExpiresAt.lte(now))
         .exec(&state.database)
         .await
         .map_err(database)?;
@@ -229,7 +254,7 @@ async fn prepare(state: &AppState, query: &Authorization) -> Result<Response, Re
     oauth_requests::ActiveModel {
         id: Set(id),
         client_id: Set(found.id.clone()),
-        redirect_uri: Set(redirect_uri.to_string()),
+        redirect_uri: Set(sent_redirect_uri.to_owned()),
         code_challenge: Set(code_challenge.to_owned()),
         state: Set(query.state.clone()),
         resource: Set(resource),
@@ -243,6 +268,7 @@ async fn prepare(state: &AppState, query: &Authorization) -> Result<Response, Re
     .insert(&state.database)
     .await
     .map_err(database)?;
+    drop_oldest_unfinished(&state.database).await?;
     Ok(render(
         StatusCode::OK,
         &AuthorizePage {
@@ -255,6 +281,18 @@ async fn prepare(state: &AppState, query: &Authorization) -> Result<Response, Re
             registered,
         },
     ))
+}
+
+async fn drop_oldest_unfinished(connection: &impl ConnectionTrait) -> Result<(), Refusal> {
+    connection
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "DELETE FROM oauth_requests WHERE id IN (SELECT id FROM oauth_requests WHERE finished_at IS NULL ORDER BY created_at DESC, id DESC OFFSET $1)",
+            vec![MAX_UNFINISHED_REQUESTS.into()],
+        ))
+        .await
+        .map_err(database)?;
+    Ok(())
 }
 
 async fn live_request(
@@ -316,15 +354,10 @@ async fn finish(
     let oauth = enabled(&state)?;
     let now = (state.clock)();
     live_request(&state, id, now).await?;
-    let result = state
+    state
         .passkeys
-        .end(CeremonyKey::SignIn(id), &credential, now)?;
-    let keys = stored(&state.database).await?;
-    let key = keys
-        .iter()
-        .find(|key| key.passkey.cred_id() == result.cred_id())
-        .ok_or_else(|| Refusal::new(StatusCode::FORBIDDEN, "the passkey check failed"))?;
-    remember_use(&state.database, key, &result).await?;
+        .verify(&state.database, CeremonyKey::SignIn(id), &credential, now)
+        .await?;
     let redirect = complete(&state, oauth, id).await?;
     Ok(Json(json!({"redirect": redirect.as_str()})))
 }

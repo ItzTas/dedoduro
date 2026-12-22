@@ -27,9 +27,11 @@ use webauthn_rs::prelude::{
 };
 
 const CEREMONY_LIFETIME: Duration = Duration::minutes(5);
+const MAX_SIGN_IN_CEREMONIES: usize = 1000;
 const OWNER: Uuid = Uuid::from_u128(0x0193_9a4e_0000_7000_8000_0000_0000_d0d0);
 const BAD_CODE: &str =
     "this code is unknown, used or expired; run dedodurod passkey code for a new one";
+const CHECK_FAILED: &str = "the passkey check failed";
 const NOT_SECURE: &str = "browsers allow passkeys only over HTTPS or on localhost, and this server's public URL is neither";
 
 struct Ceremony<T> {
@@ -37,28 +39,47 @@ struct Ceremony<T> {
     expires_at: OffsetDateTime,
 }
 
-struct Ceremonies<K, T>(Mutex<HashMap<K, Ceremony<T>>>);
+struct Ceremonies<K, T> {
+    capacity: usize,
+    map: Mutex<HashMap<K, Ceremony<T>>>,
+}
 
-impl<K: Eq + Hash, T> Ceremonies<K, T> {
+impl<K: Clone + Eq + Hash, T> Ceremonies<K, T> {
     fn new() -> Self {
-        Self(Mutex::new(HashMap::new()))
+        Self::bounded(usize::MAX)
+    }
+
+    fn bounded(capacity: usize) -> Self {
+        Self {
+            capacity,
+            map: Mutex::new(HashMap::new()),
+        }
     }
 
     fn put(&self, key: K, state: T, expires_at: OffsetDateTime, now: OffsetDateTime) {
-        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
         map.retain(|_, ceremony| ceremony.expires_at > now);
+        if map.len() >= self.capacity && !map.contains_key(&key) {
+            let soonest = map
+                .iter()
+                .min_by_key(|(_, ceremony)| ceremony.expires_at)
+                .map(|(key, _)| key.clone());
+            if let Some(soonest) = soonest {
+                map.remove(&soonest);
+            }
+        }
         map.insert(key, Ceremony { state, expires_at });
     }
 
     fn take(&self, key: &K, now: OffsetDateTime) -> Option<T> {
-        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
         map.remove(key)
             .filter(|ceremony| ceremony.expires_at > now)
             .map(|ceremony| ceremony.state)
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy)]
 pub enum CeremonyKey {
     Pending(PendingId),
     SignIn(Uuid),
@@ -67,7 +88,8 @@ pub enum CeremonyKey {
 pub struct Passkeys {
     webauthn: Option<Webauthn>,
     registrations: Ceremonies<Uuid, PasskeyRegistration>,
-    authentications: Ceremonies<CeremonyKey, PasskeyAuthentication>,
+    confirmations: Ceremonies<PendingId, PasskeyAuthentication>,
+    sign_ins: Ceremonies<Uuid, PasskeyAuthentication>,
 }
 
 fn webauthn(public_url: &Url) -> Option<Webauthn> {
@@ -114,7 +136,8 @@ impl Passkeys {
         Self {
             webauthn: webauthn(public_url),
             registrations: Ceremonies::new(),
-            authentications: Ceremonies::new(),
+            confirmations: Ceremonies::new(),
+            sign_ins: Ceremonies::bounded(MAX_SIGN_IN_CEREMONIES),
         }
     }
 
@@ -146,19 +169,43 @@ impl Passkeys {
         let (options, state) = webauthn
             .start_passkey_authentication(&keys)
             .map_err(|error| Refusal::internal(&error, "cannot start a passkey check"))?;
-        self.authentications
-            .put(key, state, expires_at.min(now + CEREMONY_LIFETIME), now);
+        let expires_at = expires_at.min(now + CEREMONY_LIFETIME);
+        match key {
+            CeremonyKey::Pending(id) => self.confirmations.put(id, state, expires_at, now),
+            CeremonyKey::SignIn(id) => self.sign_ins.put(id, state, expires_at, now),
+        }
         Ok(options)
     }
 
-    pub fn end(
+    pub async fn verify(
+        &self,
+        database: &DatabaseConnection,
+        key: CeremonyKey,
+        credential: &PublicKeyCredential,
+        now: OffsetDateTime,
+    ) -> Result<StoredPasskey, Refusal> {
+        let result = self.end(key, credential, now)?;
+        let found = stored(database)
+            .await?
+            .into_iter()
+            .find(|stored| stored.passkey.cred_id() == result.cred_id())
+            .ok_or_else(|| Refusal::new(StatusCode::FORBIDDEN, CHECK_FAILED))?;
+        remember_use(database, &found, &result).await?;
+        Ok(found)
+    }
+
+    fn end(
         &self,
         key: CeremonyKey,
         credential: &PublicKeyCredential,
         now: OffsetDateTime,
     ) -> Result<AuthenticationResult, Refusal> {
         let webauthn = self.webauthn()?;
-        let state = self.authentications.take(&key, now).ok_or_else(|| {
+        let state = match key {
+            CeremonyKey::Pending(id) => self.confirmations.take(&id, now),
+            CeremonyKey::SignIn(id) => self.sign_ins.take(&id, now),
+        };
+        let state = state.ok_or_else(|| {
             Refusal::new(
                 StatusCode::BAD_REQUEST,
                 "no passkey check is running for this action; start it again",
@@ -166,7 +213,7 @@ impl Passkeys {
         })?;
         webauthn
             .finish_passkey_authentication(credential, &state)
-            .map_err(|_| Refusal::new(StatusCode::FORBIDDEN, "the passkey check failed"))
+            .map_err(|_| Refusal::new(StatusCode::FORBIDDEN, CHECK_FAILED))
     }
 }
 
@@ -316,7 +363,7 @@ async fn save(
     txn.commit().await.map_err(storing)
 }
 
-pub async fn remember_use(
+async fn remember_use(
     database: &DatabaseConnection,
     stored: &StoredPasskey,
     result: &AuthenticationResult,
@@ -337,4 +384,57 @@ pub async fn remember_use(
         .await
         .map_err(|error| Refusal::internal(&error, "cannot update the passkey"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::macros::datetime;
+    use webauthn_authenticator_rs::WebauthnAuthenticator;
+    use webauthn_authenticator_rs::softpasskey::SoftPasskey;
+
+    #[test]
+    fn a_flood_of_sign_ins_evicts_old_sign_ins_and_no_confirmation() {
+        let origin: Url = "https://d.example".parse().unwrap();
+        let passkeys = Passkeys::new(&origin);
+        let webauthn = passkeys.webauthn.as_ref().unwrap();
+        let mut authenticator = SoftPasskey::new(true);
+        let (options, registration) = webauthn
+            .start_passkey_registration(OWNER, "owner", "owner", None)
+            .unwrap();
+        let credential = authenticator
+            .do_registration(origin.clone(), options)
+            .unwrap();
+        let stored = [StoredPasskey {
+            id: Uuid::now_v7(),
+            passkey: webauthn
+                .finish_passkey_registration(&credential, &registration)
+                .unwrap(),
+        }];
+        let start = datetime!(2026-12-15 10:00 UTC);
+        let expires_at = start + Duration::minutes(10);
+        let pending = CeremonyKey::Pending(PendingId::new());
+        let Ok(options) = passkeys.begin(pending, &stored, expires_at, start) else {
+            panic!("cannot start the confirmation");
+        };
+        let first = Uuid::now_v7();
+        let mut ids = vec![first];
+        ids.extend((0..1000).map(|_| Uuid::now_v7()));
+        for (age, id) in (0..).zip(&ids) {
+            let now = start + Duration::milliseconds(age);
+            assert!(
+                passkeys
+                    .begin(CeremonyKey::SignIn(*id), &stored, expires_at, now)
+                    .is_ok()
+            );
+        }
+        let credential = authenticator
+            .do_authentication(origin.clone(), options)
+            .unwrap();
+        assert!(passkeys.end(pending, &credential, start).is_ok());
+        assert!(passkeys.sign_ins.take(&first, start).is_none());
+        for id in &ids[1..] {
+            assert!(passkeys.sign_ins.take(id, start).is_some());
+        }
+    }
 }

@@ -25,6 +25,10 @@ CREATE TABLE oauth_requests (
   finished_at timestamptz
 );
 
+CREATE INDEX oauth_requests_client ON oauth_requests (client_id);
+CREATE INDEX oauth_requests_unfinished_expiry ON oauth_requests (expires_at) WHERE finished_at IS NULL;
+CREATE INDEX oauth_requests_unfinished_age ON oauth_requests (created_at, id) WHERE finished_at IS NULL;
+
 CREATE TABLE oauth_codes (
   hash bytea PRIMARY KEY,
   request_id uuid NOT NULL REFERENCES oauth_requests (id) ON DELETE CASCADE,

@@ -364,6 +364,22 @@ async fn authorize_without_s256_redirects_with_invalid_request() {
         [("code_challenge_method", Some("plain"))],
         [("code_challenge_method", None)],
         [("code_challenge", None)],
+        [(
+            "code_challenge",
+            Some("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-c"),
+        )],
+        [(
+            "code_challenge",
+            Some("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cMx"),
+        )],
+        [(
+            "code_challenge",
+            Some("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw+cM"),
+        )],
+        [(
+            "code_challenge",
+            Some("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-c="),
+        )],
     ] {
         let answer = server
             .get(&authorize_path(&client_id, &changes), None)
@@ -642,23 +658,168 @@ async fn unused_metadata_documents_are_capped_and_cleaned() {
 }
 
 #[tokio::test]
-async fn old_sign_in_requests_are_cleaned_up() {
+async fn expired_unfinished_requests_are_cleaned_up_and_finished_ones_stay() {
+    let Some(server) = server().await else { return };
+    let passkey = owner();
+    register(&server, &passkey).await;
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let path = authorize_path(&client_id, &[]);
+    let finished = request_id(&server.get(&path, None).await);
+    assert_eq!(signed_in(&server, &passkey, &finished).await.status, 200);
+    let abandoned = request_id(&server.get(&path, None).await);
+    server.advance(600);
+    assert_eq!(server.get(&path, None).await.status, 200);
+    let rows = |id: &str| format!("SELECT count(*) FROM oauth_requests WHERE id = '{id}'");
+    assert_eq!(count(&server, &rows(&abandoned)).await, 0);
+    assert_eq!(count(&server, &rows(&finished)).await, 1);
+    assert_eq!(count(&server, "SELECT count(*) FROM oauth_codes").await, 1);
+}
+
+#[tokio::test]
+async fn authorize_keeps_at_most_one_thousand_unfinished_requests() {
     let Some(server) = server().await else { return };
     let client_id = registered_client(&server, "http://localhost/callback").await;
     let path = authorize_path(&client_id, &[]);
-    for _ in 0..3 {
-        assert_eq!(server.get(&path, None).await.status, 200);
+    let first = request_id(&server.get(&path, None).await);
+    for (age, amount, finished) in [
+        ("1 millisecond", 999, "NULL"),
+        ("1 minute", 1, "created_at"),
+    ] {
+        server
+            .db
+            .connection()
+            .execute_unprepared(&format!(
+                "INSERT INTO oauth_requests (id, client_id, redirect_uri, code_challenge, resource, created_at, expires_at, finished_at) SELECT gen_random_uuid(), client_id, redirect_uri, code_challenge, resource, created_at - n * interval '{age}', expires_at, {finished} FROM oauth_requests, generate_series(1, {amount}) n WHERE id = '{first}'"
+            ))
+            .await
+            .unwrap();
     }
-    assert_eq!(
-        count(&server, "SELECT count(*) FROM oauth_requests").await,
-        3
+    let oldest = format!(
+        "SELECT count(*) FROM oauth_requests r, oauth_requests f WHERE f.id = '{first}' AND r.created_at = f.created_at - interval '999 milliseconds'"
     );
-    server.advance(3 * 3600);
-    assert_eq!(server.get(&path, None).await.status, 200);
+    assert_eq!(count(&server, &oldest).await, 1);
+    let newest = request_id(&server.get(&path, None).await);
+    let unfinished = "SELECT count(*) FROM oauth_requests WHERE finished_at IS NULL";
+    assert_eq!(count(&server, unfinished).await, 1000);
+    assert_eq!(count(&server, &oldest).await, 0);
+    assert_eq!(
+        count(
+            &server,
+            &format!("SELECT count(*) FROM oauth_requests WHERE id = '{newest}'")
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &server,
+            "SELECT count(*) FROM oauth_requests WHERE finished_at IS NOT NULL"
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn authorize_with_oversized_state_redirects_without_it() {
+    let Some(server) = server().await else { return };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let longest = "a".repeat(2048);
+    let accepted = server
+        .get(
+            &authorize_path(&client_id, &[("state", Some(&longest))]),
+            None,
+        )
+        .await;
+    assert_eq!(accepted.status, 200, "{}", accepted.body);
+    let too_long = "a".repeat(2049);
+    for response_type in ["code", "token"] {
+        let refused = server
+            .get(
+                &authorize_path(
+                    &client_id,
+                    &[
+                        ("state", Some(&too_long)),
+                        ("response_type", Some(response_type)),
+                    ],
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(refused.status, 303);
+        let found = parameters(&location(&refused));
+        assert_eq!(found["error"], "invalid_request");
+        assert!(found["error_description"].eq_ignore_ascii_case("state is longer than 2048 bytes"));
+        assert_eq!(found["iss"], "https://dedoduro.test");
+        assert!(!found.contains_key("state"));
+    }
     assert_eq!(
         count(&server, "SELECT count(*) FROM oauth_requests").await,
         1
     );
+}
+
+#[tokio::test]
+async fn authorize_stores_the_redirect_uri_as_sent() {
+    let Some(server) = server().await else { return };
+    let client_id = registered_client(&server, "http://localhost").await;
+    let page = server
+        .get(
+            &authorize_path(
+                &client_id,
+                &[("redirect_uri", Some("http://localhost:8080"))],
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let id = request_id(&page);
+    assert_eq!(
+        count(
+            &server,
+            &format!(
+                "SELECT count(*) FROM oauth_requests WHERE id = '{id}' AND redirect_uri = 'http://localhost:8080'"
+            )
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn credential_signed_for_another_request_is_refused() {
+    let Some(server) = server().await else { return };
+    let passkey = owner();
+    register(&server, &passkey).await;
+    let first = sign_in_page(&server).await;
+    let second = sign_in_page(&server).await;
+    let credential = sign(&passkey, &start_sign_in(&server, &first).await);
+    assert_eq!(start_sign_in(&server, &second).await.status, 200);
+    let refused = finish_sign_in(&server, &second, &credential).await;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert_eq!(json(&refused)["error"], "the passkey check failed");
+    assert_eq!(count(&server, "SELECT count(*) FROM oauth_codes").await, 0);
+}
+
+#[tokio::test]
+async fn credential_from_an_unregistered_passkey_is_refused() {
+    let Some(server) = server().await else { return };
+    let Some(elsewhere) = dedodurod_test_support::server().await else {
+        return;
+    };
+    register(&server, &owner()).await;
+    let stranger = owner();
+    register(&elsewhere, &stranger).await;
+    let id = sign_in_page(&server).await;
+    let mut theirs = start_sign_in(&elsewhere, &sign_in_page(&elsewhere).await).await;
+    let mut options = json(&theirs);
+    options["publicKey"]["challenge"] =
+        json(&start_sign_in(&server, &id).await)["publicKey"]["challenge"].clone();
+    theirs.body = options.to_string();
+    let refused = finish_sign_in(&server, &id, &sign(&stranger, &theirs)).await;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert_eq!(json(&refused)["error"], "the passkey check failed");
+    assert_eq!(count(&server, "SELECT count(*) FROM oauth_codes").await, 0);
 }
 
 #[tokio::test]
