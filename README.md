@@ -72,6 +72,34 @@ dedo status                                  # the panel for the current folder
 
 The token goes to the system keyring, not to a file. `dedo logout` removes it.
 
+## Sign in with OAuth
+
+A client on a machine without `dedo` can sign in with OAuth instead of pasting a token. Machines
+that have `dedo` keep using the plugin and its machine token. In Claude Code, add the server:
+
+```sh
+claude mcp add --transport http dedoduro https://<host>/mcp
+```
+
+Then run `/mcp`, choose Authenticate, and confirm with your passkey in the browser. Register the
+passkey first (see Confirming deletes).
+
+OAuth needs HTTPS. `public_url` has to be an `https://` address at the root of its host, without a
+path. Plain HTTP is accepted only for loopback hosts, and of those the passkey button works only
+on `localhost`. The server does not terminate TLS, so put a reverse proxy such as Caddy in front
+of it. With any other `public_url` the OAuth routes are absent, and machine tokens keep working.
+
+A client identifies itself with a Client ID Metadata Document (an `https` URL as its client id)
+or registers itself at `/oauth/register`.
+
+Each sign-in is a grant. `dedo token list` shows it under the client's name (`Claude Code`, then
+`Claude Code (2)` while the first is active), and you revoke it like any other token, with
+`dedo token revoke "Claude Code"`. Revoking it stops all of its access and refresh tokens.
+
+A grant does not expire by itself. An access token lasts an hour. A refresh token is replaced each
+time it is used and lasts 30 days from then, so a client left unused for 30 days has to sign in
+again. Using a refresh token or an authorization code a second time revokes the grant.
+
 ## Claude Code plugin
 
 `dedo` has to be on your `PATH`, because the plugin's hooks and its auth header call it. Set the
