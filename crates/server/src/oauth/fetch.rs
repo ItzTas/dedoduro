@@ -15,8 +15,10 @@ pub enum FetchError {
     IpLiteral,
     #[error("cannot resolve the client id host")]
     Resolve(#[source] std::io::Error),
-    #[error("the client id host resolves to a private address ({0})")]
+    #[error("the client id host does not resolve to a public address")]
     PrivateAddress(IpAddr),
+    #[error("the client document did not arrive within 5 seconds")]
+    Timeout,
     #[error("the client document answered with status {0}")]
     Status(u16),
     #[error("the client document redirects")]
@@ -37,55 +39,62 @@ pub struct HttpDocuments;
 #[async_trait::async_trait]
 impl ClientDocuments for HttpDocuments {
     async fn fetch(&self, url: &Url) -> Result<Vec<u8>, FetchError> {
-        if url.scheme() != "https" {
-            return Err(FetchError::NotHttps);
-        }
-        let host = match url.host() {
-            Some(Host::Domain(host)) => host,
-            _ => return Err(FetchError::IpLiteral),
-        };
-        let port = url.port_or_known_default().unwrap_or(443);
-        let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        tokio::time::timeout(FETCH_TIMEOUT, download(url))
             .await
-            .map_err(FetchError::Resolve)?
-            .collect();
-        if let Some(private) = addresses
-            .iter()
-            .find(|address| !public_address(address.ip()))
-        {
-            return Err(FetchError::PrivateAddress(private.ip()));
-        }
-        let Some(pinned) = addresses.first() else {
-            return Err(FetchError::Resolve(std::io::Error::other(
-                "no address found",
-            )));
-        };
-        let client = reqwest::Client::builder()
-            .resolve(host, *pinned)
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(FETCH_TIMEOUT)
-            .build()?;
-        let response = client
-            .get(url.clone())
-            .header(reqwest::header::ACCEPT, "application/json")
-            .send()
-            .await?;
-        let status = response.status();
-        if status.is_redirection() {
-            return Err(FetchError::Redirect);
-        }
-        if !status.is_success() {
-            return Err(FetchError::Status(status.as_u16()));
-        }
-        let chunks = futures_util::stream::unfold(response, |mut response| async move {
-            match response.chunk().await {
-                Ok(Some(chunk)) => Some((Ok(chunk), response)),
-                Ok(None) => None,
-                Err(error) => Some((Err(error), response)),
-            }
-        });
-        read_limited(Box::pin(chunks)).await
+            .map_err(|_| FetchError::Timeout)?
     }
+}
+
+async fn download(url: &Url) -> Result<Vec<u8>, FetchError> {
+    if url.scheme() != "https" {
+        return Err(FetchError::NotHttps);
+    }
+    let host = match url.host() {
+        Some(Host::Domain(host)) => host,
+        _ => return Err(FetchError::IpLiteral),
+    };
+    let port = url.port_or_known_default().unwrap_or(443);
+    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(FetchError::Resolve)?
+        .collect();
+    if let Some(private) = addresses
+        .iter()
+        .find(|address| !public_address(address.ip()))
+    {
+        tracing::warn!(%host, address = %private.ip(), "a client document host resolves to a non-public address");
+        return Err(FetchError::PrivateAddress(private.ip()));
+    }
+    let Some(pinned) = addresses.first() else {
+        return Err(FetchError::Resolve(std::io::Error::other(
+            "no address found",
+        )));
+    };
+    let client = reqwest::Client::builder()
+        .resolve(host, *pinned)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let response = client
+        .get(url.clone())
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .await?;
+    let status = response.status();
+    if status.is_redirection() {
+        return Err(FetchError::Redirect);
+    }
+    if !status.is_success() {
+        return Err(FetchError::Status(status.as_u16()));
+    }
+    let chunks = futures_util::stream::unfold(response, |mut response| async move {
+        match response.chunk().await {
+            Ok(Some(chunk)) => Some((Ok(chunk), response)),
+            Ok(None) => None,
+            Err(error) => Some((Err(error), response)),
+        }
+    });
+    read_limited(Box::pin(chunks)).await
 }
 
 async fn read_limited<B, E>(

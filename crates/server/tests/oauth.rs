@@ -223,3 +223,48 @@ async fn metadata_document_clients_are_cached_for_a_day() {
         Err(dedodurod::oauth::ClientRefusal::Unknown)
     ));
 }
+
+struct AnyDocument;
+
+#[async_trait::async_trait]
+impl dedodurod::ClientDocuments for AnyDocument {
+    async fn fetch(&self, url: &url::Url) -> Result<Vec<u8>, dedodurod::FetchError> {
+        Ok(json!({
+            "client_id": url.as_str(),
+            "client_name": "Claude Code",
+            "redirect_uris": ["http://localhost/callback"]
+        })
+        .to_string()
+        .into_bytes())
+    }
+}
+
+#[tokio::test]
+async fn unused_metadata_documents_are_capped_and_cleaned() {
+    let Some(server) = server().await else { return };
+    let state = dedodurod::app::AppState::new(
+        server.clock(),
+        server.db.connection().clone(),
+        dedodurod_test_support::PUBLIC_URL.parse().unwrap(),
+    )
+    .with_client_documents(std::sync::Arc::new(AnyDocument));
+    let oauth = state.oauth().unwrap();
+    let id = |number: usize| format!("https://app.example/{number}.json");
+    for number in 0..100 {
+        dedodurod::oauth::client(&state, oauth, &id(number))
+            .await
+            .unwrap();
+    }
+    let refused = dedodurod::oauth::client(&state, oauth, &id(100)).await;
+    assert!(matches!(
+        refused,
+        Err(dedodurod::oauth::ClientRefusal::TooManyDocuments)
+    ));
+    dedodurod::oauth::client(&state, oauth, &id(0))
+        .await
+        .unwrap();
+    server.advance(25 * 3600);
+    dedodurod::oauth::client(&state, oauth, &id(100))
+        .await
+        .unwrap();
+}

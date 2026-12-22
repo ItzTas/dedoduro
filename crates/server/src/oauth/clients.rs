@@ -1,5 +1,5 @@
-use super::OAuth;
 use super::fetch::FetchError;
+use super::{OAuth, loopback_host};
 use crate::INTERNAL;
 use crate::app::AppState;
 use crate::auth::random_token;
@@ -14,16 +14,16 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 use thiserror::Error;
-use time::Duration;
+use time::{Duration, OffsetDateTime};
 use url::Url;
 
 pub const CLIENT_DOCUMENT_TTL: Duration = Duration::hours(24);
 const UNUSED_CLIENT_AGE: Duration = Duration::hours(24);
 const MAX_UNUSED_CLIENTS: u64 = 100;
+const MAX_UNUSED_DOCUMENTS: u64 = 100;
 const MAX_REDIRECT_URIS: usize = 10;
 const MAX_NAME_CHARS: usize = 100;
 const UNNAMED: &str = "unnamed client";
-const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Client {
@@ -41,6 +41,8 @@ pub enum ClientRefusal {
     InvalidDocument(String),
     #[error("{0}")]
     Fetch(#[from] FetchError),
+    #[error("too many unused client documents are stored; try again later")]
+    TooManyDocuments,
     #[error("{INTERNAL}")]
     Database(#[from] DbErr),
 }
@@ -85,6 +87,7 @@ pub async fn client(
             .ok_or(ClientRefusal::Unknown);
     };
     let now = (state.clock)();
+    let known = row.is_some();
     if let Some(row) = row.filter(|row| {
         row.metadata_document
             && row
@@ -92,6 +95,9 @@ pub async fn client(
                 .is_some_and(|fetched| fetched + CLIENT_DOCUMENT_TTL > now)
     }) {
         return Ok(row.into());
+    }
+    if !known && !room_for_document(state, now).await? {
+        return Err(ClientRefusal::TooManyDocuments);
     }
     let bytes = oauth.documents.fetch(&url).await?;
     let client = document_client(client_id, &bytes)?;
@@ -117,6 +123,21 @@ pub async fn client(
         .exec(&state.database)
         .await?;
     Ok(client)
+}
+
+async fn room_for_document(state: &AppState, now: OffsetDateTime) -> Result<bool, DbErr> {
+    oauth_clients::Entity::delete_many()
+        .filter(oauth_clients::Column::MetadataDocument.eq(true))
+        .filter(oauth_clients::Column::UsedAt.is_null())
+        .filter(oauth_clients::Column::FetchedAt.lt(now - CLIENT_DOCUMENT_TTL))
+        .exec(&state.database)
+        .await?;
+    let unused = oauth_clients::Entity::find()
+        .filter(oauth_clients::Column::MetadataDocument.eq(true))
+        .filter(oauth_clients::Column::UsedAt.is_null())
+        .count(&state.database)
+        .await?;
+    Ok(unused < MAX_UNUSED_DOCUMENTS)
 }
 
 pub fn document_client(url: &str, bytes: &[u8]) -> Result<Client, ClientRefusal> {
@@ -171,11 +192,6 @@ fn redirect_uris(value: Option<&Value>) -> Result<Vec<String>, String> {
         .collect()
 }
 
-fn loopback_host(url: &Url) -> bool {
-    url.host_str()
-        .is_some_and(|host| LOOPBACK_HOSTS.contains(&host))
-}
-
 fn valid_redirect_uri(uri: &str) -> bool {
     let Ok(url) = uri.parse::<Url>() else {
         return false;
@@ -190,16 +206,37 @@ fn valid_redirect_uri(uri: &str) -> bool {
     }
 }
 
+fn invisible(character: char) -> bool {
+    matches!(
+        character,
+        '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+    )
+}
+
 fn flatten_name(name: &str) -> String {
-    name.lines()
-        .map(|line| line.chars().filter(|c| !c.is_control()).collect::<String>())
-        .map(|line| line.trim().to_owned())
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
+    let mut flat = String::new();
+    for character in name.chars() {
+        let character = match character {
+            '\t' | '\n' | '\u{2028}' | '\u{2029}' => ' ',
+            other => other,
+        };
+        if character.is_control() || invisible(character) {
+            continue;
+        }
+        if character == ' ' && flat.ends_with(' ') {
+            continue;
+        }
+        flat.push(character);
+    }
+    flat.chars()
         .take(MAX_NAME_CHARS)
-        .collect()
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 pub fn redirect_allowed(client: &Client, redirect_uri: &str) -> bool {
@@ -449,6 +486,12 @@ mod tests {
         let mut long = valid();
         long["client_name"] = json!("é".repeat(150));
         assert_eq!(document(long).unwrap().name.chars().count(), 100);
+        let mut bidi = valid();
+        bidi["client_name"] = json!("Ev\u{202e}il\u{200b}  App\u{feff}");
+        assert_eq!(document(bidi).unwrap().name, "Evil App");
+        let mut tabbed = valid();
+        tabbed["client_name"] = json!("  A\tB\u{2028}C\u{2029}D  ");
+        assert_eq!(document(tabbed).unwrap().name, "A B C D");
         let mut blank = valid();
         blank["client_name"] = json!("\n\u{7}");
         assert!(matches!(

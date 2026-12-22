@@ -13,6 +13,11 @@ pub use fetch::{ClientDocuments, FetchError, HttpDocuments};
 
 const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
 
+fn loopback_host(url: &Url) -> bool {
+    url.host_str()
+        .is_some_and(|host| LOOPBACK_HOSTS.contains(&host))
+}
+
 pub struct OAuth {
     pub issuer: String,
     pub documents: Arc<dyn ClientDocuments>,
@@ -34,9 +39,7 @@ impl OAuth {
 pub fn issuer(public_url: &Url) -> Option<String> {
     let secure = match public_url.scheme() {
         "https" => true,
-        "http" => public_url
-            .host_str()
-            .is_some_and(|host| LOOPBACK_HOSTS.contains(&host)),
+        "http" => loopback_host(public_url),
         _ => false,
     };
     let bare =
