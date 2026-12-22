@@ -8,11 +8,14 @@ use axum::extract::State;
 use axum::{Extension, Json};
 use dedoduro_core::error::{CoreError, candidate_list};
 use dedoduro_core::ids::RecordId;
+use dedoduro_core::kinds::Who;
 use dedoduro_core::model::{CallContext, ProjectArg};
 use dedoduro_core::panel::{PanelLevel, render};
+use dedoduro_core::reminders;
 use dedoduro_core::resolve::resolve_arg;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 
 #[derive(Deserialize)]
 pub(super) struct StartParams {
@@ -30,6 +33,14 @@ pub(super) struct Started {
     project: Option<String>,
     project_id: Option<RecordId>,
     panel: String,
+    due: Vec<DueAtStart>,
+}
+
+#[derive(Serialize)]
+pub(super) struct DueAtStart {
+    reminder: RecordId,
+    #[serde(with = "time::serde::rfc3339")]
+    occurrence: OffsetDateTime,
 }
 
 #[derive(Deserialize)]
@@ -67,6 +78,24 @@ async fn locate(state: &AppState, ctx: &CallContext) -> Result<Place, ApiError> 
         Ok(None) => Ok(Place::Diary),
         Err(error) => elsewhere(error),
     }
+}
+
+async fn due_for_agents(
+    state: &AppState,
+    project: Option<RecordId>,
+) -> Result<Vec<DueAtStart>, ApiError> {
+    let Some(project) = project else {
+        return Ok(Vec::new());
+    };
+    let due = reminders::due(&state.database, Some(project), (state.clock)()).await?;
+    Ok(due
+        .into_iter()
+        .filter(|reminder| matches!(reminder.who, Who::Agent | Who::Anyone))
+        .map(|reminder| DueAtStart {
+            reminder: reminder.id,
+            occurrence: reminder.at,
+        })
+        .collect())
 }
 
 async fn panel_for(
@@ -114,11 +143,13 @@ pub(super) async fn start(
     };
     let (project, panel) =
         panel_for(&state, &place, Some(&params.session), params.level.into()).await?;
+    let due = due_for_agents(&state, project_id).await?;
     Ok(Json(Started {
         record,
         project,
         project_id,
         panel,
+        due,
     }))
 }
 
