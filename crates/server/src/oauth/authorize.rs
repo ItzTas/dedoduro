@@ -140,6 +140,7 @@ async fn known_client<'a>(
     let redirect_uri = query
         .redirect_uri
         .as_deref()
+        .filter(|uri| !uri.chars().any(|c| c.is_control() || c.is_whitespace()))
         .filter(|uri| redirect_allowed(&found, uri))
         .and_then(|uri| Some((uri, uri.parse::<Url>().ok()?)))
         .ok_or_else(|| {
@@ -150,6 +151,15 @@ async fn known_client<'a>(
         })?;
     let (sent, parsed) = redirect_uri;
     Ok((found, sent, parsed))
+}
+
+fn refused_state(state: &str) -> Option<&'static str> {
+    if state.len() > MAX_STATE_BYTES {
+        return Some("state is longer than 2048 bytes");
+    }
+    state
+        .contains('\0')
+        .then_some("state contains a NUL character")
 }
 
 fn s256_challenge(challenge: &str) -> bool {
@@ -189,18 +199,14 @@ pub(super) async fn authorize(
 async fn prepare(state: &AppState, query: &Authorization) -> Result<Response, Refusal> {
     let oauth = enabled(state)?;
     let (found, sent_redirect_uri, redirect_uri) = known_client(state, oauth, query).await?;
-    if query
-        .state
-        .as_ref()
-        .is_some_and(|state| state.len() > MAX_STATE_BYTES)
-    {
+    if let Some(description) = query.state.as_deref().and_then(refused_state) {
         let url = callback(
             oauth,
             &redirect_uri,
             None,
             &[
                 ("error", "invalid_request"),
-                ("error_description", "state is longer than 2048 bytes"),
+                ("error_description", description),
             ],
         );
         return Ok(see_other(&url));
@@ -287,7 +293,7 @@ async fn drop_oldest_unfinished(connection: &impl ConnectionTrait) -> Result<(),
     connection
         .execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "DELETE FROM oauth_requests WHERE id IN (SELECT id FROM oauth_requests WHERE finished_at IS NULL ORDER BY created_at DESC, id DESC OFFSET $1)",
+            "DELETE FROM oauth_requests WHERE finished_at IS NULL AND id IN (SELECT id FROM oauth_requests WHERE finished_at IS NULL ORDER BY created_at DESC, id DESC OFFSET $1)",
             vec![MAX_UNFINISHED_REQUESTS.into()],
         ))
         .await
@@ -324,9 +330,8 @@ async fn close_request(
     Ok(closed.rows_affected() == 1)
 }
 
-fn stored_redirect(request: &oauth_requests::Model) -> Result<Url, Refusal> {
-    request
-        .redirect_uri
+fn stored_redirect(redirect_uri: &str) -> Result<Url, Refusal> {
+    redirect_uri
         .parse()
         .map_err(|error| Refusal::internal(&error, "a stored redirect URI does not parse"))
 }
@@ -365,14 +370,22 @@ async fn finish(
 async fn deny(State(state): State<AppState>, Path(id): Path<Uuid>) -> Result<Json<Value>, Refusal> {
     let oauth = enabled(&state)?;
     let now = (state.clock)();
-    let request = live_request(&state, id, now).await?;
-    if !close_request(&state.database, id, now).await? {
-        return Err(gone());
-    }
+    let denied = state
+        .database
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "DELETE FROM oauth_requests WHERE id = $1 AND finished_at IS NULL AND expires_at > $2 RETURNING redirect_uri, state",
+            vec![id.into(), now.into()],
+        ))
+        .await
+        .map_err(database)?
+        .ok_or_else(gone)?;
+    let redirect_uri: String = denied.try_get("", "redirect_uri").map_err(database)?;
+    let request_state: Option<String> = denied.try_get("", "state").map_err(database)?;
     let redirect = callback(
         oauth,
-        &stored_redirect(&request)?,
-        request.state.as_deref(),
+        &stored_redirect(&redirect_uri)?,
+        request_state.as_deref(),
         &[("error", "access_denied")],
     );
     Ok(Json(json!({"redirect": redirect.as_str()})))
@@ -408,7 +421,7 @@ pub(crate) async fn complete(
     txn.commit().await.map_err(database)?;
     Ok(callback(
         oauth,
-        &stored_redirect(&row)?,
+        &stored_redirect(&row.redirect_uri)?,
         row.state.as_deref(),
         &[("code", code.expose())],
     ))

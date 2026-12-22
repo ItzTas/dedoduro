@@ -2,7 +2,7 @@ use dedodurod_test_support::{
     Answer, FakeDocuments, Owner, TestServer, owner, register, server, server_at,
     server_with_client_documents, sign,
 };
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use url::Url;
@@ -581,7 +581,15 @@ async fn deny_redirects_with_access_denied() {
     assert_eq!(found["error"], "access_denied");
     assert_eq!(found["state"], "abc");
     assert_eq!(found["iss"], "https://dedoduro.test");
+    assert_eq!(
+        count(&server, "SELECT count(*) FROM oauth_requests").await,
+        0
+    );
     assert_eq!(start_sign_in(&server, &id).await.status, 410);
+    let again = server
+        .post_json(&format!("/oauth/authorize/{id}/deny"), &json!({}), &[])
+        .await;
+    assert_eq!(again.status, 410, "{}", again.body);
     assert_eq!(count(&server, "SELECT count(*) FROM oauth_codes").await, 0);
 }
 
@@ -718,6 +726,87 @@ async fn authorize_keeps_at_most_one_thousand_unfinished_requests() {
         .await,
         1
     );
+}
+
+#[tokio::test]
+async fn a_request_finishing_while_the_cap_trims_keeps_its_code() {
+    let Some(server) = server().await else { return };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let path = authorize_path(&client_id, &[]);
+    let first = request_id(&server.get(&path, None).await);
+    server
+        .db
+        .connection()
+        .execute_unprepared(&format!(
+            "INSERT INTO oauth_requests (id, client_id, redirect_uri, code_challenge, resource, created_at, expires_at) SELECT gen_random_uuid(), client_id, redirect_uri, code_challenge, resource, created_at - n * interval '1 millisecond', expires_at FROM oauth_requests, generate_series(1, 999) n WHERE id = '{first}'"
+        ))
+        .await
+        .unwrap();
+    let finishing = server.db.connection().begin().await.unwrap();
+    finishing
+        .execute_unprepared(
+            "WITH oldest AS (UPDATE oauth_requests SET finished_at = created_at WHERE id = (SELECT id FROM oauth_requests ORDER BY created_at, id LIMIT 1) RETURNING id) INSERT INTO oauth_codes (hash, request_id, expires_at) SELECT '\\x00', id, now() FROM oldest",
+        )
+        .await
+        .unwrap();
+    let commit_once_the_trim_waits = async {
+        let waiting = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
+        let mut polls = 0;
+        while count(&server, waiting).await == 0 {
+            polls += 1;
+            assert!(polls < 100_000, "the trim never waited for the row");
+        }
+        finishing.commit().await.unwrap();
+    };
+    let (page, ()) = tokio::join!(server.get(&path, None), commit_once_the_trim_waits);
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(count(&server, "SELECT count(*) FROM oauth_codes").await, 1);
+    assert_eq!(
+        count(
+            &server,
+            "SELECT count(*) FROM oauth_requests WHERE finished_at IS NOT NULL"
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn authorize_with_a_control_character_in_the_redirect_uri_does_not_redirect() {
+    let Some(server) = server().await else { return };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    for redirect in [
+        "http://localhost:1/callback\0",
+        "\u{1}http://localhost:1/callback",
+        "http://localhost:1/callback ",
+        "http://localhost:1/call\nback",
+    ] {
+        let answer = server
+            .get(
+                &authorize_path(&client_id, &[("redirect_uri", Some(redirect))]),
+                None,
+            )
+            .await;
+        assert_eq!(answer.status, 400, "{redirect:?}");
+        assert!(!answer.headers.contains("location:"), "{redirect:?}");
+    }
+}
+
+#[tokio::test]
+async fn authorize_with_a_nul_in_the_state_redirects_without_it() {
+    let Some(server) = server().await else { return };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let answer = server
+        .get(
+            &authorize_path(&client_id, &[("state", Some("a\0b"))]),
+            None,
+        )
+        .await;
+    assert_eq!(answer.status, 303, "{}", answer.body);
+    let found = parameters(&location(&answer));
+    assert_eq!(found["error"], "invalid_request");
+    assert!(found["error_description"].eq_ignore_ascii_case("state contains a NUL character"));
+    assert!(!found.contains_key("state"));
 }
 
 #[tokio::test]
