@@ -52,7 +52,9 @@ value for the compose database.
 
 `time_zone` is optional: an IANA name such as `"America/Sao_Paulo"`, `"UTC"` by default. Reminders
 follow it, so a daily 09:00 reminder stays at 09:00 local time across daylight-saving changes and
-a monthly one on the 31st falls on the last day of shorter months. Then:
+a monthly one on the 31st falls on the last day of shorter months.
+
+With the config written, migrate the database, create a token and start the server:
 
 ```sh
 export DEDODUROD_CONFIG=/path/to/dedodurod.toml
@@ -123,11 +125,11 @@ secret_access_key_file = "/path/to/secret/key"
 quota_bytes = 3000000000
 ```
 
-Only `endpoint` is required. `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` in the environment work
-instead of the two key files. `quota_bytes` caps the total size of all attachments (3 GB by
-default); a single file is limited to 50 MB. Past 80% of the quota the `request_upload` answer
-carries a warning, and at 100% it refuses new uploads. `deploy/compose.example.yaml` shows a
-SeaweedFS service next to the server.
+`endpoint` and both keys are required. Each key comes from its file or from `S3_ACCESS_KEY_ID` and
+`S3_SECRET_ACCESS_KEY` in the environment; when both are set, the environment wins. `quota_bytes`
+caps the total size of all attachments (3 GB by default); a single file is limited to 50 MB. Past
+80% of the quota the `request_upload` answer carries a warning, and at 100% it refuses new
+uploads. `deploy/compose.example.yaml` shows a SeaweedFS service next to the server.
 
 To attach a file, the agent calls `request_upload` and gets a one-time URL that works for 15
 minutes. The file goes through the server, so the bucket is never exposed:
@@ -217,8 +219,9 @@ urgency = "normal"
 
 `interval_minutes` is how often the timer refreshes the schedule. `desktop` and `inbox` turn each
 channel on or off. `desktop_who` picks which `who` values get a popup, `urgency` is `low`,
-`normal` or `critical`, and `quiet_hours`, unset by default and written like `"22:00-08:00"`, holds popups back inside that window. Run `dedo
-notify install` again after changing the interval.
+`normal` or `critical`, and `quiet_hours`, unset by default and written like `"22:00-08:00"`,
+holds popups back inside that window. Run `dedo notify install` again after changing the
+interval.
 
 The Claude Code plugin reads the inbox before each prompt. Reminders with `who: agent` or
 `anyone` for the session's project, and not shown to it yet, go into the agent's context as
@@ -226,6 +229,9 @@ The Claude Code plugin reads the inbox before each prompt. Reminders with `who: 
 fired after the session started or was still due when the session started, so a new session
 skips old reminders that are no longer due. The hook reads only local files and never calls the
 server. The agent marks the reminder `done` once it has dealt with it.
+
+The inbox fills only while the `dedo notify` timer runs. The prompt hook stays silent in a
+session whose start could not reach the server or ran logged out.
 
 ## Confirming deletes
 
@@ -260,8 +266,9 @@ make check
 ```
 
 The tests need the compose Postgres up, with the `dedoduro_template` database that
-`compose/initdb` creates. `.env.example` has the same URL; use your `POSTGRES_PASSWORD` in it. They make one scratch database per test from it. Without
-`TEST_DATABASE_URL`, the tests that need Postgres skip themselves.
+`compose/initdb` creates. `.env.example` has the same URL; use your `POSTGRES_PASSWORD` in it.
+They make one scratch database per test from it. Without `TEST_DATABASE_URL`, the tests that
+need Postgres skip themselves.
 
 ## Container image
 

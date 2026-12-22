@@ -1,6 +1,8 @@
 ---
 name: dedoduro
-description: Use when recording work in the dedoduro diary, such as logging what happened, saving something worth knowing, noting an error and its fix, or writing the session handoff before stopping.
+description: >-
+  Use when recording work in the dedoduro diary, such as logging what happened, saving something
+  worth knowing, noting an error and its fix, or writing the session handoff before stopping.
 ---
 
 # Recording work in dedoduro
@@ -24,8 +26,8 @@ The plugin's hook fills in the session, folder and git remote on every call. Lea
 
 `search` for the message before adding an `error`. Without `project` it searches every project,
 because a fix recorded in another project often works here too. The existing record may already
-hold the fix, and the commit or issue that fixed it belongs in `refs`. Record the fixes that did not work as
-well, so nobody tries them twice.
+hold the fix, and the commit or issue that fixed it belongs in `refs`. Record the fixes that did
+not work as well, so nobody tries them twice.
 
 ## Handoff
 
