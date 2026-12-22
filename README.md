@@ -180,9 +180,13 @@ Over the HTTP API, `POST /api/v1/request_upload` answers JSON with `upload`, `ur
 
 A `reminder` record says when to bring something back up. `data` has `at` (RFC 3339, required),
 `repeat` (`daily`, `weekly`, `monthly` or `yearly`) and `who` (`owner` by default, `agent` or
-`anyone`). A reminder is `waiting` until someone marks it `done` or `dropped`. Marking a repeating
-one done moves `at` to the next date, and snoozing means editing `at`. Link it to what it is
-about with `reminds_about`.
+`anyone`). A reminder is `waiting` until someone marks it `done` or `dropped`, and marking a
+repeating one done moves `at` to the next date. Link it to what it is about with `reminds_about`.
+
+To snooze a reminder, `get` it and `edit` it with its current `data` and the new `at`. `edit`
+replaces `data` whole, so leaving out `repeat` or `who` drops them, and `who` falls back to
+`owner`. `edit` also needs the `base_version` that `get` returned, for a snooze and for
+`status: "done"` alike.
 
 Dates follow the server's `time_zone`, so a daily 09:00 reminder stays at 09:00 local time. List
 what is due, for every project or one:

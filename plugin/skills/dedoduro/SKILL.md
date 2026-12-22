@@ -58,8 +58,12 @@ When something has to be checked later, add a `reminder`. Its `data.at` is the t
 `anyone`. Link it to the record it is about with `reminds_about`.
 
 Reminders for the agent show up at the start of a prompt, under `dedoduro reminders:`. Handle each
-one, then mark it done with `edit(id: ..., status: "done")`. A repeating reminder moves to its next date.
-To put one off, edit its `at` instead.
+one, then mark it done. A repeating reminder moves to its next date.
+
+`get` the reminder before you change it, because `edit` needs the `base_version` that `get`
+returned. Mark it done with `edit(id: ..., base_version: ..., status: "done")`. To put it off,
+`edit` it with its current `data` and the new `at`. `edit` replaces `data` whole, so leaving out
+`repeat` or `who` drops them, and `who` falls back to `owner`.
 
 ## Which project
 
