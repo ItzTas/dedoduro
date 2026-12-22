@@ -1452,6 +1452,7 @@ dependencies = [
  "dedodurod",
  "futures-util",
  "object_store",
+ "sea-orm",
  "serde_json",
  "time",
  "tokio",

@@ -34,12 +34,7 @@ async fn raw_post(
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut text = String::new();
     stream.read_to_string(&mut text).await.unwrap();
-    let (headers, body) = text.split_once("\r\n\r\n").unwrap();
-    Answer {
-        status: headers.split(' ').nth(1).unwrap().parse().unwrap(),
-        headers: headers.to_ascii_lowercase(),
-        body: body.to_owned(),
-    }
+    Answer::parse(&text)
 }
 
 struct Api<'a> {

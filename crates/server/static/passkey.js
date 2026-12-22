@@ -85,13 +85,25 @@ const signIn = async (button) => {
 
 const decline = (button) => post(button.dataset.start, {});
 
-const deny = async (button) => {
+const follow = async (button) => {
   const answer = await post(button.dataset.start, {});
   location.assign(answer.redirect);
   return answer;
 };
 
-const ceremonies = { register, confirm, decline, "sign-in": signIn, deny };
+const oidc = async (button) => {
+  await follow(button);
+  return { message: "Going to the sign-in provider..." };
+};
+
+const ceremonies = {
+  register,
+  confirm,
+  decline,
+  "sign-in": signIn,
+  deny: follow,
+  oidc,
+};
 
 const waiting = {
   register: "Waiting for the passkey...",
@@ -99,6 +111,7 @@ const waiting = {
   decline: "Declining...",
   "sign-in": "Waiting for the passkey...",
   deny: "Denying...",
+  oidc: "Contacting the sign-in provider...",
 };
 
 const buttons = document.querySelectorAll("button[data-ceremony]");

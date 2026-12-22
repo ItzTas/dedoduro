@@ -1,6 +1,7 @@
 use super::clients::{
     Client, ClientRefusal, client, has_control_or_space, is_document_id, redirect_allowed,
 };
+use super::oidc::Oidc;
 use super::{OAuth, loopback_host, normalize_resource, resources};
 use crate::app::AppState;
 use crate::auth::{hash_token, random_token};
@@ -24,7 +25,7 @@ use url::Url;
 use uuid::Uuid;
 use webauthn_rs::prelude::PublicKeyCredential;
 
-const SIGN_IN_LIFETIME: Duration = Duration::minutes(10);
+pub(super) const SIGN_IN_LIFETIME: Duration = Duration::minutes(10);
 const CODE_LIFETIME: Duration = Duration::minutes(10);
 const MAX_UNFINISHED_REQUESTS: i64 = 1000;
 const MAX_STATE_BYTES: usize = 2048;
@@ -42,6 +43,8 @@ struct AuthorizePage<'a> {
     loopback: bool,
     passkey: bool,
     registered: bool,
+    oidc: Option<&'a str>,
+    offers_passkey: bool,
 }
 
 #[derive(Deserialize)]
@@ -69,11 +72,11 @@ fn enabled(state: &AppState) -> Result<&OAuth, Refusal> {
         .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "OAuth is off on this server"))
 }
 
-fn gone() -> Refusal {
+pub(super) fn gone() -> Refusal {
     Refusal::new(StatusCode::GONE, EXPIRED)
 }
 
-fn database(error: DbErr) -> Refusal {
+pub(super) fn database(error: DbErr) -> Refusal {
     Refusal::internal(&error, "cannot update a sign-in")
 }
 
@@ -92,7 +95,7 @@ fn callback(oauth: &OAuth, redirect_uri: &Url, state: Option<&str>, pairs: &[(&s
     url
 }
 
-fn see_other(url: &Url) -> Response {
+pub(super) fn see_other(url: &Url) -> Response {
     (
         StatusCode::SEE_OTHER,
         [
@@ -287,6 +290,8 @@ async fn prepare(state: &AppState, query: &Authorization) -> Result<Response, Re
             loopback: loopback_host(&redirect_uri),
             passkey: state.passkeys.usable(),
             registered,
+            oidc: oauth.oidc.as_deref().map(Oidc::name),
+            offers_passkey: !oauth.oidc.as_deref().is_some_and(Oidc::only),
         },
     ))
 }
@@ -303,7 +308,7 @@ async fn drop_oldest_unfinished(connection: &impl ConnectionTrait) -> Result<(),
     Ok(())
 }
 
-async fn live_request(
+pub(super) async fn live_request(
     state: &AppState,
     id: Uuid,
     now: OffsetDateTime,
@@ -370,7 +375,15 @@ async fn finish(
 }
 
 async fn deny(State(state): State<AppState>, Path(id): Path<Uuid>) -> Result<Json<Value>, Refusal> {
-    let oauth = enabled(&state)?;
+    let redirect = refuse_request(&state, enabled(&state)?, id).await?;
+    Ok(Json(json!({"redirect": redirect.as_str()})))
+}
+
+pub(super) async fn refuse_request(
+    state: &AppState,
+    oauth: &OAuth,
+    id: Uuid,
+) -> Result<Url, Refusal> {
     let now = (state.clock)();
     let denied = state
         .database
@@ -384,13 +397,12 @@ async fn deny(State(state): State<AppState>, Path(id): Path<Uuid>) -> Result<Jso
         .ok_or_else(gone)?;
     let redirect_uri: String = denied.try_get("", "redirect_uri").map_err(database)?;
     let request_state: Option<String> = denied.try_get("", "state").map_err(database)?;
-    let redirect = callback(
+    Ok(callback(
         oauth,
         &stored_redirect(&redirect_uri)?,
         request_state.as_deref(),
         &[("error", "access_denied")],
-    );
-    Ok(Json(json!({"redirect": redirect.as_str()})))
+    ))
 }
 
 pub(crate) async fn complete(

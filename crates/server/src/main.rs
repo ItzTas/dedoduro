@@ -148,7 +148,8 @@ async fn serve() -> anyhow::Result<()> {
         .context("cannot set up the object storage")?;
     let state = AppState::new(system_clock(), database, config.public_url)
         .with_time_zone(config.time_zone)
-        .with_storage(storage);
+        .with_storage(storage)
+        .with_oidc(config.oidc);
     serve_then_drain(listener, state, shutdown_signal(), DRAIN_TIME)
         .await
         .context("the server stopped")

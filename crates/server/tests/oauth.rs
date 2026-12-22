@@ -1,6 +1,7 @@
 use dedodurod::admin;
 use dedodurod_test_support::{
-    Answer, FakeDocuments, Owner, TestServer, owner, register, server, server_at,
+    Answer, CHALLENGE, FakeDocuments, Owner, TestServer, authorize_path, json, location, owner,
+    parameters, register, registered_client, request_id, server, server_at,
     server_with_client_documents, sign,
 };
 use rmcp::RoleClient;
@@ -8,22 +9,16 @@ use rmcp::model::{CallToolRequestParams, ProtocolVersion};
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use url::Url;
 use webauthn_rs::prelude::PublicKeyCredential;
 
 const RESOURCE_METADATA: &str =
     "Bearer resource_metadata=\"https://dedoduro.test/.well-known/oauth-protected-resource/mcp\"";
-const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const DOCUMENT: &str = "https://app.example/client.json";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const REDIRECT: &str = "http://localhost:49152/callback";
-
-fn json(answer: &Answer) -> Value {
-    serde_json::from_str(&answer.body).unwrap_or_else(|_| panic!("not JSON: {}", answer.body))
-}
 
 async fn post_json(server: &TestServer, path: &str, body: &Value) -> Answer {
     server.post_json(path, body, &[]).await
@@ -178,79 +173,12 @@ async fn register_stops_at_one_hundred_unused_clients() {
     );
 }
 
-async fn count(server: &TestServer, sql: &str) -> i64 {
-    server
-        .db
-        .connection()
-        .query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
-        .await
-        .unwrap()
-        .unwrap()
-        .try_get_by_index::<i64>(0)
-        .unwrap()
-}
-
 fn document(url: &str) -> Value {
     json!({
         "client_id": url,
         "client_name": "Claude Code",
         "redirect_uris": ["http://localhost/callback"]
     })
-}
-
-async fn registered_client(server: &TestServer, redirect_uri: &str) -> String {
-    let answer = post_json(
-        server,
-        "/oauth/register",
-        &json!({"client_name": "Claude Code", "redirect_uris": [redirect_uri]}),
-    )
-    .await;
-    assert_eq!(answer.status, 201, "{}", answer.body);
-    json(&answer)["client_id"].as_str().unwrap().to_owned()
-}
-
-fn authorize_path(client_id: &str, changes: &[(&str, Option<&str>)]) -> String {
-    let mut params: Vec<(&str, &str)> = vec![
-        ("response_type", "code"),
-        ("client_id", client_id),
-        ("redirect_uri", "http://localhost:49152/callback"),
-        ("code_challenge", CHALLENGE),
-        ("code_challenge_method", "S256"),
-        ("state", "abc"),
-        ("scope", "diary"),
-    ];
-    for (name, value) in changes {
-        params.retain(|(existing, _)| existing != name);
-        if let Some(value) = value {
-            params.push((name, value));
-        }
-    }
-    let query = url::form_urlencoded::Serializer::new(String::new())
-        .extend_pairs(params)
-        .finish();
-    format!("/oauth/authorize?{query}")
-}
-
-fn location(answer: &Answer) -> Url {
-    answer
-        .headers
-        .lines()
-        .find_map(|line| line.strip_prefix("location: "))
-        .unwrap_or_else(|| panic!("no location in {}", answer.headers))
-        .parse()
-        .unwrap()
-}
-
-fn parameters(url: &Url) -> HashMap<String, String> {
-    url.query_pairs()
-        .map(|(name, value)| (name.into_owned(), value.into_owned()))
-        .collect()
-}
-
-fn request_id(page: &Answer) -> String {
-    let marker = "data-start=\"authorize/";
-    let from = page.body.find(marker).unwrap() + marker.len();
-    page.body[from..from + 36].to_owned()
 }
 
 async fn sign_in_page(server: &TestServer) -> String {
@@ -458,9 +386,7 @@ async fn authorize_stores_the_request_with_the_default_resource() {
     let page = server.get(&authorize_path(&client_id, &[]), None).await;
     let id = request_id(&page);
     assert_eq!(
-        count(
-            &server,
-            &format!(
+        server.count(&format!(
                 "SELECT count(*) FROM oauth_requests WHERE id = '{id}' AND resource = 'https://dedoduro.test/mcp' AND state = 'abc' AND expires_at = created_at + interval '10 minutes'"
             )
         )
@@ -504,9 +430,7 @@ async fn passkey_sign_in_redirects_with_code_state_and_iss() {
     let code = &found["code"];
     assert!(code.starts_with("ddk_"));
     assert_eq!(
-        count(
-            &server,
-            &format!(
+        server.count(&format!(
                 "SELECT count(*) FROM oauth_codes c JOIN oauth_requests r ON r.id = c.request_id WHERE r.id = '{id}' AND r.finished_at IS NOT NULL AND c.used_at IS NULL AND c.expires_at = r.finished_at + interval '10 minutes' AND c.hash = decode('{}', 'hex')",
                 hex(&dedodurod::auth::hash_token(code))
             )
@@ -536,7 +460,7 @@ async fn sign_in_works_once() {
         "this sign-in expired; start it again from the app"
     );
     assert_eq!(start_sign_in(&server, &id).await.status, 410);
-    assert_eq!(count(&server, "SELECT count(*) FROM oauth_codes").await, 1);
+    assert_eq!(server.count("SELECT count(*) FROM oauth_codes").await, 1);
 }
 
 #[tokio::test]
@@ -569,7 +493,7 @@ async fn sign_in_expires_after_ten_minutes() {
     server.advance(601);
     assert_eq!(start_sign_in(&server, &id).await.status, 410);
     assert_eq!(finish_sign_in(&server, &id, &credential).await.status, 410);
-    assert_eq!(count(&server, "SELECT count(*) FROM oauth_codes").await, 0);
+    assert_eq!(server.count("SELECT count(*) FROM oauth_codes").await, 0);
 }
 
 #[tokio::test]
@@ -589,16 +513,13 @@ async fn deny_redirects_with_access_denied() {
     assert_eq!(found["error"], "access_denied");
     assert_eq!(found["state"], "abc");
     assert_eq!(found["iss"], "https://dedoduro.test");
-    assert_eq!(
-        count(&server, "SELECT count(*) FROM oauth_requests").await,
-        0
-    );
+    assert_eq!(server.count("SELECT count(*) FROM oauth_requests").await, 0);
     assert_eq!(start_sign_in(&server, &id).await.status, 410);
     let again = server
         .post_json(&format!("/oauth/authorize/{id}/deny"), &json!({}), &[])
         .await;
     assert_eq!(again.status, 410, "{}", again.body);
-    assert_eq!(count(&server, "SELECT count(*) FROM oauth_codes").await, 0);
+    assert_eq!(server.count("SELECT count(*) FROM oauth_codes").await, 0);
 }
 
 #[tokio::test]
@@ -686,9 +607,9 @@ async fn expired_unfinished_requests_are_cleaned_up_and_finished_ones_stay() {
     server.advance(600);
     assert_eq!(server.get(&path, None).await.status, 200);
     let rows = |id: &str| format!("SELECT count(*) FROM oauth_requests WHERE id = '{id}'");
-    assert_eq!(count(&server, &rows(&abandoned)).await, 0);
-    assert_eq!(count(&server, &rows(&finished)).await, 1);
-    assert_eq!(count(&server, "SELECT count(*) FROM oauth_codes").await, 1);
+    assert_eq!(server.count(&rows(&abandoned)).await, 0);
+    assert_eq!(server.count(&rows(&finished)).await, 1);
+    assert_eq!(server.count("SELECT count(*) FROM oauth_codes").await, 1);
 }
 
 #[tokio::test]
@@ -713,25 +634,23 @@ async fn authorize_keeps_at_most_one_thousand_unfinished_requests() {
     let oldest = format!(
         "SELECT count(*) FROM oauth_requests r, oauth_requests f WHERE f.id = '{first}' AND r.created_at = f.created_at - interval '999 milliseconds'"
     );
-    assert_eq!(count(&server, &oldest).await, 1);
+    assert_eq!(server.count(&oldest).await, 1);
     let newest = request_id(&server.get(&path, None).await);
     let unfinished = "SELECT count(*) FROM oauth_requests WHERE finished_at IS NULL";
-    assert_eq!(count(&server, unfinished).await, 1000);
-    assert_eq!(count(&server, &oldest).await, 0);
+    assert_eq!(server.count(unfinished).await, 1000);
+    assert_eq!(server.count(&oldest).await, 0);
     assert_eq!(
-        count(
-            &server,
-            &format!("SELECT count(*) FROM oauth_requests WHERE id = '{newest}'")
-        )
-        .await,
+        server
+            .count(&format!(
+                "SELECT count(*) FROM oauth_requests WHERE id = '{newest}'"
+            ))
+            .await,
         1
     );
     assert_eq!(
-        count(
-            &server,
-            "SELECT count(*) FROM oauth_requests WHERE finished_at IS NOT NULL"
-        )
-        .await,
+        server
+            .count("SELECT count(*) FROM oauth_requests WHERE finished_at IS NOT NULL")
+            .await,
         1
     );
 }
@@ -760,7 +679,7 @@ async fn a_request_finishing_while_the_cap_trims_keeps_its_code() {
     let commit_once_the_trim_waits = async {
         let waiting = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
         let mut polls = 0;
-        while count(&server, waiting).await == 0 {
+        while server.count(waiting).await == 0 {
             polls += 1;
             assert!(polls < 100_000, "the trim never waited for the row");
         }
@@ -768,13 +687,11 @@ async fn a_request_finishing_while_the_cap_trims_keeps_its_code() {
     };
     let (page, ()) = tokio::join!(server.get(&path, None), commit_once_the_trim_waits);
     assert_eq!(page.status, 200, "{}", page.body);
-    assert_eq!(count(&server, "SELECT count(*) FROM oauth_codes").await, 1);
+    assert_eq!(server.count("SELECT count(*) FROM oauth_codes").await, 1);
     assert_eq!(
-        count(
-            &server,
-            "SELECT count(*) FROM oauth_requests WHERE finished_at IS NOT NULL"
-        )
-        .await,
+        server
+            .count("SELECT count(*) FROM oauth_requests WHERE finished_at IS NOT NULL")
+            .await,
         1
     );
 }
@@ -850,10 +767,7 @@ async fn authorize_with_oversized_state_redirects_without_it() {
         assert_eq!(found["iss"], "https://dedoduro.test");
         assert!(!found.contains_key("state"));
     }
-    assert_eq!(
-        count(&server, "SELECT count(*) FROM oauth_requests").await,
-        1
-    );
+    assert_eq!(server.count("SELECT count(*) FROM oauth_requests").await, 1);
 }
 
 #[tokio::test]
@@ -872,9 +786,7 @@ async fn authorize_stores_the_redirect_uri_as_sent() {
     assert_eq!(page.status, 200, "{}", page.body);
     let id = request_id(&page);
     assert_eq!(
-        count(
-            &server,
-            &format!(
+        server.count(&format!(
                 "SELECT count(*) FROM oauth_requests WHERE id = '{id}' AND redirect_uri = 'http://localhost:8080'"
             )
         )
@@ -895,7 +807,7 @@ async fn credential_signed_for_another_request_is_refused() {
     let refused = finish_sign_in(&server, &second, &credential).await;
     assert_eq!(refused.status, 403, "{}", refused.body);
     assert_eq!(json(&refused)["error"], "the passkey check failed");
-    assert_eq!(count(&server, "SELECT count(*) FROM oauth_codes").await, 0);
+    assert_eq!(server.count("SELECT count(*) FROM oauth_codes").await, 0);
 }
 
 #[tokio::test]
@@ -916,7 +828,7 @@ async fn credential_from_an_unregistered_passkey_is_refused() {
     let refused = finish_sign_in(&server, &id, &sign(&stranger, &theirs)).await;
     assert_eq!(refused.status, 403, "{}", refused.body);
     assert_eq!(json(&refused)["error"], "the passkey check failed");
-    assert_eq!(count(&server, "SELECT count(*) FROM oauth_codes").await, 0);
+    assert_eq!(server.count("SELECT count(*) FROM oauth_codes").await, 0);
 }
 
 #[tokio::test]
@@ -934,11 +846,9 @@ async fn cross_site_sign_in_post_is_refused() {
         assert_eq!(answer.status, 403, "{action}: {}", answer.body);
     }
     assert_eq!(
-        count(
-            &server,
-            "SELECT count(*) FROM oauth_requests WHERE finished_at IS NULL"
-        )
-        .await,
+        server
+            .count("SELECT count(*) FROM oauth_requests WHERE finished_at IS NULL")
+            .await,
         1
     );
 }
@@ -1202,7 +1112,7 @@ async fn code_exchange_returns_tokens_without_caching() {
             "SELECT count(*) FROM oauth_tokens WHERE kind = '{kind}' AND hash = decode('{}', 'hex') AND expires_at = created_at + interval '{lifetime}'",
             hex(&dedodurod::auth::hash_token(token))
         );
-        assert_eq!(count(&server, &stored).await, 1, "{kind}");
+        assert_eq!(server.count(&stored).await, 1, "{kind}");
     }
 }
 
@@ -1216,11 +1126,9 @@ async fn access_token_opens_mcp_and_api() {
     assert!(tools.iter().any(|tool| tool.name == "add"));
     assert_eq!(api(&server, &tokens.access).await.status, 200);
     assert_eq!(
-        count(
-            &server,
-            "SELECT count(*) FROM tokens WHERE last_used_at IS NOT NULL"
-        )
-        .await,
+        server
+            .count("SELECT count(*) FROM tokens WHERE last_used_at IS NOT NULL")
+            .await,
         1
     );
 }
@@ -1243,7 +1151,7 @@ async fn code_works_once_and_replay_revokes_the_grant() {
         &refresh(&server, &client_id, &tokens.refresh, &[]).await,
         "invalid_grant",
     );
-    assert_eq!(count(&server, "SELECT count(*) FROM oauth_grants").await, 1);
+    assert_eq!(server.count("SELECT count(*) FROM oauth_grants").await, 1);
 }
 
 #[tokio::test]
@@ -1309,11 +1217,9 @@ async fn expired_code_is_invalid_grant() {
     );
     assert!(labels(&server).await.is_empty());
     assert_eq!(
-        count(
-            &server,
-            "SELECT count(*) FROM oauth_codes WHERE used_at IS NULL"
-        )
-        .await,
+        server
+            .count("SELECT count(*) FROM oauth_codes WHERE used_at IS NULL")
+            .await,
         1
     );
 }
@@ -1374,7 +1280,7 @@ async fn refresh_rotates_and_old_refresh_revokes_the_grant() {
     assert_ne!(second.access, first.access);
     assert_ne!(second.refresh, first.refresh);
     assert_eq!(api(&server, &second.access).await.status, 200);
-    assert_eq!(count(&server, "SELECT count(*) FROM oauth_grants").await, 1);
+    assert_eq!(server.count("SELECT count(*) FROM oauth_grants").await, 1);
     assert_refused(
         &refresh(&server, &client_id, &first.refresh, &[]).await,
         "invalid_grant",
@@ -1439,11 +1345,9 @@ async fn refresh_token_lasts_thirty_days_from_its_rotation() {
         "invalid_grant",
     );
     assert_eq!(
-        count(
-            &server,
-            "SELECT count(*) FROM tokens WHERE revoked_at IS NULL"
-        )
-        .await,
+        server
+            .count("SELECT count(*) FROM tokens WHERE revoked_at IS NULL")
+            .await,
         1
     );
 }
@@ -1736,18 +1640,18 @@ async fn token_calls_delete_rows_expired_more_than_a_day_ago() {
     let tokens = "SELECT count(*) FROM oauth_tokens";
     server.advance(600 + 86_400);
     refresh(&server, &client_id, "ddf_unknown", &[]).await;
-    assert_eq!(count(&server, requests).await, 1);
-    assert_eq!(count(&server, tokens).await, 2);
+    assert_eq!(server.count(requests).await, 1);
+    assert_eq!(server.count(tokens).await, 2);
     server.advance(1);
     refresh(&server, &client_id, "ddf_unknown", &[]).await;
-    assert_eq!(count(&server, requests).await, 0);
-    assert_eq!(count(&server, "SELECT count(*) FROM oauth_codes").await, 0);
+    assert_eq!(server.count(requests).await, 0);
+    assert_eq!(server.count("SELECT count(*) FROM oauth_codes").await, 0);
     server.advance(2999);
     refresh(&server, &client_id, "ddf_unknown", &[]).await;
-    assert_eq!(count(&server, tokens).await, 2);
+    assert_eq!(server.count(tokens).await, 2);
     server.advance(1);
     refresh(&server, &client_id, "ddf_unknown", &[]).await;
-    assert_eq!(count(&server, tokens).await, 1);
+    assert_eq!(server.count(tokens).await, 1);
 }
 
 #[tokio::test]
@@ -1768,7 +1672,7 @@ async fn exchange_waiting_on_a_client_being_deleted_is_invalid_grant() {
     let commit_once_the_exchange_waits = async {
         let waiting = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
         let mut polls = 0;
-        while count(&server, waiting).await == 0 {
+        while server.count(waiting).await == 0 {
             polls += 1;
             assert!(polls < 100_000, "the exchange never waited for the client");
         }
@@ -1781,6 +1685,6 @@ async fn exchange_waiting_on_a_client_being_deleted_is_invalid_grant() {
     assert_refused(&answer, "invalid_grant");
     for table in ["oauth_grants", "oauth_tokens", "tokens"] {
         let rows = format!("SELECT count(*) FROM {table}");
-        assert_eq!(count(&server, &rows).await, 0, "{table}");
+        assert_eq!(server.count(&rows).await, 0, "{table}");
     }
 }

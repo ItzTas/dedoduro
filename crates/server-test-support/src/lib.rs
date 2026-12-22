@@ -5,6 +5,7 @@ use dedoduro_core::secret::Secret;
 use dedoduro_test_support::TestDb;
 use dedodurod::admin;
 use dedodurod::app::{AppState, router};
+use dedodurod::config::OidcConfig;
 use dedodurod::serve::serve_then_drain;
 use dedodurod::storage::Storage;
 use dedodurod::{ClientDocuments, FetchError};
@@ -16,6 +17,7 @@ use object_store::{
     CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
     PutMultipartOptions, PutOptions, PutPayload, PutResult,
 };
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fmt;
@@ -48,6 +50,28 @@ pub struct Answer {
     pub status: u16,
     pub headers: String,
     pub body: String,
+    head: String,
+}
+
+impl Answer {
+    pub fn parse(text: &str) -> Self {
+        let (headers, body) = text.split_once("\r\n\r\n").unwrap();
+        let status = headers.split(' ').nth(1).unwrap().parse().unwrap();
+        Self {
+            status,
+            headers: headers.to_ascii_lowercase(),
+            body: body.to_owned(),
+            head: headers.to_owned(),
+        }
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.head
+            .lines()
+            .filter_map(|line| line.split_once(": "))
+            .find(|(found, _)| found.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value)
+    }
 }
 
 pub type Advancer = Arc<dyn Fn(i64) + Send + Sync>;
@@ -59,21 +83,30 @@ pub async fn server() -> Option<TestServer> {
 }
 
 pub async fn server_at(public_url: &str) -> Option<TestServer> {
-    start(public_url, None, TimeZone::default(), None).await
+    start(public_url, |state| state).await
 }
 
 pub async fn server_with_storage(storage: Storage) -> Option<TestServer> {
-    start(PUBLIC_URL, Some(storage), TimeZone::default(), None).await
+    start(PUBLIC_URL, |state| state.with_storage(Some(storage))).await
 }
 
 pub async fn server_in_zone(zone: &str) -> Option<TestServer> {
-    start(PUBLIC_URL, None, TimeZone::get(zone).unwrap(), None).await
+    let time_zone = TimeZone::get(zone).unwrap();
+    start(PUBLIC_URL, |state| state.with_time_zone(time_zone)).await
 }
 
 pub async fn server_with_client_documents(
     documents: Arc<dyn ClientDocuments>,
 ) -> Option<TestServer> {
-    start(PUBLIC_URL, None, TimeZone::default(), Some(documents)).await
+    start(PUBLIC_URL, |state| state.with_client_documents(documents)).await
+}
+
+pub async fn server_with_oidc(oidc: OidcConfig) -> Option<TestServer> {
+    server_with_oidc_at(PUBLIC_URL, oidc).await
+}
+
+pub async fn server_with_oidc_at(public_url: &str, oidc: OidcConfig) -> Option<TestServer> {
+    start(public_url, |state| state.with_oidc(Some(oidc))).await
 }
 
 pub fn storage_failing_first_delete() -> Storage {
@@ -85,21 +118,14 @@ pub fn storage_failing_first_delete() -> Storage {
 
 async fn start(
     public_url: &str,
-    storage: Option<Storage>,
-    time_zone: TimeZone,
-    documents: Option<Arc<dyn ClientDocuments>>,
+    configure: impl FnOnce(AppState) -> AppState,
 ) -> Option<TestServer> {
     let db = dedoduro_test_support::database().await?;
     migrate(db.connection()).await.unwrap();
     let elapsed = Arc::new(AtomicI64::new(0));
     let clock = fixed_clock(elapsed.clone());
-    let mut state = AppState::new(clock, db.connection().clone(), public_url.parse().unwrap())
-        .with_time_zone(time_zone)
-        .with_storage(storage);
-    if let Some(documents) = documents {
-        state = state.with_client_documents(documents);
-    }
-    let app = router(state);
+    let state = AppState::new(clock, db.connection().clone(), public_url.parse().unwrap());
+    let app = router(configure(state));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await });
@@ -185,12 +211,33 @@ impl TestServer {
     }
 
     pub async fn get_with(&self, path: &str, authorizations: &[&str]) -> Answer {
+        let headers: Vec<String> = authorizations
+            .iter()
+            .map(|value| format!("Authorization: {value}"))
+            .collect();
+        let headers: Vec<&str> = headers.iter().map(String::as_str).collect();
+        self.get_with_headers(path, &headers).await
+    }
+
+    pub async fn get_with_headers(&self, path: &str, headers: &[&str]) -> Answer {
         let mut request = format!("GET {path} HTTP/1.1\r\nHost: dedoduro\r\nConnection: close\r\n");
-        for value in authorizations {
-            request.push_str(&format!("Authorization: {value}\r\n"));
+        for header in headers {
+            request.push_str(header);
+            request.push_str("\r\n");
         }
         request.push_str("\r\n");
         self.send(&request).await
+    }
+
+    pub async fn count(&self, sql: &str) -> i64 {
+        self.db
+            .connection()
+            .query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get_by_index::<i64>(0)
+            .unwrap()
     }
 
     pub async fn post_json(&self, path: &str, body: &Value, headers: &[&str]) -> Answer {
@@ -242,7 +289,69 @@ async fn send_to(address: SocketAddr, request: &str) -> Answer {
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut text = String::new();
     stream.read_to_string(&mut text).await.unwrap();
-    parse(&text)
+    Answer::parse(&text)
+}
+
+pub const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+
+pub fn json(answer: &Answer) -> Value {
+    serde_json::from_str(&answer.body).unwrap_or_else(|_| panic!("not JSON: {}", answer.body))
+}
+
+pub async fn registered_client(server: &TestServer, redirect_uri: &str) -> String {
+    let answer = server
+        .post_json(
+            "/oauth/register",
+            &json!({"client_name": "Claude Code", "redirect_uris": [redirect_uri]}),
+            &[],
+        )
+        .await;
+    assert_eq!(answer.status, 201, "{}", answer.body);
+    json(&answer)["client_id"].as_str().unwrap().to_owned()
+}
+
+pub fn authorize_path(client_id: &str, changes: &[(&str, Option<&str>)]) -> String {
+    let mut params: Vec<(&str, &str)> = vec![
+        ("response_type", "code"),
+        ("client_id", client_id),
+        ("redirect_uri", "http://localhost:49152/callback"),
+        ("code_challenge", CHALLENGE),
+        ("code_challenge_method", "S256"),
+        ("state", "abc"),
+        ("scope", "diary"),
+    ];
+    for (name, value) in changes {
+        params.retain(|(existing, _)| existing != name);
+        if let Some(value) = value {
+            params.push((name, value));
+        }
+    }
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(params)
+        .finish();
+    format!("/oauth/authorize?{query}")
+}
+
+pub fn location(answer: &Answer) -> Url {
+    answer
+        .headers
+        .lines()
+        .find_map(|line| line.strip_prefix("location: "))
+        .unwrap_or_else(|| panic!("no location in {}", answer.headers))
+        .parse()
+        .unwrap()
+}
+
+pub fn parameters(url: &Url) -> HashMap<String, String> {
+    url.query_pairs()
+        .map(|(name, value)| (name.into_owned(), value.into_owned()))
+        .collect()
+}
+
+pub fn request_id(page: &Answer) -> String {
+    let marker = "data-start=\"authorize/";
+    let from = page.body.find(marker).unwrap() + marker.len();
+    page.body[from..from + 36].to_owned()
 }
 
 pub struct FakeDocuments {
@@ -335,16 +444,6 @@ pub fn sign(passkey: &Owner, start: &Answer) -> PublicKeyCredential {
         .unwrap()
         .do_authentication(origin(), options)
         .unwrap()
-}
-
-fn parse(text: &str) -> Answer {
-    let (headers, body) = text.split_once("\r\n\r\n").unwrap();
-    let status = headers.split(' ').nth(1).unwrap().parse().unwrap();
-    Answer {
-        status,
-        headers: headers.to_ascii_lowercase(),
-        body: body.to_owned(),
-    }
 }
 
 #[derive(Debug)]

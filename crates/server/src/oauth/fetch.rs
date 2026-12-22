@@ -87,6 +87,10 @@ async fn download(url: &Url) -> Result<Vec<u8>, FetchError> {
     if !status.is_success() {
         return Err(FetchError::Status(status.as_u16()));
     }
+    read_body(response).await
+}
+
+pub(super) async fn read_body(response: reqwest::Response) -> Result<Vec<u8>, FetchError> {
     let chunks = futures_util::stream::unfold(response, |mut response| async move {
         match response.chunk().await {
             Ok(Some(chunk)) => Some((Ok(chunk), response)),

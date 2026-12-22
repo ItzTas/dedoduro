@@ -15,6 +15,7 @@ dedoduro-test-support.workspace = true
 dedodurod.workspace = true
 futures-util.workspace = true
 object_store.workspace = true
+sea-orm.workspace = true
 serde_json.workspace = true
 time.workspace = true
 url.workspace = true

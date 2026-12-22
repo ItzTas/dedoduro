@@ -11,12 +11,17 @@
 <p><strong>{{ client }} wants to read and write your dedoduro diary.</strong></p>
 <p>Client origin: {{ origin }}</p>
 <p>After you sign in, the browser goes back to {{ redirect_host }}{% if loopback %} (an app on this computer){% endif %}.</p>
-{% if !passkey %}
-<p>Browsers allow passkeys only over HTTPS or on localhost, and this server's public URL is neither, so you cannot sign in here.</p>
-{% elif !registered %}
-<p>No passkey yet: run dedodurod passkey code inside the container to register one.</p>
-{% else %}
+{% if offers_passkey %}
+{% if passkey && registered %}
 <p><button type="button" data-ceremony="sign-in" data-start="authorize/{{ id }}/start" data-finish="authorize/{{ id }}/finish">Sign in with a passkey</button></p>
+{% elif passkey %}
+<p>No passkey yet: run dedodurod passkey code inside the container to register one.</p>
+{% elif oidc.is_none() %}
+<p>Browsers allow passkeys only over HTTPS or on localhost, and this server's public URL is neither, so you cannot sign in here.</p>
+{% endif %}
+{% endif %}
+{% if let Some(name) = oidc %}
+<p><button type="button" data-ceremony="oidc" data-start="authorize/{{ id }}/oidc">Sign in with {{ name }}</button></p>
 {% endif %}
 <p><button type="button" data-ceremony="deny" data-start="authorize/{{ id }}/deny">Deny</button> The app gets no access, and this link stops working.</p>
 <p id="status" role="status"></p>

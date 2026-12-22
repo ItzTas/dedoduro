@@ -1,9 +1,11 @@
 mod authorize;
 mod clients;
 mod fetch;
+mod oidc;
 mod token;
 
 use crate::app::AppState;
+use crate::config::OidcConfig;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
@@ -12,6 +14,7 @@ use url::Url;
 
 pub(crate) use fetch::HttpDocuments;
 pub use fetch::{ClientDocuments, FetchError};
+use oidc::Oidc;
 
 const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
 
@@ -20,14 +23,42 @@ fn loopback_host(url: &Url) -> bool {
         .is_some_and(|host| LOOPBACK_HOSTS.contains(&host))
 }
 
+pub(crate) fn secure_or_loopback(url: &Url) -> bool {
+    match url.scheme() {
+        "https" => true,
+        "http" => loopback_host(url),
+        _ => false,
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct OAuth {
     pub(crate) issuer: String,
     documents: Arc<dyn ClientDocuments>,
+    oidc: Option<Arc<Oidc>>,
 }
 
 impl OAuth {
     pub(crate) fn new(issuer: String, documents: Arc<dyn ClientDocuments>) -> Self {
-        Self { issuer, documents }
+        Self {
+            issuer,
+            documents,
+            oidc: None,
+        }
+    }
+
+    pub(crate) fn with_documents(&self, documents: Arc<dyn ClientDocuments>) -> Self {
+        Self {
+            documents,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn with_oidc(&self, config: OidcConfig) -> Self {
+        Self {
+            oidc: Some(Arc::new(Oidc::new(config))),
+            ..self.clone()
+        }
     }
 
     pub(crate) fn challenge(&self) -> String {
@@ -39,11 +70,7 @@ impl OAuth {
 }
 
 pub(crate) fn issuer(public_url: &Url) -> Option<String> {
-    let secure = match public_url.scheme() {
-        "https" => true,
-        "http" => loopback_host(public_url),
-        _ => false,
-    };
+    let secure = secure_or_loopback(public_url);
     let bare =
         public_url.path() == "/" && public_url.query().is_none() && public_url.fragment().is_none();
     (secure && bare).then(|| public_url.origin().ascii_serialization())
@@ -86,12 +113,13 @@ fn authorization_server(issuer: &str) -> Value {
     })
 }
 
-pub(crate) fn routes(issuer: &str) -> Router<AppState> {
+pub(crate) fn routes(oauth: &OAuth) -> Router<AppState> {
+    let issuer = &oauth.issuer;
     let [root, mcp] = resources(issuer);
     let root = protected_resource(issuer, &root);
     let mcp = protected_resource(issuer, &mcp);
     let server = authorization_server(issuer);
-    Router::new()
+    let router = Router::new()
         .route(
             "/.well-known/oauth-protected-resource",
             get(move || async move { Json(root) }),
@@ -106,11 +134,19 @@ pub(crate) fn routes(issuer: &str) -> Router<AppState> {
         )
         .route("/oauth/register", post(clients::register))
         .route("/oauth/authorize", get(authorize::authorize))
-        .route("/oauth/token", post(token::token))
+        .route("/oauth/token", post(token::token));
+    if oauth.oidc.is_none() {
+        return router;
+    }
+    router.route("/oauth/oidc/callback", get(oidc::callback))
 }
 
-pub(crate) fn ceremony_routes() -> Router<AppState> {
-    authorize::ceremony_routes()
+pub(crate) fn ceremony_routes(oauth: &OAuth) -> Router<AppState> {
+    let router = authorize::ceremony_routes();
+    if oauth.oidc.is_none() {
+        return router;
+    }
+    router.route("/oauth/authorize/{id}/oidc", post(oidc::start))
 }
 
 #[cfg(test)]

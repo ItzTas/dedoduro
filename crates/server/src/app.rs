@@ -1,6 +1,7 @@
 use crate::admin::{TokenInfo, list_tokens};
 use crate::api::{self, ApiError, no_route, wrong_method};
 use crate::auth::protect;
+use crate::config::OidcConfig;
 use crate::confirm;
 use crate::mcp::Diary;
 use crate::oauth::{self, ClientDocuments, HttpDocuments, OAuth};
@@ -72,7 +73,21 @@ impl AppState {
     pub fn with_client_documents(self, documents: Arc<dyn ClientDocuments>) -> Self {
         let oauth = self
             .oauth
-            .map(|oauth| Arc::new(OAuth::new(oauth.issuer.clone(), documents)));
+            .map(|oauth| Arc::new(oauth.with_documents(documents)));
+        Self { oauth, ..self }
+    }
+
+    pub fn with_oidc(self, oidc: Option<OidcConfig>) -> Self {
+        let Some(config) = oidc else {
+            return self;
+        };
+        let Some(oauth) = &self.oauth else {
+            tracing::warn!(
+                "[auth.oidc] is ignored: OAuth needs an https or loopback public_url without a path"
+            );
+            return self;
+        };
+        let oauth = Some(Arc::new(oauth.with_oidc(config)));
         Self { oauth, ..self }
     }
 
@@ -122,12 +137,12 @@ pub fn router(state: AppState) -> Router {
         .method_not_allowed_fallback(wrong_method)
         .fallback(no_route);
     let mut ceremonies = passkey::routes().merge(confirm::public_routes());
-    if state.oauth.is_some() {
-        ceremonies = ceremonies.merge(oauth::ceremony_routes());
+    if let Some(oauth) = &state.oauth {
+        ceremonies = ceremonies.merge(oauth::ceremony_routes(oauth));
     }
     let ceremonies = ceremonies.route_layer(from_fn_with_state(state.clone(), same_origin));
     let public = match &state.oauth {
-        Some(oauth) => Router::new().merge(oauth::routes(&oauth.issuer)),
+        Some(oauth) => Router::new().merge(oauth::routes(oauth)),
         None => Router::new(),
     };
     public

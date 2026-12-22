@@ -120,12 +120,7 @@ async fn exchange(server: &TestServer, head: String, body: Vec<u8>) -> Answer {
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).await.unwrap_or_default();
     let text = String::from_utf8_lossy(&raw).into_owned();
-    let (headers, body) = text.split_once("\r\n\r\n").unwrap();
-    Answer {
-        status: headers.split(' ').nth(1).unwrap().parse().unwrap(),
-        headers: headers.to_ascii_lowercase(),
-        body: body.to_owned(),
-    }
+    Answer::parse(&text)
 }
 
 fn texts(result: &CallToolResult) -> Vec<String> {
