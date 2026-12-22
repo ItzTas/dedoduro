@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Cursor};
+use std::io::{self, Cursor, Read, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use support::{Outcome, Sandbox, Server, server};
 use time::{OffsetDateTime, Time};
@@ -553,4 +554,98 @@ fn notify_asks_for_a_login_first() {
         assert_eq!(outcome.code, 1);
         assert_eq!(outcome.stderr, "dedo: not logged in; run dedo login\n");
     }
+}
+
+fn unavailable_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut received = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            while !received.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => received.extend_from_slice(&chunk[..count]),
+                }
+            }
+            let head = String::from_utf8_lossy(&received).to_lowercase();
+            let length: usize = head
+                .split("content-length:")
+                .nth(1)
+                .and_then(|rest| rest.split("\r\n").next())
+                .and_then(|value| value.trim().parse().ok())
+                .unwrap_or(0);
+            let body_start = received
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .map_or(received.len(), |at| at + 4);
+            let mut remaining = length.saturating_sub(received.len() - body_start);
+            while remaining > 0 {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => remaining = remaining.saturating_sub(count),
+                }
+            }
+            let _ = stream.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    url
+}
+
+#[test]
+fn fire_falls_back_when_server_errors() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    let recorder = Recorder::new();
+    let id = reminder(&server, "check CI", "2026-12-15T10:05:00Z", "agent");
+    refresh(&sandbox, &recorder);
+    let failing = unavailable_server();
+    sandbox.configure(&failing, &server.token, "");
+
+    fire(&sandbox, &recorder, &id, NOW + 300);
+    let refused = notify(&sandbox, &recorder, &["notify"]);
+
+    assert_eq!(inbox(&sandbox).len(), 1);
+    assert_eq!(refused.code, 1);
+    assert_eq!(lines(&sandbox, "deliveries.jsonl").len(), 1);
+    sandbox.configure(&server.url, &server.token, "");
+    server.advance(300);
+    refresh(&sandbox, &recorder);
+    assert!(lines(&sandbox, "deliveries.jsonl").is_empty());
+    assert_eq!(inbox(&sandbox).len(), 1);
+    let again = mark_delivered(&server, &id, "2026-12-15T10:05:00Z", "inbox");
+    assert_eq!(again["new"], false);
+}
+
+#[test]
+fn fire_for_deleted_reminder_shows_nothing() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    let recorder = Recorder::new();
+    let gone = "01939a4e-7b2c-7000-8000-0000000000aa";
+    let cache = sandbox.dirs.cache.join("notify/schedule.json");
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    fs::write(
+        cache,
+        json!({
+            "now": "2026-12-15T10:00:00Z",
+            "occurrences": [{
+                "reminder": gone, "occurrence": "2026-12-15T10:05:00Z", "project": null,
+                "title": "check CI", "who": "owner", "delivered": []
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let outcome = fire(&sandbox, &recorder, gone, NOW + 300);
+
+    assert!(outcome.stdout.contains("changed since it was scheduled"));
+    assert!(recorder.popups().is_empty());
+    assert!(inbox(&sandbox).is_empty());
+    assert!(lines(&sandbox, "deliveries.jsonl").is_empty());
 }

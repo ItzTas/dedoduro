@@ -98,6 +98,7 @@ enum Recording {
     First,
     Repeat,
     Offline,
+    Gone,
 }
 
 pub fn run(
@@ -267,7 +268,10 @@ fn flush_queue(context: &Context, connection: &Connection) -> anyhow::Result<()>
             continue;
         }
         match record(connection, &entry.reminder, entry.occurrence, entry.channel) {
-            Ok(_) | Err(ClientError::Refused { .. }) => {}
+            Ok(_)
+            | Err(ClientError::Refused {
+                status: 400 | 404, ..
+            }) => {}
             Err(_) => {
                 unreachable = true;
                 kept.push(entry);
@@ -313,8 +317,9 @@ fn recording(
     ) {
         Ok(true) => Ok(Recording::First),
         Ok(false) => Ok(Recording::Repeat),
-        Err(ClientError::Unreachable(_)) => Ok(Recording::Offline),
-        Err(error) => Err(error.into()),
+        Err(ClientError::Refused { status: 404, .. }) => Ok(Recording::Gone),
+        Err(error @ ClientError::Refused { status: 400, .. }) => Err(error.into()),
+        Err(_) => Ok(Recording::Offline),
     }
 }
 
@@ -336,7 +341,7 @@ fn deliver(
             continue;
         }
         let recording = recording(connection, occurrence, *channel)?;
-        if matches!(recording, Recording::Repeat) {
+        if matches!(recording, Recording::Repeat | Recording::Gone) {
             continue;
         }
         show(context, &config.notify, occurrence, *channel)?;
