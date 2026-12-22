@@ -492,13 +492,17 @@ async fn every_route_needs_a_token() {
         "kinds",
         "define",
         "report",
+        "request_upload",
         "session/start",
         "session/s-1/end",
+        "notify/delivered",
     ];
     let gets = [
         "/api/v1/panel",
         "/api/v1/session/s-1/handoff",
         "/api/v1/tokens",
+        "/api/v1/notify/schedule?within=60",
+        "/api/v1/reminders/due",
     ];
 
     for route in posts {
