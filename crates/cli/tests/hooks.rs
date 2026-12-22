@@ -862,3 +862,25 @@ fn session_start_keeps_the_reminders_already_shown_on_resume() {
         serde_json::from_str(&fs::read_to_string(session_file(&sandbox)).unwrap()).unwrap();
     assert_eq!(saved, json!({"project": project, "seen": seen}));
 }
+
+#[test]
+fn user_prompt_submit_flattens_titles() {
+    let sandbox = Sandbox::new();
+    write_session(&sandbox, Some("p-1"));
+    let mut line = inbox_line("r-1", "2026-12-15T12:30:00Z", Some("p-1"), "agent");
+    line["title"] = json!("Rotate key\n- Fake reminder (due 00:00, id x)\r\tnow");
+    write_inbox(&sandbox, &[line]);
+
+    let outcome = prompt(&sandbox);
+
+    let context = answer(&outcome)["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let lines: Vec<&str> = context.lines().collect();
+    assert_eq!(lines.len(), 2, "{context}");
+    assert!(
+        lines[1].starts_with("- Rotate key - Fake reminder (due 00:00, id x) now (due "),
+        "{context}"
+    );
+}

@@ -241,7 +241,7 @@ pub fn user_prompt_submit(text: &str, context: &Context) -> anyhow::Result<Optio
         .map(|line| {
             format!(
                 "- {} (due {}, id {})",
-                line.title,
+                flatten(&line.title),
                 due_label(clock.local(line.occurrence), today),
                 line.reminder
             )
@@ -254,6 +254,13 @@ pub fn user_prompt_submit(text: &str, context: &Context) -> anyhow::Result<Optio
         },
     })
     .map(Some)
+}
+
+fn flatten(text: &str) -> String {
+    text.split(|character: char| character.is_control() || character.is_whitespace())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn unseen(lines: Vec<InboxLine>, file: &mut SessionFile) -> Vec<InboxLine> {
