@@ -102,6 +102,44 @@ again. Using a refresh token or an authorization code a second time revokes the 
 deletes them about a day after they expire, and from then on a reuse is refused without revoking
 anything.
 
+## Sign in through an OIDC provider
+
+The consent page can also let you sign in with an OpenID Connect provider, such as Keycloak or
+Zitadel, in place of a passkey. dedoduro still issues its own code and tokens; the provider only
+says who you are. This needs OAuth (see above) to be on. With OAuth off, the server logs a warning
+at startup and ignores the section.
+
+At the provider, create a confidential client that uses the authorization code flow, and register
+`https://<host>/oauth/oidc/callback` as its redirect URI, where `https://<host>` is your
+`public_url`. Then add this to the server config:
+
+```toml
+[auth.oidc]
+issuer = "https://<provider>/<path>"
+client_id = "dedoduro"
+client_secret_file = "/path/to/client/secret"
+subject = "<your sub claim>"
+name = "Keycloak"
+only = false
+```
+
+- `issuer` has to match the `issuer` in the provider's `/.well-known/openid-configuration`
+  character for character, trailing slash included. It must be `https`, or `http` on a loopback
+  host.
+- The client secret comes from `client_secret_file` or from `OIDC_CLIENT_SECRET` in the
+  environment; when both are set, the environment wins. The server sends it to the token endpoint
+  with HTTP Basic authentication (`client_secret_basic`).
+- `subject` is the `sub` claim of your account, the value the provider puts in the ID tokens it
+  issues for you. Any other account is refused. The provider's admin console or documentation says
+  where to find it.
+- `name` is the text on the button, `Sign in with <name>`. It defaults to the issuer's host.
+- `only = true` hides the passkey button on the consent page. Confirming deletes still uses a
+  passkey.
+
+The sign-in has to finish in the browser that started it, within the 10 minutes the consent page
+lasts. The server connects to the provider directly and does not use `HTTP_PROXY` or
+`HTTPS_PROXY`.
+
 ## Claude Code plugin
 
 `dedo` has to be on your `PATH`, because the plugin's hooks and its auth header call it. Set the
@@ -318,6 +356,11 @@ the placeholders:
 - `s3.json.secret`: the S3 identity SeaweedFS accepts, shown below.
 - `s3_access_key.secret`: `<access key id>`, the same value as in `s3.json.secret`.
 - `s3_secret_key.secret`: `<secret access key>`, the same value as in `s3.json.secret`.
+
+Secrets can also come from the environment: `DATABASE_URL`, `S3_ACCESS_KEY_ID`,
+`S3_SECRET_ACCESS_KEY` and `OIDC_CLIENT_SECRET` each win over the matching file. For an OIDC
+provider, either set `OIDC_CLIENT_SECRET` or mount the secret file into the container and name it
+in `client_secret_file`; the user with uid 65532 has to be able to read it.
 
 `s3.json.secret` looks like this:
 
