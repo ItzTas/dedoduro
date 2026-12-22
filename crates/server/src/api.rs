@@ -2,6 +2,7 @@ mod download;
 pub(crate) mod error;
 mod notify;
 mod session;
+mod sync;
 
 use crate::app::AppState;
 use crate::auth::Principal;
@@ -11,7 +12,7 @@ use crate::mcp::params::{
     ListParams, MoveParams, RefParam, RequestUploadParams, SearchParams, SetParams,
 };
 use crate::ops::{Fetched, Kinds, Listing, Settled, caller, download_url};
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -23,6 +24,8 @@ pub(crate) use error::{ApiError, ApiJson, ApiPath, no_route, wrong_method};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
+
+const SYNC_BODY_LIMIT: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -75,6 +78,11 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/define", post(define))
         .route("/api/v1/report", post(report))
         .route("/api/v1/request_upload", post(request_upload))
+        .route(
+            "/api/v1/sync",
+            post(sync::sync).layer(DefaultBodyLimit::max(SYNC_BODY_LIMIT)),
+        )
+        .route("/api/v1/sync/pull", post(sync::pull))
         .route("/files/{record}", get(download::current))
         .route("/files/{record}/{version}", get(download::version))
         .route("/api/v1/session/start", post(session::start))
