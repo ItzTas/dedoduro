@@ -124,6 +124,16 @@ impl Client {
         self.send(self.http.post(url).json(body))
     }
 
+    pub fn post_within(
+        &self,
+        segments: &[&str],
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<Reply, ClientError> {
+        let url = endpoint(&self.base, segments, &[])?;
+        self.send(self.http.post(url).json(body).timeout(timeout))
+    }
+
     pub fn put_to(&self, url: &str, body: Vec<u8>) -> Result<Reply, ClientError> {
         let url = Url::parse(url).map_err(|_| {
             ClientError::Unreadable("the upload address is not a valid URL".to_owned())

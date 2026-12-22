@@ -1,4 +1,5 @@
 mod due;
+mod sync;
 mod test_import;
 
 use crate::args::{AuthCommand, ClaudeCodeEvent, Command, HookAgent, TestCommand, TokenCommand};
@@ -42,9 +43,10 @@ pub fn hook(agent: HookAgent, context: &Context, streams: &mut Streams) {
     }
     let output = match event {
         ClaudeCodeEvent::PreToolUse => claude_code::pre_tool_use(&input, &context.dirs.home),
+        ClaudeCodeEvent::PostToolUse => claude_code::post_tool_use(&input, context).map(|()| None),
         ClaudeCodeEvent::SessionStart => Ok(claude_code::session_start(&input, context)),
         ClaudeCodeEvent::UserPromptSubmit => claude_code::user_prompt_submit(&input, context),
-        ClaudeCodeEvent::Stop => claude_code::stop(&input, context),
+        ClaudeCodeEvent::Stop => claude_code::stop(&input, context, streams.stderr),
         ClaudeCodeEvent::SessionEnd => claude_code::session_end(&input, context).map(|()| None),
     };
     match output {
@@ -52,7 +54,9 @@ pub fn hook(agent: HookAgent, context: &Context, streams: &mut Streams) {
             let _ = writeln!(streams.stdout, "{line}");
         }
         Ok(None) => {}
-        Err(error) => eprintln!("dedo hook: {error:#}"),
+        Err(error) => {
+            let _ = writeln!(streams.stderr, "dedo hook: {error:#}");
+        }
     }
 }
 
@@ -72,6 +76,7 @@ pub fn execute(command: Command, context: &Context, streams: &mut Streams) -> an
         Command::Ls { path } => ls(context, streams, path),
         Command::Tree => tree(context, streams),
         Command::Report { since, until } => report(context, streams, since, until),
+        Command::Sync { path } => sync::run(context, streams, path),
         Command::Due { project } => due::run(context, streams, project),
         Command::Notify { command } => notify::run(context, streams, command),
         Command::Token {

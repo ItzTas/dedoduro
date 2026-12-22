@@ -37,6 +37,9 @@ pub enum Command {
         #[arg(long)]
         until: Option<String>,
     },
+    Sync {
+        path: Option<PathBuf>,
+    },
     Due {
         #[arg(long)]
         project: Option<String>,
@@ -111,6 +114,7 @@ pub enum HookAgent {
 #[derive(Subcommand, Clone, Copy)]
 pub enum ClaudeCodeEvent {
     PreToolUse,
+    PostToolUse,
     SessionStart,
     UserPromptSubmit,
     Stop,

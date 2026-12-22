@@ -371,6 +371,35 @@ fn stop_blocks_once_when_handoff_needed() {
 }
 
 #[test]
+fn stop_still_checks_handoff_after_syncing() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    needing_handoff(&server, "s-1");
+    server.post(
+        "/api/v1/add",
+        json!({"kind": "project", "title": "app", "refs": [{"kind": "git", "value": "git@example.test:org/app.git"}]}),
+    );
+    repository(&sandbox.cwd, "git@example.test:org/app.git");
+    let plans = sandbox.cwd.join("docs/superpowers/plans");
+    fs::create_dir_all(&plans).unwrap();
+    fs::write(plans.join("a.md"), "# A").unwrap();
+    let mut input = stop_input("s-1", false);
+    input["cwd"] = json!(sandbox.cwd.to_str().unwrap());
+
+    let outcome = hook(&sandbox, "stop", &input);
+
+    assert_eq!(
+        answer(&outcome),
+        json!({"decision": "block", "reason": HANDOFF_REASON})
+    );
+    let pulled = server.post(
+        "/api/v1/sync/pull",
+        json!({"git_remote": "git@example.test:org/app.git"}),
+    );
+    assert_eq!(pulled["documents"][0]["name"], "a.md");
+}
+
+#[test]
 fn stop_is_silent_when_stop_hook_active() {
     let Some(server) = server() else { return };
     let sandbox = server.sandbox();
@@ -468,6 +497,7 @@ fn hooks_exit_zero_without_a_home_folder() {
         ("pre-tool-use", "pre-tool-use"),
         ("session-start", "session-start"),
         ("stop", "stop"),
+        ("post-tool-use", "post-tool-use"),
     ] {
         let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_dedo"))
             .args(["hook", "claude-code", event])

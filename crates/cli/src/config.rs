@@ -61,6 +61,10 @@ impl Dirs {
         self.cache.join("sessions")
     }
 
+    pub(crate) fn sync_dir(&self) -> PathBuf {
+        self.state.join("sync")
+    }
+
     pub(crate) fn panel_cache(&self) -> PathBuf {
         self.cache.join("panel")
     }

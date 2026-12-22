@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+dedoduro-core.workspace = true
 etcetera.workspace = true
 jiff.workspace = true
 keyring.workspace = true
@@ -21,6 +22,7 @@ reqwest = { workspace = true, features = ["blocking", "json", "rustls"] }
 rpassword.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 time.workspace = true
 toml.workspace = true
@@ -29,7 +31,6 @@ url.workspace = true
 [dev-dependencies]
 axum.workspace = true
 dedodurod.workspace = true
-dedoduro-core.workspace = true
 dedoduro-test-support.workspace = true
 tokio.workspace = true
 tempfile.workspace = true

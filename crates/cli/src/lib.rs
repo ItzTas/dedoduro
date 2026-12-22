@@ -8,6 +8,7 @@ mod keyring;
 mod notify;
 mod opener;
 mod render;
+mod sync;
 
 use args::{Cli, Command};
 use clap::Parser;

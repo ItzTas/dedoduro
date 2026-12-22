@@ -4,14 +4,17 @@ use crate::client::{ClientError, Connection};
 use crate::config::{Config, Level};
 use crate::notify::inbox::{self, InboxLine};
 use crate::render::flatten;
+use crate::sync::{self, Repository, SendError};
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::path::Path;
-use std::time::Duration;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use time::{Date, OffsetDateTime};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
+const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
 const SESSION_END_TIMEOUT: Duration = Duration::from_secs(1);
 const NOT_LOGGED_IN: &str = "dedoduro: not logged in (run dedo login)";
 const UNREACHABLE: &str = "dedoduro: server unreachable";
@@ -299,14 +302,75 @@ fn due_label(due: time::PrimitiveDateTime, today: Date) -> String {
     format!("{} {time}", due.date())
 }
 
-pub fn stop(text: &str, context: &Context) -> anyhow::Result<Option<String>> {
+pub fn post_tool_use(text: &str, context: &Context) -> anyhow::Result<()> {
+    let input = parse(text)?;
+    let Some(file) = input.tool_input.get("file_path").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let folder = input.cwd.map_or_else(|| context.cwd.clone(), PathBuf::from);
+    let path = sync::normalize(&folder.join(file));
+    let Some(repository) = sync::repository_of(&path).filter(|found| found.holds(&path)) else {
+        return Ok(());
+    };
+    sync::mark_pending(context.dirs, &repository.root, Instant::now() + TIMEOUT)
+        .context("cannot mark the repository to be synced")
+}
+
+fn sync_repositories(
+    connection: &Connection,
+    cwd: Option<&str>,
+    context: &Context,
+    deadline: Instant,
+    warnings: &mut dyn Write,
+) {
+    let marked = sync::pending(context.dirs);
+    let current = cwd
+        .and_then(|cwd| sync::repository_of(Path::new(cwd)))
+        .filter(Repository::has_documents);
+    let others: Vec<Repository> = marked
+        .iter()
+        .filter(|root| current.as_ref().is_none_or(|found| found.root != **root))
+        .map(|root| Repository { root: root.clone() })
+        .collect();
+    for repository in current.into_iter().chain(others) {
+        if Instant::now() >= deadline {
+            return;
+        }
+        let root = repository.root.display();
+        let lines = match sync::sync(connection, context.dirs, &repository, Some(deadline)) {
+            Ok(report) => report.warnings,
+            Err(SendError::NoProject(_)) if marked.contains(&repository.root) => vec![format!(
+                "no project for {root}; run dedo sync there once it has one"
+            )],
+            Err(SendError::NoProject(_)) => Vec::new(),
+            Err(SendError::Offline(reason)) => vec![format!("cannot sync {root}: {reason}")],
+        };
+        for line in lines {
+            let _ = writeln!(warnings, "dedo hook: {line}");
+        }
+    }
+}
+
+pub fn stop(
+    text: &str,
+    context: &Context,
+    warnings: &mut dyn Write,
+) -> anyhow::Result<Option<String>> {
     let input = parse(text)?;
     if input.stop_hook_active {
         return Ok(None);
     }
+    let deadline = Instant::now() + SYNC_TIMEOUT;
     let Some(connection) = Connection::open(context.dirs, &context.store, TIMEOUT)? else {
         return Ok(None);
     };
+    sync_repositories(
+        &connection,
+        input.cwd.as_deref(),
+        context,
+        deadline,
+        warnings,
+    );
     let handoff: Handoff = connection
         .client
         .get(&["api", "v1", "session", &input.session_id, "handoff"], &[])?
