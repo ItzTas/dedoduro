@@ -138,11 +138,15 @@ pub struct Seen {
     pub occurrence: OffsetDateTime,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct SessionFile {
     pub project: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub since: OffsetDateTime,
     #[serde(default)]
     pub seen: Vec<Seen>,
+    #[serde(default)]
+    pub due_at_start: Vec<Seen>,
 }
 
 pub struct Sessions {
@@ -181,14 +185,24 @@ impl Sessions {
         atomic::write(&path, text)
     }
 
-    pub fn start(&self, session: &str, project: Option<String>) -> io::Result<()> {
-        let seen = self
-            .load(session)
-            .ok()
-            .flatten()
-            .map(|file| file.seen)
-            .unwrap_or_default();
-        self.save(session, &SessionFile { project, seen })
+    pub fn start(
+        &self,
+        session: &str,
+        project: Option<String>,
+        due: Vec<Seen>,
+        now: OffsetDateTime,
+    ) -> io::Result<()> {
+        let earlier = self.load(session).ok().flatten();
+        let (since, seen) = earlier.map_or((now, Vec::new()), |file| (file.since, file.seen));
+        self.save(
+            session,
+            &SessionFile {
+                project,
+                since,
+                seen,
+                due_at_start: due,
+            },
+        )
     }
 }
 

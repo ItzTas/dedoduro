@@ -216,9 +216,10 @@ notify install` again after changing the interval.
 
 The Claude Code plugin reads the inbox before each prompt. Reminders with `who: agent` or
 `anyone` for the session's project, and not shown to it yet, go into the agent's context as
-`dedoduro reminders:` followed by one line per reminder. Each is shown once per session. The hook
-reads only local files and never calls the server. The agent marks the reminder `done` once it has
-dealt with it.
+`dedoduro reminders:` followed by one line per reminder. A session gets a reminder only if it
+fired after the session started or was still due when the session started, so a new session
+skips old reminders that are no longer due. The hook reads only local files and never calls the
+server. The agent marks the reminder `done` once it has dealt with it.
 
 ## Confirming deletes
 

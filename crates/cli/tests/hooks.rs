@@ -656,13 +656,20 @@ fn session_file(sandbox: &Sandbox) -> PathBuf {
         .join(format!("{SESSION}.json"))
 }
 
-fn write_session(sandbox: &Sandbox, project: Option<&str>) {
+fn write_session_file(sandbox: &Sandbox, file: &Value) {
     fs::create_dir_all(sandbox.dirs.cache.join("sessions")).unwrap();
-    fs::write(
-        session_file(sandbox),
-        json!({"project": project, "seen": []}).to_string(),
-    )
-    .unwrap();
+    fs::write(session_file(sandbox), file.to_string()).unwrap();
+}
+
+fn write_session(sandbox: &Sandbox, project: Option<&str>) {
+    write_session_file(
+        sandbox,
+        &json!({"project": project, "since": "2026-12-15T09:00:00Z", "seen": []}),
+    );
+}
+
+fn saved_session(sandbox: &Sandbox) -> Value {
+    serde_json::from_str(&fs::read_to_string(session_file(sandbox)).unwrap()).unwrap()
 }
 
 fn inbox_line(reminder: &str, occurrence: &str, project: Option<&str>, who: &str) -> Value {
@@ -725,6 +732,34 @@ fn user_prompt_submit_injects_new_agent_reminders_once() {
     assert_eq!(
         answer(&third)["hookSpecificOutput"]["additionalContext"],
         "dedoduro reminders:\n- title of r-1 (due 2026-12-17 09:30, id r-1)"
+    );
+}
+
+#[test]
+fn user_prompt_submit_skips_reminders_fired_before_the_session_unless_still_due() {
+    let sandbox = Sandbox::new();
+    write_session_file(
+        &sandbox,
+        &json!({
+            "project": "p-1",
+            "since": "2026-12-15T10:00:00Z",
+            "seen": [],
+            "due_at_start": [{"reminder": "r-due", "occurrence": "2026-12-14T12:30:00Z"}]
+        }),
+    );
+    let mut old = inbox_line("r-old", "2026-12-14T12:30:00Z", Some("p-1"), "agent");
+    old["fired_at"] = json!("2026-12-14T12:30:00Z");
+    let mut due = inbox_line("r-due", "2026-12-14T12:30:00Z", Some("p-1"), "agent");
+    due["fired_at"] = json!("2026-12-14T12:30:00Z");
+    let mut new = inbox_line("r-new", "2026-12-15T12:30:00Z", Some("p-1"), "anyone");
+    new["fired_at"] = json!("2026-12-15T10:00:00Z");
+    write_inbox(&sandbox, &[old, due, new]);
+
+    let outcome = prompt(&sandbox);
+
+    assert_eq!(
+        answer(&outcome)["hookSpecificOutput"]["additionalContext"],
+        "dedoduro reminders:\n- title of r-due (due 2026-12-14 09:30, id r-due)\n- title of r-new (due 09:30, id r-new)"
     );
 }
 
@@ -822,11 +857,24 @@ fn user_prompt_submit_is_silent_on_unreadable_files() {
     assert_eq!(outcome.stdout, "");
 }
 
+fn due_reminder(server: &Server, project: &str, who: &str) -> String {
+    let added = server.post(
+        "/api/v1/add",
+        json!({
+            "kind": "reminder", "project": project, "title": format!("for {who}"),
+            "data": {"at": "2026-12-15T09:00:00Z", "who": who}
+        }),
+    );
+    added["id"].as_str().unwrap().to_owned()
+}
+
 #[test]
 fn session_start_writes_session_file() {
     let Some(server) = server() else { return };
     let sandbox = server.sandbox();
     let project = server.project("alpha", "~/work");
+    let agent = due_reminder(&server, &project, "agent");
+    due_reminder(&server, &project, "owner");
 
     hook(
         &sandbox,
@@ -834,23 +882,32 @@ fn session_start_writes_session_file() {
         &session_start_input(&sandbox, SESSION),
     );
 
-    let saved: Value =
-        serde_json::from_str(&fs::read_to_string(session_file(&sandbox)).unwrap()).unwrap();
-    assert_eq!(saved, json!({"project": project, "seen": []}));
+    assert_eq!(
+        saved_session(&sandbox),
+        json!({
+            "project": project,
+            "since": "2026-12-15T10:00:00Z",
+            "seen": [],
+            "due_at_start": [{"reminder": agent, "occurrence": "2026-12-15T09:00:00Z"}]
+        })
+    );
 }
 
 #[test]
-fn session_start_keeps_the_reminders_already_shown_on_resume() {
+fn session_start_keeps_since_and_seen_on_resume() {
     let Some(server) = server() else { return };
     let sandbox = server.sandbox();
     let project = server.project("alpha", "~/work");
-    fs::create_dir_all(sandbox.dirs.cache.join("sessions")).unwrap();
     let seen = json!([{"reminder": "r-1", "occurrence": "2026-12-15T12:30:00Z"}]);
-    fs::write(
-        session_file(&sandbox),
-        json!({"project": null, "seen": seen}).to_string(),
-    )
-    .unwrap();
+    write_session_file(
+        &sandbox,
+        &json!({
+            "project": null,
+            "since": "2026-12-14T08:00:00Z",
+            "seen": seen,
+            "due_at_start": [{"reminder": "r-2", "occurrence": "2026-12-14T07:00:00Z"}]
+        }),
+    );
 
     hook(
         &sandbox,
@@ -858,9 +915,15 @@ fn session_start_keeps_the_reminders_already_shown_on_resume() {
         &session_start_input(&sandbox, SESSION),
     );
 
-    let saved: Value =
-        serde_json::from_str(&fs::read_to_string(session_file(&sandbox)).unwrap()).unwrap();
-    assert_eq!(saved, json!({"project": project, "seen": seen}));
+    assert_eq!(
+        saved_session(&sandbox),
+        json!({
+            "project": project,
+            "since": "2026-12-14T08:00:00Z",
+            "seen": seen,
+            "due_at_start": []
+        })
+    );
 }
 
 #[test]

@@ -71,6 +71,7 @@ struct Block {
 struct Started {
     project_id: Option<String>,
     panel: String,
+    due: Vec<Seen>,
 }
 
 #[derive(Deserialize)]
@@ -154,7 +155,12 @@ fn try_session_start(input: Input, context: &Context) -> anyhow::Result<Option<S
     };
     match start(&connection, &input, place.as_ref()) {
         Ok(started) => {
-            remember_session(&input.session_id, started.project_id.clone(), context);
+            remember_session(
+                &input.session_id,
+                started.project_id.clone(),
+                started.due.clone(),
+                context,
+            );
             announce(started, folder, &cache)
         }
         Err(error) => {
@@ -164,8 +170,10 @@ fn try_session_start(input: Input, context: &Context) -> anyhow::Result<Option<S
     }
 }
 
-fn remember_session(session: &str, project: Option<String>, context: &Context) {
-    if let Err(error) = Sessions::new(context.dirs.sessions_dir()).start(session, project) {
+fn remember_session(session: &str, project: Option<String>, due: Vec<Seen>, context: &Context) {
+    let now = context.notify.clock.utc();
+    if let Err(error) = Sessions::new(context.dirs.sessions_dir()).start(session, project, due, now)
+    {
         eprintln!("dedo hook: cannot write the session file: {error}");
     }
 }
@@ -265,7 +273,8 @@ fn unseen(lines: Vec<InboxLine>, file: &mut SessionFile) -> Vec<InboxLine> {
             reminder: line.reminder.clone(),
             occurrence: line.occurrence,
         };
-        if !mine || file.seen.contains(&seen) {
+        let current = line.fired_at >= file.since || file.due_at_start.contains(&seen);
+        if !mine || !current || file.seen.contains(&seen) {
             continue;
         }
         file.seen.push(seen);
