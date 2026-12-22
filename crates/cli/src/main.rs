@@ -1,4 +1,7 @@
-use dedoduro_cli::{Context, Dirs, Streams, SystemKeyring, XdgOpen, run};
+use dedoduro_cli::{
+    Context, Dirs, NotifySend, Services, Streams, SystemClock, SystemKeyring, SystemSystemctl,
+    SystemdTimers, XdgOpen, run,
+};
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -24,10 +27,27 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let executable = match std::env::current_exe() {
+        Ok(executable) => executable,
+        Err(_) if hook => PathBuf::new(),
+        Err(error) => {
+            eprintln!("dedo: cannot find the dedo executable: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let timers = SystemdTimers::from_environment(executable.clone());
+    let services = Services {
+        timers: &timers,
+        desktop: &NotifySend,
+        systemctl: &SystemSystemctl,
+        clock: &SystemClock,
+        executable,
+    };
     let context = Context {
         dirs: &dirs,
         store: Arc::new(SystemKeyring),
         opener: &XdgOpen,
+        notify: &services,
         cwd,
         interactive: io::stdin().is_terminal(),
     };

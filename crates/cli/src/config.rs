@@ -3,12 +3,15 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use time::Time;
 
 #[derive(Debug, Clone)]
 pub struct Dirs {
     pub home: PathBuf,
     pub config: PathBuf,
     pub cache: PathBuf,
+    pub state: PathBuf,
+    pub systemd_user: PathBuf,
 }
 
 impl Dirs {
@@ -18,6 +21,11 @@ impl Dirs {
             home: strategy.home_dir().to_path_buf(),
             config: strategy.config_dir().join("dedoduro"),
             cache: strategy.cache_dir().join("dedoduro"),
+            state: strategy
+                .state_dir()
+                .unwrap_or_else(|| strategy.data_dir())
+                .join("dedoduro"),
+            systemd_user: strategy.config_dir().join("systemd").join("user"),
         })
     }
 
@@ -26,12 +34,26 @@ impl Dirs {
         Self {
             home: nowhere.clone(),
             config: nowhere.clone(),
-            cache: nowhere,
+            cache: nowhere.clone(),
+            state: nowhere.clone(),
+            systemd_user: nowhere,
         }
     }
 
     fn config_file(&self) -> PathBuf {
         self.config.join("config.toml")
+    }
+
+    pub(crate) fn schedule_cache(&self) -> PathBuf {
+        self.cache.join("notify").join("schedule.json")
+    }
+
+    pub(crate) fn inbox_file(&self) -> PathBuf {
+        self.state.join("inbox.jsonl")
+    }
+
+    pub(crate) fn deliveries_file(&self) -> PathBuf {
+        self.state.join("deliveries.jsonl")
     }
 
     pub(crate) fn panel_cache(&self) -> PathBuf {
@@ -54,11 +76,123 @@ pub struct PanelConfig {
     pub level: Level,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Who {
+    Owner,
+    Agent,
+    Anyone,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Urgency {
+    Low,
+    #[default]
+    Normal,
+    Critical,
+}
+
+impl Urgency {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Normal => "normal",
+            Self::Critical => "critical",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("quiet hours must look like 22:00-08:00")]
+pub struct QuietHoursError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct QuietHours {
+    start: Time,
+    end: Time,
+}
+
+impl QuietHours {
+    pub fn contains(&self, local: Time) -> bool {
+        if self.start <= self.end {
+            return self.start <= local && local < self.end;
+        }
+        local >= self.start || local < self.end
+    }
+}
+
+fn clock_time(text: &str) -> Result<Time, QuietHoursError> {
+    let (hour, minute) = text.split_once(':').ok_or(QuietHoursError)?;
+    let hour = hour.parse().map_err(|_| QuietHoursError)?;
+    let minute = minute.parse().map_err(|_| QuietHoursError)?;
+    Time::from_hms(hour, minute, 0).map_err(|_| QuietHoursError)
+}
+
+impl std::str::FromStr for QuietHours {
+    type Err = QuietHoursError;
+
+    fn from_str(text: &str) -> Result<Self, QuietHoursError> {
+        let (start, end) = text.split_once('-').ok_or(QuietHoursError)?;
+        Ok(Self {
+            start: clock_time(start)?,
+            end: clock_time(end)?,
+        })
+    }
+}
+
+impl TryFrom<String> for QuietHours {
+    type Error = QuietHoursError;
+
+    fn try_from(text: String) -> Result<Self, QuietHoursError> {
+        text.parse()
+    }
+}
+
+impl From<QuietHours> for String {
+    fn from(hours: QuietHours) -> Self {
+        format!(
+            "{:02}:{:02}-{:02}:{:02}",
+            hours.start.hour(),
+            hours.start.minute(),
+            hours.end.hour(),
+            hours.end.minute()
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotifyConfig {
+    pub interval_minutes: u32,
+    pub desktop: bool,
+    pub inbox: bool,
+    pub desktop_who: Vec<Who>,
+    pub quiet_hours: Option<QuietHours>,
+    pub urgency: Urgency,
+}
+
+impl Default for NotifyConfig {
+    fn default() -> Self {
+        Self {
+            interval_minutes: 15,
+            desktop: true,
+            inbox: true,
+            desktop_who: vec![Who::Owner, Who::Anyone],
+            quiet_hours: None,
+            urgency: Urgency::default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub server: String,
     #[serde(default)]
     pub panel: PanelConfig,
+    #[serde(default)]
+    pub notify: NotifyConfig,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -81,6 +215,7 @@ impl Config {
         Self {
             server,
             panel: PanelConfig::default(),
+            notify: NotifyConfig::default(),
         }
     }
 
@@ -108,4 +243,74 @@ fn write_file(path: &Path, text: &str) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     fs::write(path, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::macros::time;
+
+    #[test]
+    fn quiet_hours_parse_across_midnight() {
+        let hours: QuietHours = "22:00-08:00".parse().unwrap();
+
+        let cases = [
+            (time!(21:59), false),
+            (time!(22:00), true),
+            (time!(23:30), true),
+            (time!(00:00), true),
+            (time!(07:59), true),
+            (time!(08:00), false),
+            (time!(08:05), false),
+            (time!(12:00), false),
+        ];
+        for (local, quiet) in cases {
+            assert_eq!(hours.contains(local), quiet, "{local}");
+        }
+    }
+
+    #[test]
+    fn quiet_hours_within_one_day() {
+        let hours: QuietHours = "13:00-14:30".parse().unwrap();
+
+        assert!(hours.contains(time!(13:00)));
+        assert!(hours.contains(time!(14:29)));
+        assert!(!hours.contains(time!(14:30)));
+        assert!(!hours.contains(time!(12:59)));
+    }
+
+    #[test]
+    fn quiet_hours_refuse_bad_text() {
+        for text in [
+            "",
+            "22:00",
+            "22:00-",
+            "25:00-08:00",
+            "22-08",
+            "22:00-08:60",
+            "a:b-c:d",
+        ] {
+            assert!(text.parse::<QuietHours>().is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn notify_section_defaults_and_overrides() {
+        let defaults: Config = toml::from_str("server = \"http://x\"\n").unwrap();
+        let custom: Config = toml::from_str(
+            "server = \"http://x\"\n[notify]\ninterval_minutes = 5\ndesktop = false\ndesktop_who = [\"agent\"]\nquiet_hours = \"22:00-08:00\"\nurgency = \"critical\"\n",
+        )
+        .unwrap();
+
+        assert_eq!(defaults.notify.interval_minutes, 15);
+        assert!(defaults.notify.desktop && defaults.notify.inbox);
+        assert_eq!(defaults.notify.desktop_who, vec![Who::Owner, Who::Anyone]);
+        assert_eq!(defaults.notify.quiet_hours, None);
+        assert_eq!(defaults.notify.urgency, Urgency::Normal);
+        assert_eq!(custom.notify.interval_minutes, 5);
+        assert!(!custom.notify.desktop && custom.notify.inbox);
+        assert_eq!(custom.notify.desktop_who, vec![Who::Agent]);
+        assert_eq!(custom.notify.quiet_hours, "22:00-08:00".parse().ok());
+        assert_eq!(custom.notify.urgency, Urgency::Critical);
+    }
 }

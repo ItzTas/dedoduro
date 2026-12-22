@@ -6,6 +6,7 @@ use crate::client::{Client, Connection, endpoint};
 use crate::config::Config;
 use crate::hook::{Place, claude_code};
 use crate::keyring::Token;
+use crate::notify;
 use crate::render::{self, Hit, Listing, TokenInfo};
 use crate::{Context, Streams};
 use anyhow::{Context as _, anyhow, bail};
@@ -71,6 +72,7 @@ pub fn execute(command: Command, context: &Context, streams: &mut Streams) -> an
         Command::Tree => tree(context, streams),
         Command::Report { since, until } => report(context, streams, since, until),
         Command::Due { project } => due::run(context, streams, project),
+        Command::Notify { command } => notify::run(context, streams, command),
         Command::Token {
             command: TokenCommand::List,
         } => token_list(context, streams),

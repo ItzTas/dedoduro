@@ -1,4 +1,7 @@
-use dedoduro_cli::{Context, Dirs, MemoryStore, Opener, Streams, Token, TokenStore, run};
+use dedoduro_cli::{
+    Context, Desktop, DesktopError, Dirs, MemoryStore, Opener, Scheduled, Services, Streams,
+    Systemctl, TimerError, Timers, Token, TokenStore, Urgency, WallClock, run,
+};
 use dedoduro_core::clock::Clock;
 use dedoduro_core::migration::migrate;
 use dedoduro_test_support::TestDb;
@@ -13,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use tempfile::TempDir;
-use time::OffsetDateTime;
+use time::{OffsetDateTime, Time};
 use tokio::runtime::{Builder, Runtime};
 
 const START: i64 = 1_797_328_800;
@@ -36,6 +39,47 @@ impl Opener for Recorder {
     }
 }
 
+struct NoTimers;
+
+impl Timers for NoTimers {
+    fn schedule(
+        &self,
+        _unit: &str,
+        _at: OffsetDateTime,
+        _args: &[String],
+    ) -> Result<Scheduled, TimerError> {
+        Ok(Scheduled::Created)
+    }
+}
+
+struct NoDesktop;
+
+impl Desktop for NoDesktop {
+    fn show(&self, _title: &str, _body: &str, _urgency: Urgency) -> Result<(), DesktopError> {
+        Ok(())
+    }
+}
+
+struct NoSystemctl;
+
+impl Systemctl for NoSystemctl {
+    fn run(&self, _args: &[&str]) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct MiddayClock;
+
+impl WallClock for MiddayClock {
+    fn utc(&self) -> OffsetDateTime {
+        OffsetDateTime::from_unix_timestamp(START).unwrap()
+    }
+
+    fn local_time(&self) -> Time {
+        Time::from_hms(12, 0, 0).unwrap()
+    }
+}
+
 pub struct Sandbox {
     _temp: TempDir,
     pub dirs: Dirs,
@@ -53,6 +97,8 @@ impl Sandbox {
         let dirs = Dirs {
             config: home.join(".config/dedoduro"),
             cache: home.join(".cache/dedoduro"),
+            state: home.join(".local/state/dedoduro"),
+            systemd_user: home.join(".config/systemd/user"),
             home,
         };
         Self {
@@ -92,10 +138,18 @@ impl Sandbox {
         arguments: &[&str],
         stdin: &str,
     ) -> Outcome {
+        let services = Services {
+            timers: &NoTimers,
+            desktop: &NoDesktop,
+            systemctl: &NoSystemctl,
+            clock: &MiddayClock,
+            executable: PathBuf::from("/usr/bin/dedo"),
+        };
         let context = Context {
             dirs: &self.dirs,
             store,
             opener: &self.opener,
+            notify: &services,
             cwd: self.cwd.clone(),
             interactive: false,
         };

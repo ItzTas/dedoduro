@@ -41,6 +41,10 @@ pub enum Command {
         #[arg(long)]
         project: Option<String>,
     },
+    Notify {
+        #[command(subcommand)]
+        command: Option<NotifyCommand>,
+    },
     Token {
         #[command(subcommand)]
         command: TokenCommand,
@@ -81,6 +85,13 @@ pub enum TestCommand {
         #[arg(long)]
         title: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+pub enum NotifyCommand {
+    Fire { reminder: String, occurrence: i64 },
+    Install,
+    Uninstall,
 }
 
 #[derive(Subcommand)]

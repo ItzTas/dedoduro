@@ -15,6 +15,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 etcetera.workspace = true
+jiff.workspace = true
 keyring.workspace = true
 reqwest = { workspace = true, features = ["blocking", "json", "rustls"] }
 rpassword.workspace = true

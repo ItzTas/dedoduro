@@ -4,6 +4,7 @@ mod commands;
 mod config;
 mod hook;
 mod keyring;
+mod notify;
 mod opener;
 mod render;
 
@@ -12,14 +13,19 @@ use clap::Parser;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
-pub use config::Dirs;
+pub use config::{Dirs, Urgency};
 pub use keyring::{MemoryStore, SharedStore, StoreError, SystemKeyring, Token, TokenStore};
+pub use notify::{
+    Desktop, DesktopError, NotifySend, Scheduled, Services, SystemClock, SystemSystemctl,
+    Systemctl, SystemdTimers, TimerError, Timers, WallClock,
+};
 pub use opener::{Opener, XdgOpen};
 
 pub struct Context<'a> {
     pub dirs: &'a Dirs,
     pub store: SharedStore,
     pub opener: &'a dyn Opener,
+    pub notify: &'a Services<'a>,
     pub cwd: PathBuf,
     pub interactive: bool,
 }

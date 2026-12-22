@@ -15,7 +15,7 @@ pub enum ClientError {
     #[error("cannot reach the server: {0}")]
     Unreachable(#[source] reqwest::Error),
     #[error("{message}")]
-    Refused { message: String },
+    Refused { status: u16, message: String },
     #[error("the server sent an answer that cannot be read: {0}")]
     Unreadable(String),
 }
@@ -144,6 +144,7 @@ fn read(request: RequestBuilder) -> Result<Reply, ClientError> {
         return Ok(Reply { body });
     }
     Err(ClientError::Refused {
+        status: status.as_u16(),
         message: envelope_message(&body).unwrap_or_else(|| status.to_string()),
     })
 }
