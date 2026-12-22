@@ -5,7 +5,8 @@ use crate::schedule::Anchor;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use time::OffsetDateTime;
+use time::macros::datetime;
+use time::{OffsetDateTime, UtcOffset};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KindDef {
@@ -218,8 +219,7 @@ pub type SolutionData = EmptyData;
 pub type DocumentData = EmptyData;
 
 fn typed<T: DeserializeOwned + Serialize>(data: &Value) -> Result<Value, String> {
-    let parsed: T = serde_json::from_value(data.clone()).map_err(|error| error.to_string())?;
-    serde_json::to_value(parsed).map_err(|error| error.to_string())
+    value(parsed::<T>(data)?)
 }
 
 fn builtin_fields(name: &str) -> Option<&'static str> {
@@ -353,28 +353,62 @@ fn with_defaults(name: &str, data: &mut Value, now: OffsetDateTime) -> Result<()
     Ok(())
 }
 
+fn storable(field: &str, at: OffsetDateTime) -> Result<OffsetDateTime, String> {
+    const EARLIEST: OffsetDateTime = datetime!(0001-01-01 00:00 UTC);
+    const LATEST: OffsetDateTime = datetime!(9999-12-30 00:00 UTC);
+    at.checked_to_offset(UtcOffset::UTC)
+        .filter(|utc| (EARLIEST..=LATEST).contains(utc))
+        .ok_or_else(|| {
+            format!(
+                "{field} is out of range: use a time from 0001-01-01T00:00:00Z to 9999-12-30T00:00:00Z"
+            )
+        })
+}
+
+fn parsed<T: DeserializeOwned>(data: &Value) -> Result<T, String> {
+    serde_json::from_value(data.clone()).map_err(|error| error.to_string())
+}
+
+fn value<T: Serialize>(typed: T) -> Result<Value, String> {
+    serde_json::to_value(typed).map_err(|error| error.to_string())
+}
+
 fn typed_reminder(data: &Value) -> Result<Value, String> {
-    let mut parsed: ReminderData =
-        serde_json::from_value(data.clone()).map_err(|error| error.to_string())?;
-    parsed.at = parsed
+    let mut reminder: ReminderData = parsed(data)?;
+    let whole = reminder
         .at
         .replace_nanosecond(0)
-        .map_err(|error| error.to_string())?
-        .checked_to_offset(time::UtcOffset::UTC)
-        .ok_or_else(|| "at is out of range".to_string())?;
-    serde_json::to_value(parsed).map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    reminder.at = storable("at", whole)?;
+    value(reminder)
+}
+
+fn typed_test_run(data: &Value) -> Result<Value, String> {
+    let mut run: TestRunData = parsed(data)?;
+    run.started_at = storable("started_at", run.started_at)?;
+    run.finished_at = run
+        .finished_at
+        .map(|finished| storable("finished_at", finished))
+        .transpose()?;
+    value(run)
+}
+
+fn typed_log(data: &Value) -> Result<Value, String> {
+    let mut log: LogData = parsed(data)?;
+    log.occurred_at = storable("occurred_at", log.occurred_at)?;
+    value(log)
 }
 
 fn validate_builtin(name: &str, data: &Value) -> Result<Value, String> {
     match name {
         "reminder" => typed_reminder(data),
-        "log" => typed::<LogData>(data),
+        "log" => typed_log(data),
         "error" => typed::<ErrorData>(data),
         "task" => typed::<TaskData>(data),
         "session" => typed::<SessionData>(data),
         "project" => typed::<ProjectData>(data),
         "file" => typed::<FileData>(data),
-        "test_run" => typed::<TestRunData>(data),
+        "test_run" => typed_test_run(data),
         _ => typed::<EmptyData>(data),
     }
 }
@@ -416,7 +450,6 @@ pub fn check(kind: &KindDef, data: &Value, now: OffsetDateTime) -> Result<Value,
 mod tests {
     use super::*;
     use serde_json::json;
-    use time::macros::datetime;
 
     const NOW: OffsetDateTime = datetime!(2026-12-15 10:00 UTC);
 
@@ -510,11 +543,68 @@ mod tests {
 
     #[test]
     fn reminder_at_out_of_range_is_refused() {
-        let data = json!({"at": "9999-12-31T23:30:00-01:00"});
+        for at in ["9999-12-31T23:30:00-01:00", "9999-12-31T00:00:00Z"] {
+            let rejected = validate(&builtin("reminder"), &json!({"at": at}), NOW).unwrap_err();
 
-        let rejected = validate(&builtin("reminder"), &data, NOW).unwrap_err();
+            assert!(rejected.errors[0].contains("at is out of range"), "{at}");
+        }
+    }
 
-        assert!(rejected.errors[0].contains("at is out of range"));
+    #[test]
+    fn reminder_at_before_year_one_is_refused() {
+        for at in ["0000-06-01T00:00:00Z", "0001-01-01T00:00:00+01:00"] {
+            let rejected = validate(&builtin("reminder"), &json!({"at": at}), NOW).unwrap_err();
+
+            assert!(rejected.errors[0].contains("at is out of range"), "{at}");
+        }
+    }
+
+    #[test]
+    fn reminder_at_keeps_the_storable_edges() {
+        for at in ["0001-01-01T00:00:00Z", "9999-12-30T00:00:00Z"] {
+            let accepted = validate(&builtin("reminder"), &json!({"at": at}), NOW).unwrap();
+
+            assert_eq!(accepted["at"], at);
+        }
+    }
+
+    #[test]
+    fn test_run_times_are_stored_in_utc() {
+        let data = json!({
+            "mode": "manual",
+            "started_at": "2026-12-21T10:00:00-23:59",
+            "finished_at": "2026-12-21T10:30:00+23:59"
+        });
+
+        let accepted = validate(&builtin("test_run"), &data, NOW).unwrap();
+
+        assert_eq!(accepted["started_at"], "2026-12-22T09:59:00Z");
+        assert_eq!(accepted["finished_at"], "2026-12-20T10:31:00Z");
+    }
+
+    #[test]
+    fn test_run_year_zero_is_refused() {
+        let started = json!({"mode": "manual", "started_at": "0000-06-01T00:00:00Z"});
+        let finished = json!({
+            "mode": "manual",
+            "started_at": "2026-12-21T10:00:00Z",
+            "finished_at": "0000-06-01T00:00:00Z"
+        });
+
+        let started = validate(&builtin("test_run"), &started, NOW).unwrap_err();
+        let finished = validate(&builtin("test_run"), &finished, NOW).unwrap_err();
+
+        assert!(started.errors[0].contains("started_at is out of range"));
+        assert!(finished.errors[0].contains("finished_at is out of range"));
+    }
+
+    #[test]
+    fn log_occurred_at_is_stored_in_utc() {
+        let data = json!({"occurred_at": "2026-12-14T18:30:00-23:59"});
+
+        let accepted = validate(&builtin("log"), &data, NOW).unwrap();
+
+        assert_eq!(accepted["occurred_at"], "2026-12-15T18:29:00Z");
     }
 
     #[test]

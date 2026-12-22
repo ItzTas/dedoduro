@@ -416,6 +416,32 @@ async fn seen_again_counts_logs() {
 }
 
 #[tokio::test]
+async fn error_occurred_at_out_of_range_is_refused() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+
+    let refused = store
+        .add(
+            &ctx(),
+            record(json!({
+                "kind": "log", "project": "none", "body": "again",
+                "data": {"occurred_at": "0000-06-01T00:00:00Z"}
+            })),
+        )
+        .await;
+
+    let Err(CoreError::InvalidData(invalid)) = refused else {
+        panic!("expected invalid data, got {refused:?}");
+    };
+    assert!(
+        invalid.errors[0].contains("occurred_at is out of range"),
+        "{:?}",
+        invalid.errors
+    );
+}
+
+#[tokio::test]
 async fn error_title_defaults_to_the_first_line_of_the_message() {
     let Some((_db, store)) = setup().await else {
         return;

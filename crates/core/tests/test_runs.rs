@@ -449,6 +449,38 @@ async fn panel_shows_latest_run_and_flaky() {
 }
 
 #[tokio::test]
+async fn panel_survives_a_run_with_a_far_offset() {
+    let Some(fx) = fixture().await else { return };
+    let run = fx
+        .run_with(
+            json!({"mode": "manual", "command": "cargo test", "started_at": "2026-12-14T10:00:00-23:59"}),
+            json!({"status": "finished"}),
+        )
+        .await;
+
+    let panel = fx.store.panel(fx.project, None).await.unwrap();
+    let flaky = test_runs::flaky(fx._db.connection(), fx.project, fx.now())
+        .await
+        .unwrap();
+    let report = fx
+        .store
+        .report(
+            fx.project,
+            datetime!(2026-12-15 0:00 UTC),
+            datetime!(2026-12-16 0:00 UTC),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let latest = panel.latest_run.unwrap();
+    assert_eq!(latest.id, run);
+    assert_eq!(latest.started_at, datetime!(2026-12-15 09:59 UTC));
+    assert!(flaky.is_empty());
+    assert_eq!(report.test_runs.len(), 1);
+}
+
+#[tokio::test]
 async fn report_lists_runs_of_period() {
     let Some(fx) = fixture().await else { return };
     fx.finished_run("cargo test", &["a"], &["b"]).await;

@@ -516,15 +516,18 @@ async fn deleting_target_record_deletes_reminder() {
 async fn at_out_of_range_is_invalid_data() {
     let Some(fx) = fixture().await else { return };
 
-    let refused = fx
-        .try_add("x", json!({"at": "9999-12-31T23:30:00-01:00"}))
-        .await
-        .unwrap_err();
+    for at in ["9999-12-31T23:30:00-01:00", "9999-12-31T00:00:00Z"] {
+        let refused = fx.try_add("x", json!({"at": at})).await.unwrap_err();
 
-    let CoreError::InvalidData(invalid) = refused else {
-        panic!("expected invalid data, got {refused:?}");
-    };
-    assert!(invalid.errors[0].contains("at"), "{:?}", invalid.errors);
+        let CoreError::InvalidData(invalid) = refused else {
+            panic!("expected invalid data for {at}, got {refused:?}");
+        };
+        assert!(
+            invalid.errors[0].contains("at is out of range"),
+            "{:?}",
+            invalid.errors
+        );
+    }
 }
 
 #[tokio::test]
