@@ -37,6 +37,8 @@ cp .env.example .env   # then set POSTGRES_PASSWORD
 make up
 ```
 
+Compose reads `.env`, while the server and the tests take their variables from your shell.
+
 Write a config file for the server:
 
 ```toml
@@ -265,9 +267,55 @@ The tests need the compose Postgres up, with the `dedoduro_template` database th
 
 The `Dockerfile` builds `dedodurod` for amd64 and arm64 on a musl target. The image runs as a
 non-root user, listens on port 8080 and reads its config from `/etc/dedoduro/dedodurod.toml`. It
-checks itself against `/healthz` on that port, so a different `bind` port needs a matching `healthcheck` override in compose.
+checks itself against `/healthz` on that port, so a different `bind` port needs a matching
+`healthcheck` override in compose.
 
-`deploy/compose.example.yaml` shows it next to the Postgres image, with the config file and the
-file named by `database_url_file` mounted read-only. Fill in the placeholders first. The server
-runs as uid 65532, so give that user read access to both mounted files, for example with
-`chown 65532:65532` and `chmod 0440`.
+`deploy/compose.example.yaml` runs it next to the Postgres image and SeaweedFS. Keep real secrets
+out of the compose file. It expects these files in the same folder, with your values in place of
+the placeholders:
+
+- `dedodurod.toml`: the server config, with `public_url = "https://<your-host>"`,
+  `database_url_file = "/run/secrets/database_url"` and the `[storage]` section below.
+- `database_url.secret`: `postgres://dedoduro:<password>@postgres:5432/dedoduro?sslmode=disable`
+- `postgres.env`: `POSTGRES_PASSWORD=<password>`
+- `s3.json.secret`: the S3 identity SeaweedFS accepts, shown below.
+- `s3_access_key.secret`: `<access key id>`, the same value as in `s3.json.secret`.
+- `s3_secret_key.secret`: `<secret access key>`, the same value as in `s3.json.secret`.
+
+`s3.json.secret` looks like this:
+
+```json
+{
+  "identities": [
+    {
+      "name": "dedoduro",
+      "credentials": [{"accessKey": "<access key id>", "secretKey": "<secret access key>"}],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}
+```
+
+The `[storage]` section in `dedodurod.toml` points at the SeaweedFS service and the mounted keys:
+
+```toml
+[storage]
+endpoint = "http://seaweedfs:8333"
+access_key_id_file = "/run/secrets/s3_access_key"
+secret_access_key_file = "/run/secrets/s3_secret_key"
+quota_bytes = 3000000000
+```
+
+The server runs as uid 65532, so give that user read access to the four files mounted into it:
+
+```sh
+chown 65532:65532 dedodurod.toml database_url.secret s3_access_key.secret s3_secret_key.secret
+chmod 0440 dedodurod.toml database_url.secret s3_access_key.secret s3_secret_key.secret
+```
+
+After the first start, create the bucket once:
+
+```sh
+docker compose exec seaweedfs sh -c \
+  "echo 's3.bucket.create -name dedoduro' | weed shell -master=localhost:9333 -filer=localhost:8888"
+```
