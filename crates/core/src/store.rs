@@ -8,6 +8,7 @@ mod pending;
 mod read;
 mod session;
 mod set;
+mod sync;
 mod upload;
 mod write;
 

@@ -210,6 +210,65 @@ pub struct ErrorMatch {
     pub solved_at: Option<OffsetDateTime>,
 }
 
+pub const MAX_SYNC_CHANGES: usize = 100;
+pub const MAX_SYNC_FILE_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "change", rename_all = "snake_case")]
+pub enum FileChange {
+    Present {
+        path: String,
+        name: String,
+        body: String,
+    },
+    Deleted {
+        path: String,
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SyncBatch {
+    pub changes: Vec<FileChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SyncOutcome {
+    pub path: String,
+    pub name: String,
+    pub record: Option<RecordId>,
+    #[serde(flatten)]
+    pub result: SyncResult,
+    pub redacted: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum SyncResult {
+    Added,
+    Updated,
+    Unchanged,
+    Moved {
+        from_path: String,
+        from_name: String,
+    },
+    Obsolete,
+    Frozen,
+    Missing,
+    Refused {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SyncedDocument {
+    pub path: String,
+    pub name: String,
+    pub record: RecordId,
+    pub body: String,
+    pub redacted: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PathError {
     #[error("path has an empty segment")]
