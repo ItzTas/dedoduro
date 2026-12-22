@@ -34,7 +34,7 @@ pub trait ClientDocuments: Send + Sync {
     async fn fetch(&self, url: &Url) -> Result<Vec<u8>, FetchError>;
 }
 
-pub struct HttpDocuments;
+pub(crate) struct HttpDocuments;
 
 #[async_trait::async_trait]
 impl ClientDocuments for HttpDocuments {
@@ -114,7 +114,7 @@ where
     Ok(body)
 }
 
-pub fn public_address(ip: IpAddr) -> bool {
+fn public_address(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => public_v4(ip),
         IpAddr::V6(ip) => match ip.to_ipv4_mapped() {

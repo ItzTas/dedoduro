@@ -1,7 +1,10 @@
 use dedoduro_core::error::CoreError;
 use dedoduro_core::ids::PendingId;
 use dedodurod::admin;
-use dedodurod_test_support::{Advancer, Answer, PUBLIC_URL, TestServer, server, server_at};
+use dedodurod_test_support::{
+    Advancer, Answer, Owner, PUBLIC_URL, TestServer, origin, owner, post_json_at, register, server,
+    server_at, sign,
+};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities, ClientConfig,
     ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationCapability, Implementation,
@@ -16,14 +19,7 @@ use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use time::format_description::well_known::Rfc3339;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use url::Url;
-use webauthn_authenticator_rs::WebauthnAuthenticator;
-use webauthn_authenticator_rs::softpasskey::SoftPasskey;
-use webauthn_rs::prelude::{
-    CreationChallengeResponse, PublicKeyCredential, RequestChallengeResponse,
-};
+use webauthn_rs::prelude::PublicKeyCredential;
 
 fn json(answer: &Answer) -> Value {
     serde_json::from_str(&answer.body).unwrap_or_else(|_| panic!("not JSON: {}", answer.body))
@@ -35,85 +31,9 @@ async fn post(
     token: Option<&str>,
     body: Option<&Value>,
 ) -> Answer {
-    let headers = token
-        .map(|token| ("Authorization", format!("Bearer {token}")))
-        .into_iter()
-        .collect::<Vec<_>>();
-    post_with(address, path, &headers, body).await
-}
-
-async fn post_with(
-    address: SocketAddr,
-    path: &str,
-    headers: &[(&str, String)],
-    body: Option<&Value>,
-) -> Answer {
-    let body = body.map(Value::to_string).unwrap_or_default();
-    let mut request = format!(
-        "POST {path} HTTP/1.1\r\nHost: dedoduro\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
-        body.len()
-    );
-    for (name, value) in headers {
-        request.push_str(&format!("{name}: {value}\r\n"));
-    }
-    request.push_str("\r\n");
-    request.push_str(&body);
-    let mut stream = TcpStream::connect(address).await.unwrap();
-    stream.write_all(request.as_bytes()).await.unwrap();
-    let mut text = String::new();
-    stream.read_to_string(&mut text).await.unwrap();
-    let (headers, body) = text.split_once("\r\n\r\n").unwrap();
-    Answer {
-        status: headers.split(' ').nth(1).unwrap().parse().unwrap(),
-        headers: headers.to_ascii_lowercase(),
-        body: body.to_owned(),
-    }
-}
-
-fn origin() -> Url {
-    PUBLIC_URL.parse().unwrap()
-}
-
-fn owner() -> Arc<Mutex<SoftPasskey>> {
-    Arc::new(Mutex::new(SoftPasskey::new(true)))
-}
-
-async fn register(server: &TestServer, passkey: &Arc<Mutex<SoftPasskey>>) -> String {
-    let (code, link) = admin::passkey_code(server.db.connection(), &server.clock(), &origin())
-        .await
-        .unwrap();
-    let code = code.expose().to_string();
-    assert_eq!(
-        link.as_str(),
-        format!("{PUBLIC_URL}/passkey/register?code={code}")
-    );
-    let page = server
-        .get(&format!("/passkey/register?code={code}"), None)
-        .await;
-    assert_eq!(page.status, 200, "{}", page.body);
-    let start = post(
-        server.address,
-        "/passkey/register/start",
-        None,
-        Some(&json!({"code": code})),
-    )
-    .await;
-    assert_eq!(start.status, 200, "{}", start.body);
-    let options: CreationChallengeResponse = serde_json::from_str(&start.body).unwrap();
-    let credential = passkey
-        .lock()
-        .unwrap()
-        .do_registration(origin(), options)
-        .unwrap();
-    let finish = post(
-        server.address,
-        "/passkey/register/finish",
-        None,
-        Some(&json!({"code": code, "label": "laptop", "credential": credential})),
-    )
-    .await;
-    assert_eq!(finish.status, 200, "{}", finish.body);
-    code
+    let authorization = token.map(|token| format!("Authorization: Bearer {token}"));
+    let headers: Vec<&str> = authorization.as_deref().into_iter().collect();
+    post_json_at(address, path, body, &headers).await
 }
 
 async fn start(address: SocketAddr, pending: &str) -> Answer {
@@ -126,16 +46,6 @@ async fn start(address: SocketAddr, pending: &str) -> Answer {
     .await
 }
 
-fn sign(passkey: &Arc<Mutex<SoftPasskey>>, start: &Answer) -> PublicKeyCredential {
-    assert_eq!(start.status, 200, "{}", start.body);
-    let options: RequestChallengeResponse = serde_json::from_str(&start.body).unwrap();
-    passkey
-        .lock()
-        .unwrap()
-        .do_authentication(origin(), options)
-        .unwrap()
-}
-
 async fn finish(address: SocketAddr, pending: &str, credential: &PublicKeyCredential) -> Answer {
     post(
         address,
@@ -146,7 +56,7 @@ async fn finish(address: SocketAddr, pending: &str, credential: &PublicKeyCreden
     .await
 }
 
-async fn confirm(address: SocketAddr, passkey: &Arc<Mutex<SoftPasskey>>, pending: &str) -> Answer {
+async fn confirm(address: SocketAddr, passkey: &Owner, pending: &str) -> Answer {
     let started = start(address, pending).await;
     let credential = sign(passkey, &started);
     finish(address, pending, &credential).await
@@ -230,7 +140,7 @@ enum AfterAccept {
 #[derive(Clone)]
 struct Browser {
     address: SocketAddr,
-    passkey: Option<Arc<Mutex<SoftPasskey>>>,
+    passkey: Option<Owner>,
     reply: ElicitationAction,
     after_accept: AfterAccept,
     legacy: bool,
@@ -239,11 +149,7 @@ struct Browser {
 }
 
 impl Browser {
-    fn new(
-        server: &TestServer,
-        passkey: Option<Arc<Mutex<SoftPasskey>>>,
-        reply: ElicitationAction,
-    ) -> Self {
+    fn new(server: &TestServer, passkey: Option<Owner>, reply: ElicitationAction) -> Self {
         Self {
             address: server.address,
             passkey,
@@ -867,40 +773,41 @@ async fn cross_site_posts_are_refused() {
     let token = server.token("laptop").await;
     let id = add_note(&server, token.expose(), "evidence").await;
     let pending = pending_of(&api_delete(&server, token.expose(), &id).await);
-    let evil = [("Origin", "https://evil.example".to_string())];
-    let fetched = [("Sec-Fetch-Site", "cross-site".to_string())];
+    let evil = ["Origin: https://evil.example"];
+    let fetched = ["Sec-Fetch-Site: cross-site"];
     let same = [
-        ("Origin", PUBLIC_URL.to_string()),
-        ("Sec-Fetch-Site", "same-origin".to_string()),
+        format!("Origin: {PUBLIC_URL}"),
+        "Sec-Fetch-Site: same-origin".to_string(),
     ];
+    let same: Vec<&str> = same.iter().map(String::as_str).collect();
     let start_path = format!("/confirm/{pending}/start");
 
     let refused = [
-        post_with(
+        post_json_at(
             server.address,
             &format!("/confirm/{pending}/decline"),
-            &evil,
             None,
+            &evil,
         )
         .await,
-        post_with(server.address, &start_path, &evil, Some(&json!({}))).await,
-        post_with(server.address, &start_path, &fetched, Some(&json!({}))).await,
-        post_with(
+        post_json_at(server.address, &start_path, Some(&json!({})), &evil).await,
+        post_json_at(server.address, &start_path, Some(&json!({})), &fetched).await,
+        post_json_at(
             server.address,
             "/passkey/register/start",
-            &evil,
             Some(&json!({"code": code.expose()})),
+            &evil,
         )
         .await,
     ];
     let waiting = state(&server, token.expose(), &pending).await;
-    let started = post_with(server.address, &start_path, &same, Some(&json!({}))).await;
+    let started = post_json_at(server.address, &start_path, Some(&json!({})), &same).await;
     let credential = sign(&passkey, &started);
-    let done = post_with(
+    let done = post_json_at(
         server.address,
         &format!("/confirm/{pending}/finish"),
-        &same,
         Some(&serde_json::to_value(&credential).unwrap()),
+        &same,
     )
     .await;
 

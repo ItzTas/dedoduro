@@ -58,10 +58,16 @@ impl<K: Eq + Hash, T> Ceremonies<K, T> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CeremonyKey {
+    Pending(PendingId),
+    SignIn(Uuid),
+}
+
 pub struct Passkeys {
     webauthn: Option<Webauthn>,
     registrations: Ceremonies<Uuid, PasskeyRegistration>,
-    authentications: Ceremonies<PendingId, PasskeyAuthentication>,
+    authentications: Ceremonies<CeremonyKey, PasskeyAuthentication>,
 }
 
 fn webauthn(public_url: &Url) -> Option<Webauthn> {
@@ -124,29 +130,35 @@ impl Passkeys {
 
     pub fn begin(
         &self,
-        pending: PendingId,
+        key: CeremonyKey,
         stored: &[StoredPasskey],
         expires_at: OffsetDateTime,
         now: OffsetDateTime,
     ) -> Result<RequestChallengeResponse, Refusal> {
         let webauthn = self.webauthn()?;
+        if stored.is_empty() {
+            return Err(Refusal::new(
+                StatusCode::CONFLICT,
+                "no passkey is registered; run dedodurod passkey code inside the container",
+            ));
+        }
         let keys: Vec<Passkey> = stored.iter().map(|key| key.passkey.clone()).collect();
         let (options, state) = webauthn
             .start_passkey_authentication(&keys)
             .map_err(|error| Refusal::internal(&error, "cannot start a passkey check"))?;
         self.authentications
-            .put(pending, state, expires_at.min(now + CEREMONY_LIFETIME), now);
+            .put(key, state, expires_at.min(now + CEREMONY_LIFETIME), now);
         Ok(options)
     }
 
     pub fn end(
         &self,
-        pending: PendingId,
+        key: CeremonyKey,
         credential: &PublicKeyCredential,
         now: OffsetDateTime,
     ) -> Result<AuthenticationResult, Refusal> {
         let webauthn = self.webauthn()?;
-        let state = self.authentications.take(&pending, now).ok_or_else(|| {
+        let state = self.authentications.take(&key, now).ok_or_else(|| {
             Refusal::new(
                 StatusCode::BAD_REQUEST,
                 "no passkey check is running for this action; start it again",

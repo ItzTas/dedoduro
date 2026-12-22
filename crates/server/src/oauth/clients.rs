@@ -17,7 +17,7 @@ use thiserror::Error;
 use time::{Duration, OffsetDateTime};
 use url::Url;
 
-pub const CLIENT_DOCUMENT_TTL: Duration = Duration::hours(24);
+const CLIENT_DOCUMENT_TTL: Duration = Duration::hours(24);
 const UNUSED_CLIENT_AGE: Duration = Duration::hours(24);
 const MAX_UNUSED_CLIENTS: u64 = 100;
 const MAX_UNUSED_DOCUMENTS: u64 = 100;
@@ -26,15 +26,15 @@ const MAX_NAME_CHARS: usize = 100;
 const UNNAMED: &str = "unnamed client";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Client {
-    pub id: String,
-    pub name: String,
-    pub redirect_uris: Vec<String>,
-    pub metadata_document: bool,
+pub(crate) struct Client {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) redirect_uris: Vec<String>,
+    pub(crate) metadata_document: bool,
 }
 
 #[derive(Debug, Error)]
-pub enum ClientRefusal {
+pub(crate) enum ClientRefusal {
     #[error("the client is not registered")]
     Unknown,
     #[error("the client metadata document is invalid: {0}")]
@@ -47,7 +47,7 @@ pub enum ClientRefusal {
     Database(#[from] DbErr),
 }
 
-pub fn is_document_id(client_id: &str) -> Option<Url> {
+pub(crate) fn is_document_id(client_id: &str) -> Option<Url> {
     let url: Url = client_id.parse().ok()?;
     (url.scheme() == "https" && url.path().len() > 1 && url.fragment().is_none()).then_some(url)
 }
@@ -72,7 +72,7 @@ impl From<oauth_clients::Model> for Client {
     }
 }
 
-pub async fn client(
+pub(crate) async fn client(
     state: &AppState,
     oauth: &OAuth,
     client_id: &str,
@@ -140,7 +140,7 @@ async fn room_for_document(state: &AppState, now: OffsetDateTime) -> Result<bool
     Ok(unused < MAX_UNUSED_DOCUMENTS)
 }
 
-pub fn document_client(url: &str, bytes: &[u8]) -> Result<Client, ClientRefusal> {
+fn document_client(url: &str, bytes: &[u8]) -> Result<Client, ClientRefusal> {
     let invalid = |reason: &str| ClientRefusal::InvalidDocument(reason.to_owned());
     let document: Value =
         serde_json::from_slice(bytes).map_err(|_| invalid("the body is not JSON"))?;
@@ -239,7 +239,7 @@ fn flatten_name(name: &str) -> String {
         .to_owned()
 }
 
-pub fn redirect_allowed(client: &Client, redirect_uri: &str) -> bool {
+pub(crate) fn redirect_allowed(client: &Client, redirect_uri: &str) -> bool {
     if client.redirect_uris.iter().any(|uri| uri == redirect_uri) {
         return true;
     }

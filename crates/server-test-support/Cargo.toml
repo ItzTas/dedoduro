@@ -15,5 +15,9 @@ dedoduro-test-support.workspace = true
 dedodurod.workspace = true
 futures-util.workspace = true
 object_store.workspace = true
+serde_json.workspace = true
 time.workspace = true
+url.workspace = true
+webauthn-authenticator-rs.workspace = true
+webauthn-rs.workspace = true
 tokio = { workspace = true, features = ["io-util", "sync"] }

@@ -4,7 +4,7 @@ use crate::auth::Principal;
 use crate::mcp::params::Hook;
 use crate::ops::caller;
 use crate::page::{Refusal, page, render};
-use crate::passkey::{remember_use, stored};
+use crate::passkey::{CeremonyKey, remember_use, stored};
 use askama::Template;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -170,15 +170,12 @@ async fn confirm_start(
     let (pending, status) = state.store.pending(id).await.map_err(refusal)?;
     waiting(id, &status)?;
     let keys = stored(&state.database).await?;
-    if state.passkeys.usable() && keys.is_empty() {
-        return Err(Refusal::new(
-            StatusCode::CONFLICT,
-            "no passkey is registered; run dedodurod passkey code inside the container",
-        ));
-    }
-    let options = state
-        .passkeys
-        .begin(id, &keys, pending.expires_at, (state.clock)())?;
+    let options = state.passkeys.begin(
+        CeremonyKey::Pending(id),
+        &keys,
+        pending.expires_at,
+        (state.clock)(),
+    )?;
     serde_json::to_value(options)
         .map(Json)
         .map_err(|error| Refusal::internal(&error, "cannot encode the passkey options"))
@@ -191,7 +188,9 @@ async fn confirm_finish(
 ) -> Result<Json<Value>, Refusal> {
     let (_, status) = state.store.pending(id).await.map_err(refusal)?;
     waiting(id, &status)?;
-    let result = state.passkeys.end(id, &credential, (state.clock)())?;
+    let result = state
+        .passkeys
+        .end(CeremonyKey::Pending(id), &credential, (state.clock)())?;
     let keys = stored(&state.database).await?;
     let key = keys
         .iter()

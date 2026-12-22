@@ -7,6 +7,7 @@ use dedodurod::admin;
 use dedodurod::app::{AppState, router};
 use dedodurod::serve::serve_then_drain;
 use dedodurod::storage::Storage;
+use dedodurod::{ClientDocuments, FetchError};
 use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream};
 use object_store::memory::InMemory;
@@ -15,10 +16,12 @@ use object_store::{
     CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
     PutMultipartOptions, PutOptions, PutPayload, PutResult,
 };
+use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::fmt;
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use time::OffsetDateTime;
 use time::macros::datetime;
@@ -26,6 +29,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use url::Url;
+use webauthn_authenticator_rs::WebauthnAuthenticator;
+use webauthn_authenticator_rs::softpasskey::SoftPasskey;
+use webauthn_rs::prelude::{
+    CreationChallengeResponse, PublicKeyCredential, RequestChallengeResponse,
+};
 
 const START: OffsetDateTime = datetime!(2026-12-15 10:00 UTC);
 
@@ -50,15 +59,21 @@ pub async fn server() -> Option<TestServer> {
 }
 
 pub async fn server_at(public_url: &str) -> Option<TestServer> {
-    start(public_url, None, TimeZone::default()).await
+    start(public_url, None, TimeZone::default(), None).await
 }
 
 pub async fn server_with_storage(storage: Storage) -> Option<TestServer> {
-    start(PUBLIC_URL, Some(storage), TimeZone::default()).await
+    start(PUBLIC_URL, Some(storage), TimeZone::default(), None).await
 }
 
 pub async fn server_in_zone(zone: &str) -> Option<TestServer> {
-    start(PUBLIC_URL, None, TimeZone::get(zone).unwrap()).await
+    start(PUBLIC_URL, None, TimeZone::get(zone).unwrap(), None).await
+}
+
+pub async fn server_with_client_documents(
+    documents: Arc<dyn ClientDocuments>,
+) -> Option<TestServer> {
+    start(PUBLIC_URL, None, TimeZone::default(), Some(documents)).await
 }
 
 pub fn storage_failing_first_delete() -> Storage {
@@ -72,16 +87,19 @@ async fn start(
     public_url: &str,
     storage: Option<Storage>,
     time_zone: TimeZone,
+    documents: Option<Arc<dyn ClientDocuments>>,
 ) -> Option<TestServer> {
     let db = dedoduro_test_support::database().await?;
     migrate(db.connection()).await.unwrap();
     let elapsed = Arc::new(AtomicI64::new(0));
     let clock = fixed_clock(elapsed.clone());
-    let app = router(
-        AppState::new(clock, db.connection().clone(), public_url.parse().unwrap())
-            .with_time_zone(time_zone)
-            .with_storage(storage),
-    );
+    let mut state = AppState::new(clock, db.connection().clone(), public_url.parse().unwrap())
+        .with_time_zone(time_zone)
+        .with_storage(storage);
+    if let Some(documents) = documents {
+        state = state.with_client_documents(documents);
+    }
+    let app = router(state);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await });
@@ -175,17 +193,148 @@ impl TestServer {
         self.send(&request).await
     }
 
+    pub async fn post_json(&self, path: &str, body: &Value, headers: &[&str]) -> Answer {
+        post_json_at(self.address, path, Some(body), headers).await
+    }
+
+    pub async fn post_form(&self, path: &str, pairs: &[(&str, &str)]) -> Answer {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs)
+            .finish();
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: dedoduro\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        send_to(self.address, &request).await
+    }
+
     async fn send(&self, request: &str) -> Answer {
-        let mut stream = TcpStream::connect(self.address).await.unwrap();
-        stream.write_all(request.as_bytes()).await.unwrap();
-        let mut text = String::new();
-        stream.read_to_string(&mut text).await.unwrap();
-        parse(&text)
+        send_to(self.address, request).await
     }
 
     pub fn clock(&self) -> Clock {
         fixed_clock(self.elapsed.clone())
     }
+}
+
+pub async fn post_json_at(
+    address: SocketAddr,
+    path: &str,
+    body: Option<&Value>,
+    headers: &[&str],
+) -> Answer {
+    let body = body.map(Value::to_string).unwrap_or_default();
+    let mut request = format!(
+        "POST {path} HTTP/1.1\r\nHost: dedoduro\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    for header in headers {
+        request.push_str(header);
+        request.push_str("\r\n");
+    }
+    request.push_str("\r\n");
+    request.push_str(&body);
+    send_to(address, &request).await
+}
+
+async fn send_to(address: SocketAddr, request: &str) -> Answer {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut text = String::new();
+    stream.read_to_string(&mut text).await.unwrap();
+    parse(&text)
+}
+
+pub struct FakeDocuments {
+    documents: Mutex<HashMap<String, Vec<u8>>>,
+    fetches: AtomicUsize,
+}
+
+impl FakeDocuments {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            documents: Mutex::new(HashMap::new()),
+            fetches: AtomicUsize::new(0),
+        })
+    }
+
+    pub fn serve(&self, url: &str, body: &Value) {
+        self.documents
+            .lock()
+            .unwrap()
+            .insert(url.to_owned(), body.to_string().into_bytes());
+    }
+
+    pub fn fetches(&self) -> usize {
+        self.fetches.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl ClientDocuments for FakeDocuments {
+    async fn fetch(&self, url: &Url) -> Result<Vec<u8>, FetchError> {
+        self.fetches.fetch_add(1, Ordering::SeqCst);
+        self.documents
+            .lock()
+            .unwrap()
+            .get(url.as_str())
+            .cloned()
+            .ok_or(FetchError::Status(404))
+    }
+}
+
+pub type Owner = Arc<Mutex<SoftPasskey>>;
+
+pub fn origin() -> Url {
+    PUBLIC_URL.parse().unwrap()
+}
+
+pub fn owner() -> Owner {
+    Arc::new(Mutex::new(SoftPasskey::new(true)))
+}
+
+pub async fn register(server: &TestServer, passkey: &Owner) -> String {
+    let (code, link) = admin::passkey_code(server.db.connection(), &server.clock(), &origin())
+        .await
+        .unwrap();
+    let code = code.expose().to_string();
+    assert_eq!(
+        link.as_str(),
+        format!("{PUBLIC_URL}/passkey/register?code={code}")
+    );
+    let page = server
+        .get(&format!("/passkey/register?code={code}"), None)
+        .await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let start = server
+        .post_json("/passkey/register/start", &json!({"code": code}), &[])
+        .await;
+    assert_eq!(start.status, 200, "{}", start.body);
+    let options: CreationChallengeResponse = serde_json::from_str(&start.body).unwrap();
+    let credential = passkey
+        .lock()
+        .unwrap()
+        .do_registration(origin(), options)
+        .unwrap();
+    let finish = server
+        .post_json(
+            "/passkey/register/finish",
+            &json!({"code": code, "label": "laptop", "credential": credential}),
+            &[],
+        )
+        .await;
+    assert_eq!(finish.status, 200, "{}", finish.body);
+    code
+}
+
+pub fn sign(passkey: &Owner, start: &Answer) -> PublicKeyCredential {
+    assert_eq!(start.status, 200, "{}", start.body);
+    let options: RequestChallengeResponse = serde_json::from_str(&start.body).unwrap();
+    passkey
+        .lock()
+        .unwrap()
+        .do_authentication(origin(), options)
+        .unwrap()
 }
 
 fn parse(text: &str) -> Answer {

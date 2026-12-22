@@ -77,14 +77,28 @@ const confirm = async (button) => {
   });
 };
 
+const signIn = async (button) => {
+  const answer = await confirm(button);
+  location.assign(answer.redirect);
+  return answer;
+};
+
 const decline = (button) => post(button.dataset.start, {});
 
-const ceremonies = { register, confirm, decline };
+const deny = async (button) => {
+  const answer = await post(button.dataset.start, {});
+  location.assign(answer.redirect);
+  return answer;
+};
+
+const ceremonies = { register, confirm, decline, "sign-in": signIn, deny };
 
 const waiting = {
   register: "Waiting for the passkey...",
   confirm: "Waiting for the passkey...",
   decline: "Declining...",
+  "sign-in": "Waiting for the passkey...",
+  deny: "Denying...",
 };
 
 const buttons = document.querySelectorAll("button[data-ceremony]");
@@ -99,7 +113,7 @@ buttons.forEach((button) => {
       buttons.forEach((each) => {
         each.disabled = true;
       });
-      status.textContent = answer.message;
+      status.textContent = answer.message ?? "Going back to the app...";
     } catch (error) {
       status.textContent = error instanceof Error ? error.message : String(error);
       button.disabled = false;

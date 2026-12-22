@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in: dedoduro</title>
+<style>body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5; } button { font-size: 1rem; padding: 0.5rem 1rem; } code, pre { background: #f2f2f2; padding: 0.1rem 0.3rem; }</style>
+</head>
+<body>
+<h1>Sign in to dedoduro</h1>
+<p><strong>{{ client }} wants to read and write your dedoduro diary.</strong></p>
+<p>Client origin: {{ origin }}</p>
+<p>After you sign in, the browser goes back to {{ redirect_host }}{% if loopback %} (an app on this computer){% endif %}.</p>
+{% if !passkey %}
+<p>Browsers allow passkeys only over HTTPS or on localhost, and this server's public URL is neither, so you cannot sign in here.</p>
+{% elif !registered %}
+<p>No passkey yet: run dedodurod passkey code inside the container to register one.</p>
+{% else %}
+<p><button type="button" data-ceremony="sign-in" data-start="authorize/{{ id }}/start" data-finish="authorize/{{ id }}/finish">Sign in with a passkey</button></p>
+{% endif %}
+<p><button type="button" data-ceremony="deny" data-start="authorize/{{ id }}/deny">Deny</button> The app gets no access, and this link stops working.</p>
+<p id="status" role="status"></p>
+<script src="../static/passkey.js"></script>
+</body>
+</html>

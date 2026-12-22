@@ -1437,7 +1437,6 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
- "webauthn-authenticator-rs",
  "webauthn-rs",
 ]
 
@@ -1452,8 +1451,12 @@ dependencies = [
  "dedodurod",
  "futures-util",
  "object_store",
+ "serde_json",
  "time",
  "tokio",
+ "url",
+ "webauthn-authenticator-rs",
+ "webauthn-rs",
 ]
 
 [[package]]

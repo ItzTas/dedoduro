@@ -76,10 +76,6 @@ impl AppState {
         Self { oauth, ..self }
     }
 
-    pub fn oauth(&self) -> Option<&OAuth> {
-        self.oauth.as_deref()
-    }
-
     pub fn mcp_stream_cancellation(&self) -> CancellationToken {
         self.shutdown.clone()
     }
@@ -125,9 +121,11 @@ pub fn router(state: AppState) -> Router {
         .route_service("/mcp", mcp)
         .method_not_allowed_fallback(wrong_method)
         .fallback(no_route);
-    let ceremonies = passkey::routes()
-        .merge(confirm::public_routes())
-        .route_layer(from_fn_with_state(state.clone(), same_origin));
+    let mut ceremonies = passkey::routes().merge(confirm::public_routes());
+    if state.oauth.is_some() {
+        ceremonies = ceremonies.merge(oauth::ceremony_routes());
+    }
+    let ceremonies = ceremonies.route_layer(from_fn_with_state(state.clone(), same_origin));
     let public = match &state.oauth {
         Some(oauth) => Router::new().merge(oauth::routes(&oauth.issuer)),
         None => Router::new(),

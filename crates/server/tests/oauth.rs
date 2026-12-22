@@ -1,31 +1,24 @@
-use dedodurod_test_support::{Answer, TestServer, server, server_at};
+use dedodurod_test_support::{
+    Answer, FakeDocuments, Owner, TestServer, owner, register, server, server_at,
+    server_with_client_documents, sign,
+};
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use std::collections::HashMap;
+use url::Url;
+use webauthn_rs::prelude::PublicKeyCredential;
 
 const RESOURCE_METADATA: &str =
     "Bearer resource_metadata=\"https://dedoduro.test/.well-known/oauth-protected-resource/mcp\"";
+const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+const DOCUMENT: &str = "https://app.example/client.json";
 
 fn json(answer: &Answer) -> Value {
     serde_json::from_str(&answer.body).unwrap_or_else(|_| panic!("not JSON: {}", answer.body))
 }
 
 async fn post_json(server: &TestServer, path: &str, body: &Value) -> Answer {
-    let body = body.to_string();
-    let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: dedoduro\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    let mut stream = TcpStream::connect(server.address).await.unwrap();
-    stream.write_all(request.as_bytes()).await.unwrap();
-    let mut text = String::new();
-    stream.read_to_string(&mut text).await.unwrap();
-    let (headers, body) = text.split_once("\r\n\r\n").unwrap();
-    Answer {
-        status: headers.split(' ').nth(1).unwrap().parse().unwrap(),
-        headers: headers.to_ascii_lowercase(),
-        body: body.to_owned(),
-    }
+    server.post_json(path, body, &[]).await
 }
 
 fn www_authenticate(answer: &Answer) -> &str {
@@ -177,94 +170,526 @@ async fn register_stops_at_one_hundred_unused_clients() {
     );
 }
 
-struct CountingDocuments {
-    calls: std::sync::atomic::AtomicUsize,
+async fn count(server: &TestServer, sql: &str) -> i64 {
+    server
+        .db
+        .connection()
+        .query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index::<i64>(0)
+        .unwrap()
 }
 
-#[async_trait::async_trait]
-impl dedodurod::ClientDocuments for CountingDocuments {
-    async fn fetch(&self, url: &url::Url) -> Result<Vec<u8>, dedodurod::FetchError> {
-        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(json!({
-            "client_id": url.as_str(),
-            "client_name": "Claude Code",
-            "redirect_uris": ["http://localhost/callback"]
-        })
-        .to_string()
-        .into_bytes())
+fn document(url: &str) -> Value {
+    json!({
+        "client_id": url,
+        "client_name": "Claude Code",
+        "redirect_uris": ["http://localhost/callback"]
+    })
+}
+
+async fn registered_client(server: &TestServer, redirect_uri: &str) -> String {
+    let answer = post_json(
+        server,
+        "/oauth/register",
+        &json!({"client_name": "Claude Code", "redirect_uris": [redirect_uri]}),
+    )
+    .await;
+    assert_eq!(answer.status, 201, "{}", answer.body);
+    json(&answer)["client_id"].as_str().unwrap().to_owned()
+}
+
+fn authorize_path(client_id: &str, changes: &[(&str, Option<&str>)]) -> String {
+    let mut params: Vec<(&str, &str)> = vec![
+        ("response_type", "code"),
+        ("client_id", client_id),
+        ("redirect_uri", "http://localhost:49152/callback"),
+        ("code_challenge", CHALLENGE),
+        ("code_challenge_method", "S256"),
+        ("state", "abc"),
+        ("scope", "diary"),
+    ];
+    for (name, value) in changes {
+        params.retain(|(existing, _)| existing != name);
+        if let Some(value) = value {
+            params.push((name, value));
+        }
+    }
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(params)
+        .finish();
+    format!("/oauth/authorize?{query}")
+}
+
+fn location(answer: &Answer) -> Url {
+    answer
+        .headers
+        .lines()
+        .find_map(|line| line.strip_prefix("location: "))
+        .unwrap_or_else(|| panic!("no location in {}", answer.headers))
+        .parse()
+        .unwrap()
+}
+
+fn parameters(url: &Url) -> HashMap<String, String> {
+    url.query_pairs()
+        .map(|(name, value)| (name.into_owned(), value.into_owned()))
+        .collect()
+}
+
+fn request_id(page: &Answer) -> String {
+    let marker = "data-start=\"authorize/";
+    let from = page.body.find(marker).unwrap() + marker.len();
+    page.body[from..from + 36].to_owned()
+}
+
+async fn sign_in_page(server: &TestServer) -> String {
+    let client_id = registered_client(server, "http://localhost/callback").await;
+    let page = server.get(&authorize_path(&client_id, &[]), None).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    request_id(&page)
+}
+
+async fn finish_sign_in(server: &TestServer, id: &str, credential: &PublicKeyCredential) -> Answer {
+    server
+        .post_json(
+            &format!("/oauth/authorize/{id}/finish"),
+            &serde_json::to_value(credential).unwrap(),
+            &[],
+        )
+        .await
+}
+
+async fn start_sign_in(server: &TestServer, id: &str) -> Answer {
+    server
+        .post_json(&format!("/oauth/authorize/{id}/start"), &json!({}), &[])
+        .await
+}
+
+async fn signed_in(server: &TestServer, passkey: &Owner, id: &str) -> Answer {
+    let started = start_sign_in(server, id).await;
+    let credential = sign(passkey, &started);
+    finish_sign_in(server, id, &credential).await
+}
+
+#[tokio::test]
+async fn authorize_shows_client_and_redirect_host() {
+    let Some(server) = server().await else { return };
+    let passkey = owner();
+    register(&server, &passkey).await;
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let page = server.get(&authorize_path(&client_id, &[]), None).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(page.headers.contains("cache-control: no-store"));
+    assert!(
+        page.body
+            .contains("Claude Code wants to read and write your dedoduro diary.")
+    );
+    assert!(
+        page.body
+            .contains("registered itself; its name is not verified")
+    );
+    assert!(page.body.contains("localhost:49152"));
+    assert!(page.body.contains("an app on this computer"));
+    assert!(page.body.contains("data-ceremony=\"sign-in\""));
+    assert!(page.body.contains("data-ceremony=\"deny\""));
+    assert!(!page.body.contains("No passkey yet"));
+}
+
+#[tokio::test]
+async fn authorize_without_a_registered_passkey_says_how_to_add_one() {
+    let Some(server) = server().await else { return };
+    let client_id = registered_client(&server, "https://app.example/cb").await;
+    let page = server
+        .get(
+            &authorize_path(
+                &client_id,
+                &[("redirect_uri", Some("https://app.example/cb"))],
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body
+            .contains("No passkey yet: run dedodurod passkey code inside the container")
+    );
+    assert!(!page.body.contains("data-ceremony=\"sign-in\""));
+    assert!(page.body.contains("data-ceremony=\"deny\""));
+    assert!(!page.body.contains("an app on this computer"));
+    assert!(page.body.contains("the browser goes back to app.example."));
+}
+
+#[tokio::test]
+async fn authorize_with_unknown_client_does_not_redirect() {
+    let Some(server) = server().await else { return };
+    let missing = server.get(&authorize_path("ddc_missing", &[]), None).await;
+    assert_eq!(missing.status, 400);
+    assert!(!missing.headers.contains("location:"));
+    assert!(missing.body.contains("the client is not registered"));
+    let none = server
+        .get(&authorize_path("", &[("client_id", None)]), None)
+        .await;
+    assert_eq!(none.status, 400);
+    assert!(!none.headers.contains("location:"));
+}
+
+#[tokio::test]
+async fn authorize_with_unregistered_redirect_does_not_redirect() {
+    let Some(server) = server().await else { return };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    for redirect in [
+        Some("http://localhost:49152/other"),
+        Some("https://evil.example/callback"),
+        None,
+    ] {
+        let answer = server
+            .get(
+                &authorize_path(&client_id, &[("redirect_uri", redirect)]),
+                None,
+            )
+            .await;
+        assert_eq!(answer.status, 400, "{redirect:?}");
+        assert!(!answer.headers.contains("location:"), "{redirect:?}");
     }
 }
 
 #[tokio::test]
-async fn metadata_document_clients_are_cached_for_a_day() {
+async fn authorize_without_s256_redirects_with_invalid_request() {
     let Some(server) = server().await else { return };
-    let documents = std::sync::Arc::new(CountingDocuments {
-        calls: std::sync::atomic::AtomicUsize::new(0),
-    });
-    let state = dedodurod::app::AppState::new(
-        server.clock(),
-        server.db.connection().clone(),
-        dedodurod_test_support::PUBLIC_URL.parse().unwrap(),
-    )
-    .with_client_documents(documents.clone());
-    let oauth = state.oauth().unwrap();
-    let id = "https://app.example/client.json";
-    let first = dedodurod::oauth::client(&state, oauth, id).await.unwrap();
-    assert_eq!(first.name, "Claude Code");
-    dedodurod::oauth::client(&state, oauth, id).await.unwrap();
-    let calls = || documents.calls.load(std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(calls(), 1);
-    server.advance(25 * 3600);
-    dedodurod::oauth::client(&state, oauth, id).await.unwrap();
-    assert_eq!(calls(), 2);
-    let unknown = dedodurod::oauth::client(&state, oauth, "ddc_missing").await;
-    assert!(matches!(
-        unknown,
-        Err(dedodurod::oauth::ClientRefusal::Unknown)
-    ));
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    for changes in [
+        [("code_challenge_method", Some("plain"))],
+        [("code_challenge_method", None)],
+        [("code_challenge", None)],
+    ] {
+        let answer = server
+            .get(&authorize_path(&client_id, &changes), None)
+            .await;
+        assert_eq!(answer.status, 303, "{changes:?}");
+        let url = location(&answer);
+        assert_eq!(url.origin().ascii_serialization(), "http://localhost:49152");
+        let found = parameters(&url);
+        assert_eq!(found["error"], "invalid_request");
+        assert!(found["error_description"].eq_ignore_ascii_case("PKCE with S256 is required"));
+        assert_eq!(found["state"], "abc");
+        assert_eq!(found["iss"], "https://dedoduro.test");
+        assert!(answer.headers.contains("iss=https%3a%2f%2fdedoduro.test"));
+    }
 }
 
-struct AnyDocument;
+#[tokio::test]
+async fn authorize_with_other_response_type_redirects_with_unsupported_response_type() {
+    let Some(server) = server().await else { return };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let answer = server
+        .get(
+            &authorize_path(&client_id, &[("response_type", Some("token"))]),
+            None,
+        )
+        .await;
+    assert_eq!(answer.status, 303);
+    assert_eq!(
+        parameters(&location(&answer))["error"],
+        "unsupported_response_type"
+    );
+}
 
-#[async_trait::async_trait]
-impl dedodurod::ClientDocuments for AnyDocument {
-    async fn fetch(&self, url: &url::Url) -> Result<Vec<u8>, dedodurod::FetchError> {
-        Ok(json!({
-            "client_id": url.as_str(),
-            "client_name": "Claude Code",
-            "redirect_uris": ["http://localhost/callback"]
-        })
-        .to_string()
-        .into_bytes())
-    }
+#[tokio::test]
+async fn authorize_with_foreign_resource_redirects_with_invalid_target() {
+    let Some(server) = server().await else { return };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let answer = server
+        .get(
+            &authorize_path(
+                &client_id,
+                &[("resource", Some("https://other.example/mcp"))],
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(answer.status, 303);
+    let found = parameters(&location(&answer));
+    assert_eq!(found["error"], "invalid_target");
+    assert_eq!(found["state"], "abc");
+    assert_eq!(found["iss"], "https://dedoduro.test");
+    let own = server
+        .get(
+            &authorize_path(
+                &client_id,
+                &[("resource", Some("https://Dedoduro.test/mcp/"))],
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(own.status, 200, "{}", own.body);
+}
+
+#[tokio::test]
+async fn authorize_stores_the_request_with_the_default_resource() {
+    let Some(server) = server().await else { return };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let page = server.get(&authorize_path(&client_id, &[]), None).await;
+    let id = request_id(&page);
+    assert_eq!(
+        count(
+            &server,
+            &format!(
+                "SELECT count(*) FROM oauth_requests WHERE id = '{id}' AND resource = 'https://dedoduro.test/mcp' AND state = 'abc' AND expires_at = created_at + interval '10 minutes'"
+            )
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn passkey_sign_in_redirects_with_code_state_and_iss() {
+    let Some(server) = server().await else { return };
+    let passkey = owner();
+    register(&server, &passkey).await;
+    let client_id = registered_client(&server, "http://localhost/callback?tenant=7").await;
+    let page = server
+        .get(
+            &authorize_path(
+                &client_id,
+                &[(
+                    "redirect_uri",
+                    Some("http://localhost:49152/callback?tenant=7"),
+                )],
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let id = request_id(&page);
+    let done = signed_in(&server, &passkey, &id).await;
+    assert_eq!(done.status, 200, "{}", done.body);
+    let redirect: Url = json(&done)["redirect"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        redirect.origin().ascii_serialization(),
+        "http://localhost:49152"
+    );
+    assert_eq!(redirect.path(), "/callback");
+    let found = parameters(&redirect);
+    assert_eq!(found["tenant"], "7");
+    assert_eq!(found["state"], "abc");
+    assert_eq!(found["iss"], "https://dedoduro.test");
+    let code = &found["code"];
+    assert!(code.starts_with("ddk_"));
+    assert_eq!(
+        count(
+            &server,
+            &format!(
+                "SELECT count(*) FROM oauth_codes c JOIN oauth_requests r ON r.id = c.request_id WHERE r.id = '{id}' AND r.finished_at IS NOT NULL AND c.used_at IS NULL AND c.expires_at = r.finished_at + interval '10 minutes' AND c.hash = decode('{}', 'hex')",
+                hex(&dedodurod::auth::hash_token(code))
+            )
+        )
+        .await,
+        1
+    );
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[tokio::test]
+async fn sign_in_works_once() {
+    let Some(server) = server().await else { return };
+    let passkey = owner();
+    register(&server, &passkey).await;
+    let id = sign_in_page(&server).await;
+    let started = start_sign_in(&server, &id).await;
+    let credential = sign(&passkey, &started);
+    assert_eq!(finish_sign_in(&server, &id, &credential).await.status, 200);
+    let again = finish_sign_in(&server, &id, &credential).await;
+    assert_eq!(again.status, 410);
+    assert_eq!(
+        json(&again)["error"],
+        "this sign-in expired; start it again from the app"
+    );
+    assert_eq!(start_sign_in(&server, &id).await.status, 410);
+    assert_eq!(count(&server, "SELECT count(*) FROM oauth_codes").await, 1);
+}
+
+#[tokio::test]
+async fn sign_in_with_an_unknown_request_is_gone() {
+    let Some(server) = server().await else { return };
+    let unknown = "0193a4e0-0000-7000-8000-000000000000";
+    assert_eq!(start_sign_in(&server, unknown).await.status, 410);
+    let deny = server
+        .post_json(&format!("/oauth/authorize/{unknown}/deny"), &json!({}), &[])
+        .await;
+    assert_eq!(deny.status, 410);
+}
+
+#[tokio::test]
+async fn sign_in_needs_a_registered_passkey() {
+    let Some(server) = server().await else { return };
+    let id = sign_in_page(&server).await;
+    let started = start_sign_in(&server, &id).await;
+    assert_eq!(started.status, 409, "{}", started.body);
+}
+
+#[tokio::test]
+async fn sign_in_expires_after_ten_minutes() {
+    let Some(server) = server().await else { return };
+    let passkey = owner();
+    register(&server, &passkey).await;
+    let id = sign_in_page(&server).await;
+    let started = start_sign_in(&server, &id).await;
+    let credential = sign(&passkey, &started);
+    server.advance(601);
+    assert_eq!(start_sign_in(&server, &id).await.status, 410);
+    assert_eq!(finish_sign_in(&server, &id, &credential).await.status, 410);
+    assert_eq!(count(&server, "SELECT count(*) FROM oauth_codes").await, 0);
+}
+
+#[tokio::test]
+async fn deny_redirects_with_access_denied() {
+    let Some(server) = server().await else { return };
+    let id = sign_in_page(&server).await;
+    let denied = server
+        .post_json(&format!("/oauth/authorize/{id}/deny"), &json!({}), &[])
+        .await;
+    assert_eq!(denied.status, 200, "{}", denied.body);
+    let redirect: Url = json(&denied)["redirect"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        redirect.origin().ascii_serialization(),
+        "http://localhost:49152"
+    );
+    let found = parameters(&redirect);
+    assert_eq!(found["error"], "access_denied");
+    assert_eq!(found["state"], "abc");
+    assert_eq!(found["iss"], "https://dedoduro.test");
+    assert_eq!(start_sign_in(&server, &id).await.status, 410);
+    assert_eq!(count(&server, "SELECT count(*) FROM oauth_codes").await, 0);
+}
+
+#[tokio::test]
+async fn metadata_document_client_is_fetched_and_cached() {
+    let documents = FakeDocuments::new();
+    documents.serve(DOCUMENT, &document(DOCUMENT));
+    let Some(server) = server_with_client_documents(documents.clone()).await else {
+        return;
+    };
+    let path = authorize_path(DOCUMENT, &[]);
+    let first = server.get(&path, None).await;
+    assert_eq!(first.status, 200, "{}", first.body);
+    assert!(first.body.contains("Claude Code"));
+    assert!(first.body.contains("app.example"));
+    assert!(!first.body.contains("registered itself"));
+    assert_eq!(server.get(&path, None).await.status, 200);
+    assert_eq!(documents.fetches(), 1);
+    server.advance(86_401);
+    assert_eq!(server.get(&path, None).await.status, 200);
+    assert_eq!(documents.fetches(), 2);
+}
+
+#[tokio::test]
+async fn metadata_document_with_other_client_id_is_refused() {
+    let documents = FakeDocuments::new();
+    documents.serve(DOCUMENT, &document("https://evil.example/client.json"));
+    let Some(server) = server_with_client_documents(documents).await else {
+        return;
+    };
+    let answer = server.get(&authorize_path(DOCUMENT, &[]), None).await;
+    assert_eq!(answer.status, 400);
+    assert!(!answer.headers.contains("location:"));
+    assert!(
+        answer
+            .body
+            .contains("client_id does not equal the document URL")
+    );
 }
 
 #[tokio::test]
 async fn unused_metadata_documents_are_capped_and_cleaned() {
-    let Some(server) = server().await else { return };
-    let state = dedodurod::app::AppState::new(
-        server.clock(),
-        server.db.connection().clone(),
-        dedodurod_test_support::PUBLIC_URL.parse().unwrap(),
-    )
-    .with_client_documents(std::sync::Arc::new(AnyDocument));
-    let oauth = state.oauth().unwrap();
+    let documents = FakeDocuments::new();
     let id = |number: usize| format!("https://app.example/{number}.json");
-    for number in 0..100 {
-        dedodurod::oauth::client(&state, oauth, &id(number))
-            .await
-            .unwrap();
+    for number in 0..=100 {
+        documents.serve(&id(number), &document(&id(number)));
     }
-    let refused = dedodurod::oauth::client(&state, oauth, &id(100)).await;
-    assert!(matches!(
-        refused,
-        Err(dedodurod::oauth::ClientRefusal::TooManyDocuments)
-    ));
-    dedodurod::oauth::client(&state, oauth, &id(0))
-        .await
-        .unwrap();
+    let Some(server) = server_with_client_documents(documents).await else {
+        return;
+    };
+    for number in 0..100 {
+        let answer = server.get(&authorize_path(&id(number), &[]), None).await;
+        assert_eq!(answer.status, 200, "{number}: {}", answer.body);
+    }
+    let refused = server.get(&authorize_path(&id(100), &[]), None).await;
+    assert_eq!(refused.status, 400);
+    assert!(
+        refused
+            .body
+            .contains("too many unused client documents are stored; try again later")
+    );
+    assert_eq!(
+        server.get(&authorize_path(&id(0), &[]), None).await.status,
+        200
+    );
     server.advance(25 * 3600);
-    dedodurod::oauth::client(&state, oauth, &id(100))
-        .await
-        .unwrap();
+    assert_eq!(
+        server
+            .get(&authorize_path(&id(100), &[]), None)
+            .await
+            .status,
+        200
+    );
+}
+
+#[tokio::test]
+async fn old_sign_in_requests_are_cleaned_up() {
+    let Some(server) = server().await else { return };
+    let client_id = registered_client(&server, "http://localhost/callback").await;
+    let path = authorize_path(&client_id, &[]);
+    for _ in 0..3 {
+        assert_eq!(server.get(&path, None).await.status, 200);
+    }
+    assert_eq!(
+        count(&server, "SELECT count(*) FROM oauth_requests").await,
+        3
+    );
+    server.advance(3 * 3600);
+    assert_eq!(server.get(&path, None).await.status, 200);
+    assert_eq!(
+        count(&server, "SELECT count(*) FROM oauth_requests").await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn cross_site_sign_in_post_is_refused() {
+    let Some(server) = server().await else { return };
+    let id = sign_in_page(&server).await;
+    for action in ["start", "finish", "deny"] {
+        let answer = server
+            .post_json(
+                &format!("/oauth/authorize/{id}/{action}"),
+                &json!({}),
+                &["Sec-Fetch-Site: cross-site"],
+            )
+            .await;
+        assert_eq!(answer.status, 403, "{action}: {}", answer.body);
+    }
+    assert_eq!(
+        count(
+            &server,
+            "SELECT count(*) FROM oauth_requests WHERE finished_at IS NULL"
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn authorize_is_absent_without_https() {
+    let Some(server) = server_at("http://dedoduro.lan:8080").await else {
+        return;
+    };
+    let answer = server.get(&authorize_path("ddc_x", &[]), None).await;
+    assert_eq!(answer.status, 401);
 }

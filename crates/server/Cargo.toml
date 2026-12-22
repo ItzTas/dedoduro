@@ -38,4 +38,3 @@ dedoduro-test-support.workspace = true
 dedodurod-test-support.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 tokio = { workspace = true, features = ["io-util", "sync", "time"] }
-webauthn-authenticator-rs.workspace = true

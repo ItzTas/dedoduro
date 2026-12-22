@@ -1,3 +1,4 @@
+mod authorize;
 mod clients;
 mod fetch;
 
@@ -8,8 +9,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use url::Url;
 
-pub use clients::{Client, ClientRefusal, client, document_client, redirect_allowed};
-pub use fetch::{ClientDocuments, FetchError, HttpDocuments};
+pub(crate) use fetch::HttpDocuments;
+pub use fetch::{ClientDocuments, FetchError};
 
 const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
 
@@ -18,17 +19,17 @@ fn loopback_host(url: &Url) -> bool {
         .is_some_and(|host| LOOPBACK_HOSTS.contains(&host))
 }
 
-pub struct OAuth {
-    pub issuer: String,
-    pub documents: Arc<dyn ClientDocuments>,
+pub(crate) struct OAuth {
+    pub(crate) issuer: String,
+    pub(crate) documents: Arc<dyn ClientDocuments>,
 }
 
 impl OAuth {
-    pub fn new(issuer: String, documents: Arc<dyn ClientDocuments>) -> Self {
+    pub(crate) fn new(issuer: String, documents: Arc<dyn ClientDocuments>) -> Self {
         Self { issuer, documents }
     }
 
-    pub fn challenge(&self) -> String {
+    pub(crate) fn challenge(&self) -> String {
         format!(
             "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"",
             self.issuer
@@ -36,7 +37,7 @@ impl OAuth {
     }
 }
 
-pub fn issuer(public_url: &Url) -> Option<String> {
+pub(crate) fn issuer(public_url: &Url) -> Option<String> {
     let secure = match public_url.scheme() {
         "https" => true,
         "http" => loopback_host(public_url),
@@ -47,11 +48,11 @@ pub fn issuer(public_url: &Url) -> Option<String> {
     (secure && bare).then(|| public_url.origin().ascii_serialization())
 }
 
-pub fn resources(issuer: &str) -> [String; 2] {
+pub(crate) fn resources(issuer: &str) -> [String; 2] {
     [issuer.to_owned(), format!("{issuer}/mcp")]
 }
 
-pub fn normalize_resource(value: &str) -> Option<String> {
+pub(crate) fn normalize_resource(value: &str) -> Option<String> {
     let url: Url = value.parse().ok()?;
     if url.fragment().is_some() {
         return None;
@@ -103,6 +104,11 @@ pub(crate) fn routes(issuer: &str) -> Router<AppState> {
             get(move || async move { Json(server) }),
         )
         .route("/oauth/register", post(clients::register))
+        .route("/oauth/authorize", get(authorize::authorize))
+}
+
+pub(crate) fn ceremony_routes() -> Router<AppState> {
+    authorize::ceremony_routes()
 }
 
 #[cfg(test)]
