@@ -153,12 +153,14 @@ claude --plugin-dir plugin
 ```
 
 The plugin adds the MCP server `dedoduro`, which authenticates with the token from `dedo login`.
-Five hooks call `dedo`. Before each dedoduro tool call, one adds the session id, folder and git
+Six hooks call `dedo`. Before each dedoduro tool call, one adds the session id, folder and git
 remote, so the server knows which project and session wrote a record. At session start, one puts
 the project panel into the agent's context. Before each prompt, one adds the reminders meant for
-the agent (see Reminders). At stop, one asks for a handoff, once, if the session
-wrote records and left none. When the session ends, one closes its session record. A skill tells
-the agent when to write each kind of record.
+the agent (see Reminders). After the agent writes or edits a file, one marks the repository to be
+synced if the file is under `docs/superpowers/`. At stop, one sends the changed specs and plans
+(see Superpowers specs and plans) and asks for a handoff, once, if the session wrote records and
+left none. When the session ends, one closes its session record. A skill tells the agent when to
+write each kind of record.
 
 A folder matches a project by its path or its git remote. Without a match, the agent writes to the
 personal diary only when it passes `project: none`.
@@ -178,6 +180,86 @@ curl -H "$(dedo auth header)" -H 'Content-Type: application/json' \
                 {"kind": "git", "value": "git@github.com:example/billing.git"}]}' \
   http://127.0.0.1:8080/api/v1/add
 ```
+
+## Superpowers specs and plans
+
+The specs and plans that the superpowers skills write under `docs/superpowers/` can live in the
+diary instead of in git. The Claude Code plugin sends them as you work, and `dedo pull` writes
+them back on another machine. Only `.md` files are synced, each at most 1 MiB of UTF-8, and
+symbolic links are not followed. The diary's copy has its secrets redacted, like any other record.
+
+### Set it up
+
+Add `docs/superpowers/` to your global git ignore. `git config --global core.excludesFile` shows
+where that file is; when it prints nothing, Git reads `~/.config/git/ignore`. In each repository
+that already tracks the folder, run this once and commit:
+
+```sh
+git rm -r --cached docs/superpowers
+```
+
+Give each repository's project a `git` ref with the remote URL (see Register a project), so that
+every clone reaches the same documents. To add one to a project you already have, ask the agent to
+`set` it with `add_refs`.
+
+Then define the two type rules, once for the whole diary. Do it before the first sync, so the
+imported documents get their type:
+
+```sh
+curl -H "$(dedo auth header)" -H 'Content-Type: application/json' \
+  -d '{"what": "type_rule", "pattern": "**/docs/superpowers/plans/*.md", "type": "plan"}' \
+  http://127.0.0.1:8080/api/v1/define
+curl -H "$(dedo auth header)" -H 'Content-Type: application/json' \
+  -d '{"what": "type_rule", "pattern": "**/docs/superpowers/specs/*.md", "type": "spec"}' \
+  http://127.0.0.1:8080/api/v1/define
+```
+
+To import what already exists, run `dedo sync` in each repository. It takes a path too:
+`dedo sync ~/Workspace/billing`.
+
+### What happens each turn
+
+When the agent writes or edits a file under `docs/superpowers/`, a hook marks that repository.
+When the turn ends, another hook looks at the folder in the session's repository and in every
+marked one, and sends what changed since the last sync. It compares the files themselves, so it
+also sees what a shell command wrote, moved or deleted. Warnings show up as messages that start
+with `dedoduro:`.
+
+If the server cannot be reached, the changes go at the end of a later turn. A repository with no
+project in the diary is dropped from the marked list with a warning. Once it has a project, run
+`dedo sync` there.
+
+- A deleted file makes its document `obsolete`, and creating the file again makes it `current`.
+  A file moved without changes keeps its record. Removing the whole `docs/superpowers/` folder
+  marks nothing.
+- A frozen document is not overwritten. The hook says so once and does not send that content
+  again by itself.
+- The automatic sync never replaces a document with a file that is new to that folder and has
+  other content, as happens with a second clone, a worktree or a merge. It says so and leaves the
+  document alone until the file changes. `dedo sync` sends the local version.
+- A linked worktree never marks documents obsolete. A file renamed there becomes a new document.
+- When a project has two or more `git` refs, each repository's documents go under a folder with
+  the repository's name, such as `billing/docs/superpowers/`. Documents synced before you added
+  the second repository keep their old path, which sync and `dedo pull` no longer look at, until
+  you `move` them under that folder.
+
+### On another machine
+
+`dedo pull` writes the diary's current specs and plans into the repository you are in, or into the
+one that holds the path you give it.
+
+- It creates the files that are missing and leaves the ones that already match.
+- It updates a file that has not changed there since the last sync or pull.
+- It keeps a file that has other changes and tells you. The automatic sync leaves that file alone
+  until it changes again, and `dedo sync` sends it right away. `dedo pull --force` overwrites it
+  with the diary's version.
+- A document with redacted secrets is written with `[REDACTED:...]` in their place, for you to
+  fill in by hand. It never replaces a file with other content, not even with `--force`, because
+  that file may hold the only copy of the secret.
+
+`dedo pull` never deletes a local file. It ends with a count such as
+`2 written, 5 already there, 1 kept`. If a file cannot be read or written, it names the file,
+goes on with the others and exits with an error.
 
 ## Attachments
 

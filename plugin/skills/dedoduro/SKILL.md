@@ -53,6 +53,12 @@ For an automated run, import its JUnit XML instead of typing the cases. From a t
 `application/xml`), then `add(kind: "test_run", junit: <upload id>)`. Fields you pass in `data`
 override what the import found.
 
+## Superpowers documents
+
+The files under `docs/superpowers/` reach the diary by themselves at the end of each turn, so
+don't copy them with `add`. To find an old plan, `search` for it, or `list` the project's
+`docs/superpowers/` folders.
+
 ## Reminders
 
 When something has to be checked later, add a `reminder`. Its `data.at` is the time, and
