@@ -1225,3 +1225,94 @@ fn post_tool_use_gives_up_on_a_held_lock() {
         outcome.stderr
     );
 }
+
+fn refusing_deletions(body: &Value) -> Answer {
+    let deleting = body["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|change| change["change"] == "deleted");
+    if deleting {
+        return refusing(body);
+    }
+    accepted(body)
+}
+
+#[test]
+fn synced_file_deleted_after_a_refused_edit_marks_its_document_obsolete() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    let file = plan(&sandbox.cwd, "a.md", "# A");
+    sync(&sandbox);
+    let record = document(&server, "a.md")["record"].clone();
+    fs::write(&file, "# A\0").unwrap();
+    stop(&sandbox, &sandbox.cwd);
+    fs::remove_file(file).unwrap();
+
+    stop(&sandbox, &sandbox.cwd);
+
+    assert_eq!(status(&server, &record), "obsolete");
+}
+
+#[test]
+fn refused_deletion_is_sent_again() {
+    let fake = fake(|_, body| refusing_deletions(body));
+    let sandbox = fake.sandbox();
+    let file = plan(&sandbox.cwd, "a.md", "# A");
+    stop(&sandbox, &sandbox.cwd);
+    fs::remove_file(file).unwrap();
+    stop(&sandbox, &sandbox.cwd);
+
+    let output = sync(&sandbox);
+
+    assert!(output.contains("a.md: not wanted"), "{output}");
+    let deletions = fake
+        .batches()
+        .iter()
+        .flatten()
+        .filter(|change| change["change"] == "deleted")
+        .count();
+    assert_eq!(deletions, 2);
+}
+
+#[test]
+fn held_file_survives_an_incomplete_scan() {
+    let Some((_server, sandbox)) = diary() else {
+        return;
+    };
+    plan(&sandbox.cwd, "a.md", "# newer");
+    stop(&sandbox, &sandbox.cwd);
+    let clone = clone_of(&sandbox, "clone");
+    let file = plan(&clone, "a.md", "# older");
+    let spec = write(&clone, "docs/superpowers/specs/b.md", "# B");
+    stop(&sandbox, &clone);
+    fs::remove_file(file).unwrap();
+    let specs = spec.parent().unwrap();
+    fs::set_permissions(specs, fs::Permissions::from_mode(0o000)).unwrap();
+
+    stop(&sandbox, &clone);
+
+    fs::set_permissions(specs, fs::Permissions::from_mode(0o755)).unwrap();
+    let held = manifest_of(&sandbox, &clone)["held"].clone();
+    assert!(held.get(format!("{PLANS}a.md")).is_some(), "{held}");
+}
+
+#[test]
+fn file_moved_in_a_linked_worktree_becomes_a_new_document() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    let tree = linked_worktree(&sandbox, "tree", "worktrees/tree");
+    let file = plan(&tree, "a.md", "# A");
+    stop(&sandbox, &tree);
+    fs::rename(&file, file.with_file_name("b.md")).unwrap();
+
+    stop(&sandbox, &tree);
+
+    assert_eq!(names(&server), ["a.md", "b.md"]);
+    assert_ne!(
+        document(&server, "a.md")["record"],
+        document(&server, "b.md")["record"]
+    );
+}

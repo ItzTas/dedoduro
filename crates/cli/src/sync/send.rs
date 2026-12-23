@@ -137,6 +137,10 @@ impl Report {
                 self.warnings.push(format!(
                     "{file}: the diary's copy is frozen; this change was not saved"
                 ));
+                if let Some(hash) = hash {
+                    manifest.hold(file, hash);
+                    return;
+                }
             }
             Applied::Missing => {
                 manifest.forget(&file);
@@ -146,12 +150,12 @@ impl Report {
                 self.warnings.push(format!(
                     "{file}: the diary has another version; run dedo sync to send this one"
                 ));
-                hold(manifest, file, hash);
+                hold_present(manifest, file, hash);
                 return;
             }
             Applied::Refused { reason } => {
                 self.warnings.push(format!("{file}: {reason}"));
-                hold(manifest, file, hash);
+                hold_present(manifest, file, hash);
                 return;
             }
         }
@@ -162,10 +166,9 @@ impl Report {
     }
 }
 
-fn hold(manifest: &mut Manifest, file: String, hash: Option<String>) {
-    match hash {
-        Some(hash) => manifest.hold(file, hash),
-        None => manifest.forget(&file),
+fn hold_present(manifest: &mut Manifest, file: String, hash: Option<String>) {
+    if let Some(hash) = hash {
+        manifest.hold(file, hash);
     }
 }
 

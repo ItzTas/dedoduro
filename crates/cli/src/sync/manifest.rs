@@ -33,8 +33,11 @@ impl Manifest {
     }
 
     pub(super) fn hold(&mut self, file: String, hash: String) {
-        self.forget(&file);
         self.held.insert(file, hash);
+    }
+
+    pub(super) fn release(&mut self, file: &str) {
+        self.held.remove(file);
     }
 
     pub(super) fn delete(&mut self, file: String) {

@@ -121,7 +121,7 @@ fn drop_held(
         return Ok(());
     }
     for file in dropped {
-        manifest.forget(file);
+        manifest.release(file);
     }
     manifest::save(dirs, repository, manifest)
 }
