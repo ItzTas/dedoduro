@@ -189,7 +189,7 @@ impl Store {
             if entry.keep_existing && differs(shelf, &document, body) {
                 return Ok(Applied::untouched(Some(document.id), SyncResult::Kept));
             }
-            return self.rewrite(ctx, document, body).await;
+            return self.rewrite(ctx, shelf, document, body).await;
         }
         let Some((source, document)) = self.move_source(shelf, entries, body, settled).await?
         else {
@@ -247,11 +247,12 @@ impl Store {
     async fn rewrite(
         &self,
         ctx: &CallContext,
+        shelf: &Shelf,
         document: Document,
         body: &str,
     ) -> Result<Applied, CoreError> {
         if document.frozen {
-            return Ok(Applied::untouched(Some(document.id), SyncResult::Frozen));
+            return Ok(frozen(shelf, &document, body));
         }
         let patch = VersionPatch {
             status: revived(&document),
@@ -434,6 +435,19 @@ fn differs(shelf: &Shelf, document: &Document, body: &str) -> bool {
     }
     document.status.as_deref() == Some(OBSOLETE)
         || shelf.redactor.redact(body).text != document.body
+}
+
+fn frozen(shelf: &Shelf, document: &Document, body: &str) -> Applied {
+    let sent = shelf.redactor.redact(body);
+    let same = document.status.as_deref() != Some(OBSOLETE) && sent.text == document.body;
+    if !same {
+        return Applied::untouched(Some(document.id), SyncResult::Frozen);
+    }
+    Applied {
+        record: Some(document.id),
+        result: SyncResult::Unchanged,
+        redacted: sent.hits,
+    }
 }
 
 fn revived(document: &Document) -> Option<String> {

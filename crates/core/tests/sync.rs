@@ -396,6 +396,48 @@ async fn frozen_document_is_reported_not_written() {
 }
 
 #[tokio::test]
+async fn frozen_document_with_the_same_text_is_unchanged() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let body = format!("token: {TOKEN}");
+    let added = one(&store, present(PLANS, "a.md", &body)).await;
+    let id = added.record.unwrap();
+    store
+        .set(&ctx(), id, vec![SetChange::Freeze])
+        .await
+        .unwrap();
+
+    let same = one(&store, present(PLANS, "a.md", &body)).await;
+    let kept = sync(&store, vec![keeping("a.md", &body)]).await;
+
+    assert_eq!(same.result, SyncResult::Unchanged);
+    assert_eq!(same.record, added.record);
+    assert_eq!(same.redacted, ["github-pat"]);
+    assert_eq!(results(&kept), [SyncResult::Unchanged]);
+    assert_eq!(version_count(&store, id).await, 1);
+}
+
+#[tokio::test]
+async fn obsolete_frozen_document_with_the_same_text_stays_frozen() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let added = one(&store, present(PLANS, "a.md", "body")).await;
+    let id = added.record.unwrap();
+    one(&store, deleted(PLANS, "a.md")).await;
+    store
+        .set(&ctx(), id, vec![SetChange::Freeze])
+        .await
+        .unwrap();
+
+    let same = one(&store, present(PLANS, "a.md", "body")).await;
+
+    assert_eq!(same.result, SyncResult::Frozen);
+    assert_eq!(status_of(&store, id).await.as_deref(), Some("obsolete"));
+}
+
+#[tokio::test]
 async fn keeping_existing_documents_writes_only_what_is_new() {
     let Some((_db, store)) = setup().await else {
         return;
