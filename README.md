@@ -198,6 +198,9 @@ that already tracks the folder, run this once and commit:
 git rm -r --cached docs/superpowers
 ```
 
+In your other clones of the repository, pulling that commit deletes the files. Run `dedo pull`
+there right after it, before a turn ends, or their documents may become `obsolete`.
+
 Give each repository's project a `git` ref with the remote URL (see Register a project), so that
 every clone reaches the same documents. To add one to a project you already have, ask the agent to
 `set` it with `add_refs`.
@@ -249,10 +252,14 @@ project in the diary is dropped from the marked list with a warning. Once it has
 one that holds the path you give it.
 
 - It creates the files that are missing and leaves the ones that already match.
-- It updates a file that has not changed there since the last sync or pull.
-- It keeps a file that has other changes and tells you. The automatic sync leaves that file alone
-  until it changes again, and `dedo sync` sends it right away. `dedo pull --force` overwrites it
-  with the diary's version.
+- It updates a file that has not changed there since the last sync or pull. The exception is a
+  file in which the diary redacted a secret when that folder sent it: it may hold the only copy,
+  so it is kept.
+- It keeps a file that has other changes, and says which case it is. When only the file changed,
+  the next sync sends it. When the diary changed too, or `dedo pull` cannot tell, the automatic
+  sync leaves the file alone until it changes again, and `dedo sync` sends it right away.
+- `dedo pull --force` overwrites kept files with the diary's version, except as described in the
+  next item.
 - A document with redacted secrets is written with `[REDACTED:...]` in their place, for you to
   fill in by hand. It never replaces a file with other content, not even with `--force`, because
   that file may hold the only copy of the secret.
@@ -260,6 +267,12 @@ one that holds the path you give it.
 `dedo pull` never deletes a local file. It ends with a count such as
 `2 written, 5 already there, 1 kept`. If a file cannot be read or written, it names the file,
 goes on with the others and exits with an error.
+
+To take the diary's redacted copy anyway, delete the file and run `dedo pull` before the turn
+ends. Otherwise the automatic sync sends the deletion and the document becomes `obsolete`.
+
+What a folder last synced is remembered for one server. After you point `dedo` at another one,
+everything is sent to the new server, and `dedo pull` does not treat any file as unchanged.
 
 ## Attachments
 
