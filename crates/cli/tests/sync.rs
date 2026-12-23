@@ -1340,7 +1340,13 @@ fn read(root: &Path, name: &str) -> String {
 }
 
 fn differs(file: &str) -> String {
-    format!("{PLANS}{file} differs from the diary; keep it, or run dedo pull --force\n")
+    format!(
+        "{PLANS}{file} differs from the diary; dedo sync sends this version, dedo pull --force takes the diary's\n"
+    )
+}
+
+fn unsent(file: &str) -> String {
+    format!("{PLANS}{file} has changes that were not sent yet; the next sync sends them\n")
 }
 
 fn holds_secrets(file: &str) -> String {
@@ -1348,7 +1354,9 @@ fn holds_secrets(file: &str) -> String {
 }
 
 fn keeps_secrets(file: &str) -> String {
-    format!("{PLANS}{file} is kept, because the diary's copy has redacted secrets\n")
+    format!(
+        "{PLANS}{file} is kept, because the diary's copy has redacted secrets; dedo sync sends this version\n"
+    )
 }
 
 fn with_secret() -> String {
@@ -1439,7 +1447,7 @@ fn pull_keeps_an_edit_the_frozen_document_refused() {
 
     let output = pull(&sandbox, &[]);
 
-    assert_eq!(output, format!("{}{}", differs("a.md"), pulled(0, 0, 1)));
+    assert_eq!(output, format!("{}{}", unsent("a.md"), pulled(0, 0, 1)));
     assert_eq!(read(&sandbox.cwd, "a.md"), "# A, edited");
 }
 
@@ -1518,6 +1526,7 @@ fn pull_writes_nothing_outside_the_folder() {
         listed(PLANS, "script.sh"),
         listed("docs/superpowers/linked/", "behind.md"),
         listed(PLANS, "link.md"),
+        listed(PLANS, "colour\u{1b}[31m\nforged.sh"),
     ]);
     let sandbox = fake.sandbox();
     let victim = write(outside, "victim.md", "# untouched");
@@ -1529,9 +1538,11 @@ fn pull_writes_nothing_outside_the_folder() {
 
     assert_eq!(
         output.matches(" is skipped, because ").count(),
-        8,
+        9,
         "{output}"
     );
+    assert_eq!(output.lines().count(), 10, "{output}");
+    assert!(!output.contains('\u{1b}'), "{output:?}");
     assert!(output.ends_with(&pulled(0, 0, 0)), "{output}");
     assert_eq!(fs::read_to_string(victim).unwrap(), "# untouched");
     assert_eq!(fs::read_dir(outside).unwrap().count(), 1);
@@ -1649,4 +1660,66 @@ fn pull_after_a_server_change_overwrites_nothing() {
 
     assert_eq!(output, format!("{}{}", differs("a.md"), pulled(0, 0, 1)));
     assert_eq!(read(&sandbox.cwd, "a.md"), "# only on the first server");
+}
+
+#[test]
+fn pull_leaves_an_unsent_edit_to_the_next_stop() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    plan(&sandbox.cwd, "a.md", "# A");
+    sync(&sandbox);
+    server.advance(60);
+    plan(&sandbox.cwd, "a.md", "# A, edited");
+
+    let output = pull(&sandbox, &[]);
+    stop(&sandbox, &sandbox.cwd);
+
+    assert_eq!(output, format!("{}{}", unsent("a.md"), pulled(0, 0, 1)));
+    assert_eq!(document(&server, "a.md")["body"], "# A, edited");
+}
+
+#[test]
+fn pull_keeps_a_file_whose_secret_only_exists_here() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    let secret = format!("# plan\n{}", with_secret());
+    plan(&sandbox.cwd, "a.md", &secret);
+    sync(&sandbox);
+    let other = other_machine(&server);
+    pull(&other, &[]);
+    server.advance(60);
+    plan(&other.cwd, "a.md", "# plan\n");
+    stop(&other, &other.cwd);
+
+    let output = pull(&sandbox, &[]);
+    let automatic = stop(&sandbox, &sandbox.cwd);
+
+    assert_eq!(output, format!("{}{}", differs("a.md"), pulled(0, 0, 1)));
+    assert_eq!(read(&sandbox.cwd, "a.md"), secret);
+    assert_eq!(told(&automatic), "");
+    assert_eq!(document(&server, "a.md")["body"], "# plan\n");
+    assert_eq!(sync(&sandbox), counts(0, 1, 0, 0, 0));
+}
+
+#[test]
+fn pull_keeps_a_secret_put_back_by_hand() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    plan(&sandbox.cwd, "a.md", &with_secret());
+    sync(&sandbox);
+    let other = other_machine(&server);
+    pull(&other, &[]);
+    plan(&other.cwd, "a.md", &with_secret());
+    assert_eq!(sync(&other), counts(0, 0, 1, 0, 0));
+    server.advance(60);
+    plan(&sandbox.cwd, "a.md", "no token any more\n");
+    sync(&sandbox);
+
+    let output = pull(&other, &[]);
+
+    assert_eq!(output, format!("{}{}", differs("a.md"), pulled(0, 0, 1)));
+    assert_eq!(read(&other.cwd, "a.md"), with_secret());
 }

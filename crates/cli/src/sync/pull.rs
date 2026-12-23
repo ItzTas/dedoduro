@@ -4,6 +4,7 @@ use crate::atomic;
 use crate::client::Connection;
 use crate::config::Dirs;
 use crate::hook::Place;
+use crate::render::flatten;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::ffi::OsStr;
@@ -98,9 +99,9 @@ struct Puller<'a> {
 impl Puller<'_> {
     fn document(&mut self, document: &Document) {
         let Some(relative) = target(&document.path, &document.name) else {
+            let sent = flatten(&format!("{}{}", document.path, document.name));
             self.pulled.notes.push(format!(
-                "{}{} is skipped, because it is not a .md file under docs/superpowers/",
-                document.path, document.name
+                "{sent} is skipped, because it is not a .md file under docs/superpowers/"
             ));
             return;
         };
@@ -109,7 +110,8 @@ impl Puller<'_> {
             Ok(local) => local,
             Err(Obstacle::Link) => {
                 self.pulled.notes.push(format!(
-                    "{file} is skipped, because it goes through a symbolic link"
+                    "{} is skipped, because it goes through a symbolic link",
+                    flatten(&file)
                 ));
                 return;
             }
@@ -129,20 +131,19 @@ impl Puller<'_> {
             return;
         }
         if document.redacted {
-            self.pulled.notes.push(format!(
-                "{file} is kept, because the diary's copy has redacted secrets"
-            ));
-            self.keep(file, local);
+            self.keep_from_redacted(file, local);
             return;
         }
-        if self.force || self.manifest.hash_of(&file) == Some(&local) {
+        let untouched = self
+            .manifest
+            .files
+            .get(&file)
+            .is_some_and(|accepted| accepted.hash == local && !accepted.redacted);
+        if self.force || untouched {
             self.write(&relative, file, hash, document);
             return;
         }
-        self.pulled.notes.push(format!(
-            "{file} differs from the diary; keep it, or run dedo pull --force"
-        ));
-        self.keep(file, local);
+        self.keep(file, local, &hash);
     }
 
     fn write(&mut self, relative: &Path, file: String, hash: String, document: &Document) {
@@ -157,7 +158,8 @@ impl Puller<'_> {
     fn accept(&mut self, file: String, hash: String, redacted: bool) {
         if redacted {
             self.pulled.notes.push(format!(
-                "{file} holds redacted secrets ([REDACTED:...]); put them back by hand"
+                "{} holds redacted secrets ([REDACTED:...]); put them back by hand",
+                flatten(&file)
             ));
         }
         let accepted = Accepted {
@@ -167,16 +169,38 @@ impl Puller<'_> {
         self.manifest.record(file, accepted);
     }
 
-    fn keep(&mut self, file: String, local: String) {
+    fn keep_from_redacted(&mut self, file: String, local: String) {
         self.pulled.kept += 1;
+        self.pulled.notes.push(format!(
+            "{} is kept, because the diary's copy has redacted secrets; dedo sync sends this version",
+            flatten(&file)
+        ));
         if self.manifest.hash_of(&file) != Some(&local) {
             self.manifest.hold(file, local);
         }
     }
 
+    fn keep(&mut self, file: String, local: String, diary: &String) {
+        self.pulled.kept += 1;
+        if self.manifest.hash_of(&file) == Some(diary) {
+            self.pulled.notes.push(format!(
+                "{} has changes that were not sent yet; the next sync sends them",
+                flatten(&file)
+            ));
+            return;
+        }
+        self.pulled.notes.push(format!(
+            "{} differs from the diary; dedo sync sends this version, dedo pull --force takes the diary's",
+            flatten(&file)
+        ));
+        self.manifest.hold(file, local);
+    }
+
     fn fail(&mut self, file: &str, reason: &str) {
         self.pulled.failed += 1;
-        self.pulled.notes.push(format!("{file}: {reason}"));
+        self.pulled
+            .notes
+            .push(format!("{}: {reason}", flatten(file)));
     }
 }
 

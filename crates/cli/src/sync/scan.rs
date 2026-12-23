@@ -125,8 +125,12 @@ impl Walk<'_> {
     }
 
     fn settled(&self, file: &str, hash: &String) -> bool {
-        self.manifest.hash_of(file) == Some(hash)
-            || (!self.by_command && self.manifest.held.get(file) == Some(hash))
+        let synced = self.manifest.hash_of(file) == Some(hash);
+        let held = self.manifest.held.get(file) == Some(hash);
+        if self.by_command {
+            return synced && !held;
+        }
+        synced || held
     }
 
     fn missing(&self, file: &str) -> bool {
