@@ -1,5 +1,5 @@
 use super::connect;
-use crate::sync::{self, Report, Repository};
+use crate::sync::{self, Folder, Report, Repository, Trigger};
 use crate::{Context, Streams};
 use anyhow::{Context as _, bail};
 use std::io::{self, Write};
@@ -10,20 +10,29 @@ pub fn run(context: &Context, streams: &mut Streams, path: Option<PathBuf>) -> a
     let start = sync::normalize(&start);
     let repository = sync::repository_of(&start)
         .with_context(|| format!("no git repository holds {}", start.display()))?;
-    if !repository.has_documents() {
-        bail!(
-            "{} has no docs/superpowers/ folder",
-            repository.root.display()
-        );
+    require_documents(&repository)?;
+    let connection = connect(context)?;
+    let (report, sent) = sync::sync(&connection, context.dirs, &repository, Trigger::Command);
+    let worth_printing = sent.is_ok() || report.confirmed() > 0 || !report.warnings.is_empty();
+    if worth_printing {
+        print(&report, &mut *streams.stdout)?;
     }
-    let report = send(context, &repository)?;
-    print(&report, &mut *streams.stdout)?;
-    Ok(())
+    Ok(sent?)
 }
 
-fn send(context: &Context, repository: &Repository) -> anyhow::Result<Report> {
-    let connection = connect(context)?;
-    Ok(sync::sync(&connection, context.dirs, repository, None)?)
+fn require_documents(repository: &Repository) -> anyhow::Result<()> {
+    match repository.folder() {
+        Folder::Present => Ok(()),
+        Folder::Missing => bail!(
+            "{} has no docs/superpowers/ folder",
+            repository.root.display()
+        ),
+        Folder::Link(path) => bail!(
+            "{} is a symbolic link, which is not followed",
+            path.display()
+        ),
+        Folder::Unreadable(path) => bail!("{} cannot be read", path.display()),
+    }
 }
 
 fn print(report: &Report, out: &mut dyn Write) -> io::Result<()> {

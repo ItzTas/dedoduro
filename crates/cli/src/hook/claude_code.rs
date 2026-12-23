@@ -4,7 +4,7 @@ use crate::client::{ClientError, Connection};
 use crate::config::{Config, Level};
 use crate::notify::inbox::{self, InboxLine};
 use crate::render::flatten;
-use crate::sync::{self, Repository, SendError};
+use crate::sync::{self, Repository, SendError, Trigger};
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -65,9 +65,13 @@ struct Specific<T> {
 }
 
 #[derive(Serialize)]
-struct Block {
-    decision: &'static str,
-    reason: &'static str,
+struct Stopping {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decision: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+    #[serde(rename = "systemMessage", skip_serializing_if = "Option::is_none")]
+    system_message: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -321,8 +325,8 @@ fn sync_repositories(
     cwd: Option<&str>,
     context: &Context,
     deadline: Instant,
-    warnings: &mut dyn Write,
-) {
+    errors: &mut dyn Write,
+) -> Vec<String> {
     let marked = sync::pending(context.dirs);
     let current = cwd
         .and_then(|cwd| sync::repository_of(Path::new(cwd)))
@@ -332,29 +336,45 @@ fn sync_repositories(
         .filter(|root| current.as_ref().is_none_or(|found| found.root != **root))
         .map(|root| Repository { root: root.clone() })
         .collect();
+    let mut told = Vec::new();
     for repository in current.into_iter().chain(others) {
         if Instant::now() >= deadline {
-            return;
+            break;
         }
+        let trigger = Trigger::Stop { deadline };
+        let (report, sent) = sync::sync(connection, context.dirs, &repository, trigger);
+        let is_marked = marked.contains(&repository.root);
         let root = repository.root.display();
-        let lines = match sync::sync(connection, context.dirs, &repository, Some(deadline)) {
-            Ok(report) => report.warnings,
-            Err(SendError::NoProject(_)) if marked.contains(&repository.root) => vec![format!(
+        told.extend(report.warnings);
+        if is_marked {
+            let skipped = report.skipped.iter();
+            told.extend(skipped.map(|(file, reason)| format!("{file}: {reason}")));
+        }
+        match sent {
+            Err(SendError::NoProject(_)) if is_marked => told.push(format!(
                 "no project for {root}; run dedo sync there once it has one"
-            )],
-            Err(SendError::NoProject(_)) => Vec::new(),
-            Err(SendError::Offline(reason)) => vec![format!("cannot sync {root}: {reason}")],
-        };
-        for line in lines {
-            let _ = writeln!(warnings, "dedo hook: {line}");
+            )),
+            Err(SendError::Offline(reason)) => {
+                let _ = writeln!(errors, "dedo hook: cannot sync {root}: {reason}");
+            }
+            Ok(()) | Err(SendError::NoProject(_)) => {}
         }
     }
+    told
+}
+
+fn needs_handoff(connection: &Connection, session: &str) -> Result<bool, ClientError> {
+    let handoff: Handoff = connection
+        .client
+        .get(&["api", "v1", "session", session, "handoff"], &[])?
+        .json()?;
+    Ok(handoff.needs_handoff)
 }
 
 pub fn stop(
     text: &str,
     context: &Context,
-    warnings: &mut dyn Write,
+    errors: &mut dyn Write,
 ) -> anyhow::Result<Option<String>> {
     let input = parse(text)?;
     if input.stop_hook_active {
@@ -364,23 +384,23 @@ pub fn stop(
     let Some(connection) = Connection::open(context.dirs, &context.store, TIMEOUT)? else {
         return Ok(None);
     };
-    sync_repositories(
-        &connection,
-        input.cwd.as_deref(),
-        context,
-        deadline,
-        warnings,
-    );
-    let handoff: Handoff = connection
-        .client
-        .get(&["api", "v1", "session", &input.session_id, "handoff"], &[])?
-        .json()?;
-    if !handoff.needs_handoff {
+    let cwd = input.cwd.as_deref();
+    let told = sync_repositories(&connection, cwd, context, deadline, errors);
+    let blocked = needs_handoff(&connection, &input.session_id).unwrap_or_else(|error| {
+        let _ = writeln!(errors, "dedo hook: {error}");
+        false
+    });
+    if !blocked && told.is_empty() {
         return Ok(None);
     }
-    encode(&Block {
-        decision: "block",
-        reason: HANDOFF_REASON,
+    let lines: Vec<String> = told
+        .iter()
+        .map(|line| format!("dedoduro: {line}"))
+        .collect();
+    encode(&Stopping {
+        decision: blocked.then_some("block"),
+        reason: blocked.then_some(HANDOFF_REASON),
+        system_message: (!lines.is_empty()).then(|| lines.join("\n")),
     })
     .map(Some)
 }

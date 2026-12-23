@@ -1,13 +1,15 @@
+#[path = "support/repository.rs"]
+mod repository;
 mod support;
 
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use repository::{fixture, refused_server, repository};
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::net::TcpListener;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -19,15 +21,6 @@ use tokio::runtime::Runtime;
 const REMOTE: &str = "git@example.test:org/app.git";
 const PLANS: &str = "docs/superpowers/plans/";
 const BATCH_BYTES: usize = 4 * 1024 * 1024;
-
-fn repository(root: &Path, remote: &str) {
-    fs::create_dir_all(root.join(".git")).unwrap();
-    fs::write(
-        root.join(".git/config"),
-        format!("[remote \"origin\"]\n\turl = {remote}\n"),
-    )
-    .unwrap();
-}
 
 fn write(root: &Path, file: &str, body: impl AsRef<[u8]>) -> PathBuf {
     let path = root.join(file);
@@ -102,25 +95,27 @@ fn manifest_files(sandbox: &Sandbox) -> Vec<String> {
         .collect()
 }
 
-fn fixture(name: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(format!("{name}-input.jsonl"));
-    let text = fs::read_to_string(path).unwrap();
-    serde_json::from_str(text.lines().next().unwrap()).unwrap()
-}
-
 fn stop(sandbox: &Sandbox, cwd: &Path) -> Outcome {
-    let mut input = fixture("stop");
+    let mut input = fixture("stop", Some(false));
     input["cwd"] = json!(cwd.to_str().unwrap());
-    input["stop_hook_active"] = json!(false);
     let outcome = sandbox.run(&["hook", "claude-code", "stop"], &input.to_string());
     assert_eq!(outcome.code, 0, "{}", outcome.stderr);
     outcome
 }
 
+fn told(outcome: &Outcome) -> String {
+    if outcome.stdout.is_empty() {
+        return String::new();
+    }
+    let value: Value = serde_json::from_str(&outcome.stdout).unwrap();
+    value["systemMessage"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
 fn edited(sandbox: &Sandbox, file: &Path) -> Outcome {
-    let mut input = fixture("post-tool-use");
+    let mut input = fixture("post-tool-use", None);
     input["cwd"] = json!(sandbox.cwd.to_str().unwrap());
     input["tool_input"]["file_path"] = json!(file.to_str().unwrap());
     let outcome = sandbox.run(
@@ -142,11 +137,6 @@ fn counts(added: u32, updated: u32, unchanged: u32, moved: u32, obsolete: u32) -
     format!(
         "{added} added, {updated} updated, {unchanged} unchanged, {moved} moved, {obsolete} obsolete, 0 frozen\n"
     )
-}
-
-fn refused_server() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    format!("http://{}", listener.local_addr().unwrap())
 }
 
 enum Answer {
@@ -230,6 +220,15 @@ impl Fake {
         sandbox
     }
 
+    fn keeping(&self) -> Vec<bool> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|body| body["keep_existing"] == true)
+            .collect()
+    }
+
     fn batches(&self) -> Vec<Vec<Value>> {
         self.requests
             .lock()
@@ -238,6 +237,348 @@ impl Fake {
             .map(|body| body["changes"].as_array().unwrap().clone())
             .collect()
     }
+}
+
+fn clone_of(sandbox: &Sandbox, name: &str) -> PathBuf {
+    let clone = sandbox.dirs.home.join(name);
+    repository(&clone, REMOTE);
+    clone
+}
+
+fn linked_worktree(sandbox: &Sandbox, name: &str, gitdir: &str) -> PathBuf {
+    let gitdir = sandbox.cwd.join(".git").join(gitdir);
+    fs::create_dir_all(&gitdir).unwrap();
+    if gitdir.parent().unwrap().ends_with("worktrees") {
+        fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+    }
+    let tree = sandbox.dirs.home.join(name);
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
+    tree
+}
+
+#[test]
+fn second_clone_keeps_the_newer_document_until_its_file_changes() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    plan(&sandbox.cwd, "a.md", "# newer");
+    stop(&sandbox, &sandbox.cwd);
+    let clone = clone_of(&sandbox, "clone");
+    plan(&clone, "a.md", "# older");
+    plan(&clone, "b.md", "# only here");
+
+    let first = stop(&sandbox, &clone);
+    let second = stop(&sandbox, &clone);
+
+    assert_eq!(
+        told(&first),
+        format!(
+            "dedoduro: {PLANS}a.md: the diary has another version; run dedo sync to send this one"
+        )
+    );
+    assert_eq!(second.stdout, "");
+    assert_eq!(document(&server, "a.md")["body"], "# newer");
+    assert_eq!(document(&server, "b.md")["body"], "# only here");
+    assert!(pending(&sandbox).is_empty());
+
+    plan(&clone, "a.md", "# edited in the clone");
+    stop(&sandbox, &clone);
+
+    assert_eq!(document(&server, "a.md")["body"], "# edited in the clone");
+}
+
+#[test]
+fn sync_command_sends_a_held_file() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    plan(&sandbox.cwd, "a.md", "# newer");
+    stop(&sandbox, &sandbox.cwd);
+    let clone = clone_of(&sandbox, "clone");
+    plan(&clone, "a.md", "# older");
+    stop(&sandbox, &clone);
+
+    let output = sandbox.run(&["sync", clone.to_str().unwrap()], "");
+
+    assert_eq!(output.stdout, counts(0, 1, 0, 0, 0), "{}", output.stderr);
+    assert_eq!(document(&server, "a.md")["body"], "# older");
+}
+
+#[test]
+fn first_sync_cut_off_still_keeps_existing_documents_on_the_next_stop() {
+    let fake = fake(|index, body| match index {
+        0 | 1 => accepted(body),
+        2 => Answer::Reply(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"message": "broken"}),
+        ),
+        _ => accepted(body),
+    });
+    let sandbox = fake.sandbox();
+    for index in 0..101 {
+        plan(&sandbox.cwd, &format!("m-{index:03}.md"), "# small");
+    }
+
+    stop(&sandbox, &sandbox.cwd);
+    stop(&sandbox, &sandbox.cwd);
+    plan(&sandbox.cwd, "late.md", "# late");
+    stop(&sandbox, &sandbox.cwd);
+
+    assert_eq!(fake.keeping(), [false, true, true, true, false]);
+}
+
+#[test]
+fn linked_worktree_adds_new_files_and_marks_nothing_obsolete() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    let tree = linked_worktree(&sandbox, "tree", "worktrees/tree");
+    let file = plan(&tree, "a.md", "# A");
+    stop(&sandbox, &tree);
+    fs::remove_file(file).unwrap();
+    plan(&tree, "b.md", "# B");
+
+    stop(&sandbox, &tree);
+
+    assert_eq!(names(&server), ["a.md", "b.md"]);
+}
+
+#[test]
+fn submodule_marks_a_removed_file_obsolete() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    let module = linked_worktree(&sandbox, "module", "modules/module");
+    fs::write(
+        sandbox.cwd.join(".git/modules/module/config"),
+        format!("[remote \"origin\"]\n\turl = {REMOTE}\n"),
+    )
+    .unwrap();
+    let file = plan(&module, "a.md", "# A");
+    stop(&sandbox, &module);
+    fs::remove_file(file).unwrap();
+
+    stop(&sandbox, &module);
+
+    assert!(names(&server).is_empty());
+}
+
+fn frozen_then_broken(body: &Value, index: usize) -> Answer {
+    match index {
+        0 => accepted(body),
+        1 => {
+            let outcomes: Vec<Value> = body["changes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|change| {
+                    json!({"path": change["path"], "name": change["name"], "record": null, "result": "frozen", "redacted": []})
+                })
+                .collect();
+            Answer::Reply(StatusCode::OK, json!({"outcomes": outcomes}))
+        }
+        _ => Answer::Reply(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"message": "broken"}),
+        ),
+    }
+}
+
+#[test]
+fn stop_tells_what_was_confirmed_when_a_later_batch_fails() {
+    let fake = fake(|index, body| frozen_then_broken(body, index));
+    let sandbox = fake.sandbox();
+    for index in 0..101 {
+        plan(&sandbox.cwd, &format!("m-{index:03}.md"), "# small");
+    }
+
+    let outcome = stop(&sandbox, &sandbox.cwd);
+
+    let value: Value = serde_json::from_str(&outcome.stdout).unwrap();
+    assert_eq!(value["decision"], "block");
+    let message = told(&outcome);
+    assert_eq!(message.lines().count(), 100, "{message}");
+    assert!(
+        outcome.stderr.contains("cannot sync") && outcome.stderr.contains("broken"),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
+fn sync_command_prints_what_was_confirmed_when_a_later_batch_fails() {
+    let fake = fake(|index, body| frozen_then_broken(body, index));
+    let sandbox = fake.sandbox();
+    for index in 0..101 {
+        plan(&sandbox.cwd, &format!("m-{index:03}.md"), "# small");
+    }
+
+    let outcome = sandbox.run(&["sync"], "");
+
+    assert_eq!(outcome.code, 1);
+    assert!(
+        outcome
+            .stdout
+            .starts_with("0 added, 0 updated, 0 unchanged, 0 moved, 0 obsolete, 100 frozen\n"),
+        "{}",
+        outcome.stdout
+    );
+    assert!(outcome.stderr.contains("broken"), "{}", outcome.stderr);
+}
+
+#[test]
+fn file_rewritten_during_its_send_is_sent_again() {
+    let target = Arc::new(Mutex::new(None::<PathBuf>));
+    let during = target.clone();
+    let fake = fake(move |index, body| {
+        if index == 1 {
+            let file = during.lock().unwrap().clone().unwrap();
+            fs::write(file, "# rewritten").unwrap();
+        }
+        accepted(body)
+    });
+    let sandbox = fake.sandbox();
+    let file = plan(&sandbox.cwd, "a.md", "# first");
+    *target.lock().unwrap() = Some(file);
+
+    stop(&sandbox, &sandbox.cwd);
+
+    assert_eq!(pending(&sandbox), [sandbox.cwd.to_str().unwrap()]);
+
+    stop(&sandbox, &sandbox.cwd);
+
+    let batches = fake.batches();
+    assert_eq!(batches.last().unwrap()[0]["body"], "# rewritten");
+    assert!(pending(&sandbox).is_empty());
+}
+
+fn held_lock(sandbox: &Sandbox) -> File {
+    let lock = File::create(sandbox.dirs.state.join("sync/pending.lock")).unwrap();
+    lock.lock().unwrap();
+    lock
+}
+
+#[test]
+fn stop_leaves_a_repository_pending_while_the_list_is_locked() {
+    let fake = fake(|_, body| accepted(body));
+    let sandbox = fake.sandbox();
+    let file = plan(&sandbox.cwd, "a.md", "# A");
+    edited(&sandbox, &file);
+    let lock = held_lock(&sandbox);
+
+    let outcome = stop(&sandbox, &sandbox.cwd);
+
+    drop(lock);
+    assert_eq!(pending(&sandbox), [sandbox.cwd.to_str().unwrap()]);
+    let message = told(&outcome);
+    assert!(
+        message.contains("cannot update the pending list"),
+        "{message}"
+    );
+}
+
+#[test]
+fn repository_without_project_stays_pending_while_the_list_is_locked() {
+    let fake = fake(|_, _| {
+        Answer::Reply(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"message": "no project"}),
+        )
+    });
+    let sandbox = fake.sandbox();
+    let file = plan(&sandbox.cwd, "a.md", "# A");
+    edited(&sandbox, &file);
+    let lock = held_lock(&sandbox);
+
+    let outcome = stop(&sandbox, &sandbox.cwd);
+
+    drop(lock);
+    assert_eq!(pending(&sandbox), [sandbox.cwd.to_str().unwrap()]);
+    let message = told(&outcome);
+    assert!(
+        message.contains("no project for") && message.contains("cannot update the pending list"),
+        "{message}"
+    );
+}
+
+#[test]
+fn stop_gives_up_on_a_server_that_does_not_accept_connections() {
+    let runtime = Runtime::new().unwrap();
+    let (_listener, _queued, url) = runtime.block_on(async {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(0).unwrap();
+        let address = listener.local_addr().unwrap();
+        let queued = tokio::net::TcpStream::connect(address).await.unwrap();
+        (listener, queued, format!("http://{address}"))
+    });
+    let sandbox = Sandbox::logged_in(&url, "ddr_token");
+    repository(&sandbox.cwd, REMOTE);
+    plan(&sandbox.cwd, "a.md", "# A");
+
+    let started = Instant::now();
+    let outcome = stop(&sandbox, &sandbox.cwd);
+
+    assert!(started.elapsed() < Duration::from_millis(5500));
+    assert_eq!(outcome.stdout, "");
+    assert_eq!(pending(&sandbox), [sandbox.cwd.to_str().unwrap()]);
+}
+
+#[test]
+fn unreadable_folder_keeps_a_marked_repository_pending() {
+    let fake = fake(|_, body| accepted(body));
+    let sandbox = fake.sandbox();
+    let spec = write(&sandbox.cwd, "docs/superpowers/specs/b.md", "# B");
+    edited(&sandbox, &spec);
+    let specs = spec.parent().unwrap();
+    fs::set_permissions(specs, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let outcome = stop(&sandbox, &sandbox.cwd);
+
+    fs::set_permissions(specs, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(pending(&sandbox), [sandbox.cwd.to_str().unwrap()]);
+    assert_eq!(
+        told(&outcome),
+        "dedoduro: docs/superpowers/specs: cannot be read"
+    );
+}
+
+#[test]
+fn stop_tells_which_files_of_a_marked_repository_were_skipped() {
+    let fake = fake(|_, body| accepted(body));
+    let sandbox = fake.sandbox();
+    let file = write(&sandbox.cwd, &format!("{PLANS}latin.md"), [0xff]);
+
+    let unmarked = stop(&sandbox, &sandbox.cwd);
+    edited(&sandbox, &file);
+    let marked = stop(&sandbox, &sandbox.cwd);
+
+    assert_eq!(told(&unmarked), "");
+    assert_eq!(
+        told(&marked),
+        format!("dedoduro: {PLANS}latin.md: not utf-8")
+    );
+    assert!(pending(&sandbox).is_empty());
+}
+
+#[test]
+fn sync_command_reports_a_linked_folder() {
+    let sandbox = Sandbox::logged_in(&refused_server(), "ddr_token");
+    repository(&sandbox.cwd, REMOTE);
+    fs::create_dir_all(sandbox.cwd.join("docs")).unwrap();
+    symlink(&sandbox.dirs.home, sandbox.cwd.join("docs/superpowers")).unwrap();
+
+    let outcome = sandbox.run(&["sync"], "");
+
+    assert_eq!(outcome.code, 1);
+    assert!(
+        outcome
+            .stderr
+            .contains("docs/superpowers is a symbolic link"),
+        "{}",
+        outcome.stderr
+    );
 }
 
 #[test]
@@ -412,14 +753,11 @@ fn frozen_document_is_not_retried() {
     let first = stop(&sandbox, &sandbox.cwd);
     let second = stop(&sandbox, &sandbox.cwd);
 
-    assert!(
-        first.stderr.contains(&format!(
-            "{PLANS}a.md: the diary's copy is frozen; this change was not saved"
-        )),
-        "{}",
-        first.stderr
+    assert_eq!(
+        told(&first),
+        format!("dedoduro: {PLANS}a.md: the diary's copy is frozen; this change was not saved")
     );
-    assert_eq!(second.stderr, "");
+    assert_eq!(second.stdout, "");
     assert!(pending(&sandbox).is_empty());
     assert_eq!(document(&server, "a.md")["body"], "# A");
 }
@@ -437,11 +775,11 @@ fn repository_without_project_is_dropped_from_pending() {
     let marked = stop(&sandbox, &sandbox.cwd);
     let command = sandbox.run(&["sync"], "");
 
-    assert_eq!(unmarked.stderr, "");
+    assert_eq!(unmarked.stdout, "");
     assert_eq!(
-        marked.stderr,
+        told(&marked),
         format!(
-            "dedo hook: no project for {}; run dedo sync there once it has one\n",
+            "dedoduro: no project for {}; run dedo sync there once it has one",
             sandbox.cwd.display()
         )
     );
@@ -544,12 +882,12 @@ fn refused_file_is_reported_and_does_not_stay_pending() {
 
     let outcome = stop(&sandbox, &sandbox.cwd);
 
+    let message = told(&outcome);
     assert!(
-        outcome.stderr.contains(&format!("{PLANS}.hidden.md: ")),
-        "{}",
-        outcome.stderr
+        message.contains(&format!("{PLANS}.hidden.md: ")),
+        "{message}"
     );
-    assert!(!outcome.stderr.contains("secret words"));
+    assert!(!message.contains("secret words"));
     assert!(pending(&sandbox).is_empty());
     assert!(manifest_files(&sandbox).is_empty());
     assert!(names(&server).is_empty());

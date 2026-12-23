@@ -1,10 +1,12 @@
+#[path = "support/repository.rs"]
+mod repository;
 mod support;
 
 use dedoduro_cli::{StoreError, Token, TokenStore};
+use repository::{fixture, refused_server, repository};
 use serde_json::{Value, json};
 use std::fs;
 use std::net::TcpListener;
-use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
@@ -12,21 +14,6 @@ use std::time::{Duration, Instant};
 use support::{Sandbox, Server, server};
 
 const HANDOFF_REASON: &str = "Write the dedoduro handoff: edit(id: \"current\") with what was done, where you stopped and the next step.";
-
-fn fixture(name: &str, stop_hook_active: Option<bool>) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(format!("{name}-input.jsonl"));
-    fs::read_to_string(path)
-        .unwrap()
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .find(|input| {
-            stop_hook_active.is_none_or(|wanted| input["stop_hook_active"] == json!(wanted))
-        })
-        .unwrap()
-}
 
 fn hook(sandbox: &Sandbox, event: &str, input: &Value) -> support::Outcome {
     sandbox.run(&["hook", "claude-code", event], &input.to_string())
@@ -46,17 +33,6 @@ fn context_of(outcome: &support::Outcome) -> String {
         .to_owned()
 }
 
-fn repository(root: &Path, remote: &str) {
-    fs::create_dir_all(root.join(".git")).unwrap();
-    fs::write(
-        root.join(".git/config"),
-        format!(
-            "[core]\n\tbare = false\n[remote \"upstream\"]\n\turl = git@example.test:other/app.git\n[remote \"origin\"]\n\turl = {remote}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
-        ),
-    )
-    .unwrap();
-}
-
 fn silent_server() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -68,11 +44,6 @@ fn silent_server() -> String {
 
 fn panel_cache(sandbox: &Sandbox) -> PathBuf {
     sandbox.dirs.cache.join("panel")
-}
-
-fn refused_server() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    format!("http://{}", listener.local_addr().unwrap())
 }
 
 fn session_start_input(sandbox: &Sandbox, session: &str) -> Value {

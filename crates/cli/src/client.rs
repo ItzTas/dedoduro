@@ -108,6 +108,7 @@ impl Client {
     pub fn new(server: &str, token: Token, timeout: Duration) -> Result<Self, ClientError> {
         let base = Url::parse(server).map_err(|_| ClientError::BadServer(server.to_owned()))?;
         let http = Http::builder()
+            .connect_timeout(timeout)
             .timeout(timeout)
             .build()
             .map_err(ClientError::Unreachable)?;

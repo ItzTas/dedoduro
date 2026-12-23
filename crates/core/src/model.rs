@@ -212,7 +212,6 @@ pub struct ErrorMatch {
 
 pub const MAX_SYNC_CHANGES: usize = 100;
 pub const MAX_SYNC_FILE_BYTES: usize = 1024 * 1024;
-pub const MAX_SYNC_BATCH_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "change", rename_all = "snake_case")]

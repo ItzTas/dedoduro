@@ -56,16 +56,20 @@ pub fn git_remote(cwd: &Path) -> Option<String> {
     origin_url(&config).map(|url| without_credentials(&url))
 }
 
-fn config_path(dot_git: &Path) -> Option<PathBuf> {
-    if dot_git.is_dir() {
-        return Some(dot_git.join("config"));
-    }
+pub fn gitdir(dot_git: &Path) -> Option<PathBuf> {
     let pointer = fs::read_to_string(dot_git).ok()?;
     let target = pointer
         .lines()
         .find_map(|line| line.strip_prefix("gitdir:"))?
         .trim();
-    let gitdir = dot_git.parent()?.join(target);
+    Some(dot_git.parent()?.join(target))
+}
+
+fn config_path(dot_git: &Path) -> Option<PathBuf> {
+    if dot_git.is_dir() {
+        return Some(dot_git.join("config"));
+    }
+    let gitdir = gitdir(dot_git)?;
     let Ok(common) = fs::read_to_string(gitdir.join("commondir")) else {
         return Some(gitdir.join("config"));
     };
