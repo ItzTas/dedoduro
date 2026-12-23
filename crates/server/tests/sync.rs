@@ -107,30 +107,28 @@ async fn sync_route_round_trip() {
 }
 
 #[tokio::test]
-async fn sync_route_keeps_existing_documents_when_asked() {
+async fn sync_route_keeps_existing_documents_change_by_change() {
     let Some(server) = server().await else {
         return;
     };
     let (authorization, _) = diary(&server).await;
-    let batch = |body: &str, keep_existing: bool| json!({"changes": [present("a.md", body)], "keep_existing": keep_existing, "git_remote": REMOTE});
-    post(
-        &server,
-        &authorization,
-        "/api/v1/sync",
-        batch("newer", false),
-    )
-    .await;
+    let batch = |changes: Value| json!({"changes": changes, "git_remote": REMOTE});
+    let newer = json!([present("a.md", "newer"), present("b.md", "old")]);
+    post(&server, &authorization, "/api/v1/sync", batch(newer)).await;
+    let mut older = present("a.md", "older");
+    older["keep_existing"] = json!(true);
 
     let answer = post(
         &server,
         &authorization,
         "/api/v1/sync",
-        batch("older", true),
+        batch(json!([older, present("b.md", "new")])),
     )
     .await;
 
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(json(&answer)["outcomes"][0]["result"], json!("kept"));
+    assert_eq!(json(&answer)["outcomes"][1]["result"], json!("updated"));
 }
 
 #[tokio::test]

@@ -83,6 +83,16 @@ fn present(path: &str, name: &str, body: &str) -> FileChange {
         path: path.to_string(),
         name: name.to_string(),
         body: body.to_string(),
+        keep_existing: false,
+    }
+}
+
+fn keeping(name: &str, body: &str) -> FileChange {
+    FileChange::Present {
+        path: PLANS.to_string(),
+        name: name.to_string(),
+        body: body.to_string(),
+        keep_existing: true,
     }
 }
 
@@ -95,23 +105,9 @@ fn deleted(path: &str, name: &str) -> FileChange {
 
 async fn sync(store: &Store, changes: Vec<FileChange>) -> Vec<SyncOutcome> {
     store
-        .sync_documents(
-            &ctx(),
-            SyncBatch {
-                changes,
-                keep_existing: false,
-            },
-        )
+        .sync_documents(&ctx(), SyncBatch { changes })
         .await
         .unwrap()
-}
-
-async fn keeping(store: &Store, changes: Vec<FileChange>) -> Vec<SyncOutcome> {
-    let batch = SyncBatch {
-        changes,
-        keep_existing: true,
-    };
-    store.sync_documents(&ctx(), batch).await.unwrap()
 }
 
 async fn one(store: &Store, change: FileChange) -> SyncOutcome {
@@ -424,14 +420,14 @@ async fn keeping_existing_documents_writes_only_what_is_new() {
         .await
         .unwrap();
 
-    let outcomes = keeping(
+    let outcomes = sync(
         &store,
         vec![
-            present(PLANS, "a.md", "older"),
-            present(PLANS, "s.md", secret),
-            present(PLANS, "o.md", "body"),
-            present(PLANS, "f.md", "other"),
-            present(PLANS, "n.md", "new"),
+            keeping("a.md", "older"),
+            keeping("s.md", secret),
+            keeping("o.md", "body"),
+            keeping("f.md", "other"),
+            keeping("n.md", "new"),
         ],
     )
     .await;
@@ -450,6 +446,29 @@ async fn keeping_existing_documents_writes_only_what_is_new() {
     assert_eq!(store.get(current).await.unwrap().version.body, "newer");
     assert_eq!(version_count(&store, current).await, 1);
     assert_eq!(status_of(&store, gone).await.as_deref(), Some("obsolete"));
+}
+
+#[tokio::test]
+async fn keeping_one_change_of_a_batch_leaves_the_others_to_be_written() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    sync(
+        &store,
+        vec![
+            present(PLANS, "a.md", "newer"),
+            present(PLANS, "b.md", "old"),
+        ],
+    )
+    .await;
+
+    let outcomes = sync(
+        &store,
+        vec![keeping("a.md", "older"), present(PLANS, "b.md", "new")],
+    )
+    .await;
+
+    assert_eq!(results(&outcomes), [SyncResult::Kept, SyncResult::Updated]);
 }
 
 #[tokio::test]
@@ -630,7 +649,6 @@ async fn unknown_repository_is_no_project() {
         ..ctx()
     };
     let batch = SyncBatch {
-        keep_existing: false,
         changes: vec![present(PLANS, "a.md", "body")],
     };
 

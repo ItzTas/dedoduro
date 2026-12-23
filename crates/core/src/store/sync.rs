@@ -40,6 +40,7 @@ struct Entry {
     path: String,
     name: String,
     body: Option<String>,
+    keep_existing: bool,
     place: Result<Place, String>,
 }
 
@@ -66,7 +67,6 @@ impl Store {
         batch: SyncBatch,
     ) -> Result<Vec<SyncOutcome>, CoreError> {
         let shelf = self.shelf(ctx).await?;
-        let keep_existing = batch.keep_existing;
         let entries: Vec<Entry> = batch
             .changes
             .into_iter()
@@ -81,7 +81,7 @@ impl Store {
                 continue;
             }
             let applied = self
-                .apply(ctx, &shelf, &entries, index, &mut settled, keep_existing)
+                .apply(ctx, &shelf, &entries, index, &mut settled)
                 .await
                 .or_else(refused)?;
             settled[index] = true;
@@ -173,7 +173,6 @@ impl Store {
         entries: &[Entry],
         index: usize,
         settled: &mut [bool],
-        keep_existing: bool,
     ) -> Result<Applied, CoreError> {
         let entry = &entries[index];
         let place = match &entry.place {
@@ -187,7 +186,7 @@ impl Store {
             return self.remove(ctx, shelf, place).await;
         };
         if let Some(document) = self.document_at(shelf, place).await? {
-            if keep_existing && differs(shelf, &document, body) {
+            if entry.keep_existing && differs(shelf, &document, body) {
                 return Ok(Applied::untouched(Some(document.id), SyncResult::Kept));
             }
             return self.rewrite(ctx, document, body).await;
@@ -372,9 +371,14 @@ fn repository_of(ctx: &CallContext) -> Option<String> {
 }
 
 fn entry(prefix: &str, change: FileChange) -> Entry {
-    let (path, name, body) = match change {
-        FileChange::Present { path, name, body } => (path, name, Some(body)),
-        FileChange::Deleted { path, name } => (path, name, None),
+    let (path, name, body, keep_existing) = match change {
+        FileChange::Present {
+            path,
+            name,
+            body,
+            keep_existing,
+        } => (path, name, Some(body), keep_existing),
+        FileChange::Deleted { path, name } => (path, name, None, false),
     };
     let place = if body.as_deref().is_some_and(|body| body.contains('\0')) {
         Err("the content has a NUL character".to_string())
@@ -385,6 +389,7 @@ fn entry(prefix: &str, change: FileChange) -> Entry {
         path,
         name,
         body,
+        keep_existing,
         place,
     }
 }

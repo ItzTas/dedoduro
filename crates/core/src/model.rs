@@ -220,6 +220,8 @@ pub enum FileChange {
         path: String,
         name: String,
         body: String,
+        #[serde(default)]
+        keep_existing: bool,
     },
     Deleted {
         path: String,
@@ -230,8 +232,6 @@ pub enum FileChange {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SyncBatch {
     pub changes: Vec<FileChange>,
-    #[serde(default)]
-    pub keep_existing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
