@@ -142,6 +142,33 @@ fn counts(added: u32, updated: u32, unchanged: u32, moved: u32, obsolete: u32) -
 enum Answer {
     Reply(StatusCode, Value),
     Hang,
+    Forward {
+        url: String,
+        token: String,
+        body: Value,
+    },
+}
+
+fn forwarded(url: &str, token: &str, body: &Value) -> Answer {
+    Answer::Forward {
+        url: format!("{url}/api/v1/sync"),
+        token: token.to_owned(),
+        body: body.clone(),
+    }
+}
+
+fn relay(url: String, token: String, body: Value) -> (StatusCode, Value) {
+    let answer = reqwest::blocking::Client::new()
+        .post(url)
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .unwrap();
+    let status = StatusCode::from_u16(answer.status().as_u16()).unwrap();
+    (
+        status,
+        serde_json::from_str(&answer.text().unwrap()).unwrap(),
+    )
 }
 
 type Answering = dyn Fn(usize, &Value) -> Answer + Send + Sync;
@@ -170,6 +197,11 @@ async fn synced(
     match (state.answer)(index, &body) {
         Answer::Reply(status, value) => (status, Json(value)),
         Answer::Hang => std::future::pending().await,
+        Answer::Forward { url, token, body } => {
+            let relayed = tokio::task::spawn_blocking(move || relay(url, token, body));
+            let (status, value) = relayed.await.unwrap();
+            (status, Json(value))
+        }
     }
 }
 
@@ -218,15 +250,6 @@ impl Fake {
         let sandbox = Sandbox::logged_in(&self.url, "ddr_token");
         repository(&sandbox.cwd, REMOTE);
         sandbox
-    }
-
-    fn keeping(&self) -> Vec<bool> {
-        self.requests
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|body| body["keep_existing"] == true)
-            .collect()
     }
 
     fn batches(&self) -> Vec<Vec<Value>> {
@@ -303,29 +326,6 @@ fn sync_command_sends_a_held_file() {
 
     assert_eq!(output.stdout, counts(0, 1, 0, 0, 0), "{}", output.stderr);
     assert_eq!(document(&server, "a.md")["body"], "# older");
-}
-
-#[test]
-fn first_sync_cut_off_still_keeps_existing_documents_on_the_next_stop() {
-    let fake = fake(|index, body| match index {
-        0 | 1 => accepted(body),
-        2 => Answer::Reply(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({"message": "broken"}),
-        ),
-        _ => accepted(body),
-    });
-    let sandbox = fake.sandbox();
-    for index in 0..101 {
-        plan(&sandbox.cwd, &format!("m-{index:03}.md"), "# small");
-    }
-
-    stop(&sandbox, &sandbox.cwd);
-    stop(&sandbox, &sandbox.cwd);
-    plan(&sandbox.cwd, "late.md", "# late");
-    stop(&sandbox, &sandbox.cwd);
-
-    assert_eq!(fake.keeping(), [false, true, true, true, false]);
 }
 
 #[test]
@@ -578,6 +578,210 @@ fn sync_command_reports_a_linked_folder() {
             .contains("docs/superpowers is a symbolic link"),
         "{}",
         outcome.stderr
+    );
+}
+
+fn manifest_of(sandbox: &Sandbox, root: &Path) -> Value {
+    fs::read_dir(sandbox.dirs.state.join("sync"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension() == Some(OsStr::new("json")))
+        .filter_map(|path| serde_json::from_str::<Value>(&fs::read_to_string(path).unwrap()).ok())
+        .find(|manifest| manifest["root"] == root.to_str().unwrap())
+        .unwrap()
+}
+
+fn kept(file: &str) -> String {
+    format!(
+        "dedoduro: {PLANS}{file}: the diary has another version; run dedo sync to send this one"
+    )
+}
+
+#[test]
+fn interrupted_first_sync_sends_edits_and_keeps_the_text_of_unsent_files() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    let padding = "\u{1}".repeat(400_000);
+    let newer = format!("# newer{padding}");
+    plan(&sandbox.cwd, "a.md", &newer);
+    plan(&sandbox.cwd, "b.md", &newer);
+    sync(&sandbox);
+    let clone = clone_of(&sandbox, "clone");
+    plan(&clone, "a.md", &newer);
+    plan(&clone, "b.md", &format!("# older{padding}"));
+    let (url, token) = (server.url.clone(), server.token.clone());
+    let flaky = fake(move |index, body| match index {
+        2 => Answer::Reply(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"message": "broken"}),
+        ),
+        _ => forwarded(&url, &token, body),
+    });
+    sandbox.configure(&flaky.url, &server.token, "");
+    stop(&sandbox, &clone);
+    plan(&clone, "a.md", "# edited in the clone");
+
+    let outcome = stop(&sandbox, &clone);
+
+    assert_eq!(told(&outcome).lines().last(), Some(kept("b.md").as_str()));
+    assert_eq!(told(&outcome).matches("a.md").count(), 0);
+    assert_eq!(document(&server, "a.md")["body"], "# edited in the clone");
+    assert_eq!(document(&server, "b.md")["body"], newer);
+}
+
+#[test]
+fn older_file_appearing_in_a_synced_folder_is_kept() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    plan(&sandbox.cwd, "a.md", "# newer");
+    stop(&sandbox, &sandbox.cwd);
+    let clone = clone_of(&sandbox, "clone");
+    plan(&clone, "b.md", "# B");
+    stop(&sandbox, &clone);
+    plan(&clone, "a.md", "# older");
+
+    let first = stop(&sandbox, &clone);
+    let second = stop(&sandbox, &clone);
+
+    assert_eq!(told(&first), kept("a.md"));
+    assert_eq!(second.stdout, "");
+    assert_eq!(document(&server, "a.md")["body"], "# newer");
+}
+
+#[test]
+fn recreated_file_makes_its_document_current_again() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    let same = plan(&sandbox.cwd, "a.md", "# A");
+    let other = plan(&sandbox.cwd, "b.md", "# B");
+    plan(&sandbox.cwd, "c.md", "# C");
+    stop(&sandbox, &sandbox.cwd);
+    fs::remove_file(same).unwrap();
+    fs::remove_file(other).unwrap();
+    stop(&sandbox, &sandbox.cwd);
+    assert_eq!(names(&server), ["c.md"]);
+    plan(&sandbox.cwd, "a.md", "# A");
+    plan(&sandbox.cwd, "b.md", "# B, rewritten");
+
+    let outcome = stop(&sandbox, &sandbox.cwd);
+
+    assert_eq!(outcome.stdout, "");
+    assert_eq!(names(&server), ["a.md", "b.md", "c.md"]);
+    assert_eq!(document(&server, "b.md")["body"], "# B, rewritten");
+}
+
+#[test]
+fn file_recreated_after_all_were_deleted_makes_its_document_current_again() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    let file = plan(&sandbox.cwd, "a.md", "# A");
+    stop(&sandbox, &sandbox.cwd);
+    fs::remove_file(file).unwrap();
+    stop(&sandbox, &sandbox.cwd);
+    assert!(names(&server).is_empty());
+    plan(&sandbox.cwd, "a.md", "# A, rewritten");
+
+    let outcome = stop(&sandbox, &sandbox.cwd);
+
+    assert_eq!(outcome.stdout, "");
+    assert_eq!(document(&server, "a.md")["body"], "# A, rewritten");
+}
+
+fn refusing(body: &Value) -> Answer {
+    let outcomes: Vec<Value> = body["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| {
+            json!({"path": change["path"], "name": change["name"], "record": null, "result": "refused", "reason": "not wanted", "redacted": []})
+        })
+        .collect();
+    Answer::Reply(StatusCode::OK, json!({"outcomes": outcomes}))
+}
+
+#[test]
+fn refused_file_is_posted_once_until_the_command_tries_it_again() {
+    let fake = fake(|_, body| refusing(body));
+    let sandbox = fake.sandbox();
+    plan(&sandbox.cwd, "a.md", "# A");
+
+    let first = stop(&sandbox, &sandbox.cwd);
+    let posted = fake.batches().len();
+    let second = stop(&sandbox, &sandbox.cwd);
+
+    assert!(
+        told(&first).contains("a.md: not wanted"),
+        "{}",
+        first.stdout
+    );
+    assert!(!told(&second).contains("not wanted"), "{}", second.stdout);
+    assert_eq!(fake.batches().len(), posted);
+
+    let output = sync(&sandbox);
+
+    assert!(output.contains("a.md: not wanted"), "{output}");
+    assert_eq!(fake.batches().last().unwrap()[0]["name"], "a.md");
+}
+
+#[test]
+fn held_file_that_is_deleted_sends_nothing_and_is_forgotten() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    plan(&sandbox.cwd, "a.md", "# newer");
+    stop(&sandbox, &sandbox.cwd);
+    let clone = clone_of(&sandbox, "clone");
+    let file = plan(&clone, "a.md", "# older");
+    stop(&sandbox, &clone);
+    fs::remove_file(file).unwrap();
+
+    let outcome = stop(&sandbox, &clone);
+
+    assert_eq!(outcome.stdout, "");
+    assert_eq!(manifest_of(&sandbox, &clone)["held"], json!({}));
+    assert_eq!(document(&server, "a.md")["body"], "# newer");
+}
+
+#[test]
+fn skipped_file_is_named_once_the_send_succeeds() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    let file = plan(&sandbox.cwd, "a.md", "# A");
+    write(&sandbox.cwd, &format!("{PLANS}latin.md"), [0xff]);
+    edited(&sandbox, &file);
+    sandbox.configure(&refused_server(), &server.token, "");
+
+    let offline = stop(&sandbox, &sandbox.cwd);
+    sandbox.configure(&server.url, &server.token, "");
+    let online = stop(&sandbox, &sandbox.cwd);
+    let later = stop(&sandbox, &sandbox.cwd);
+
+    assert_eq!(told(&offline), "");
+    assert_eq!(
+        told(&online),
+        format!("dedoduro: {PLANS}latin.md: not utf-8")
+    );
+    assert_eq!(told(&later), "");
+}
+
+#[test]
+fn warning_about_another_repository_names_it() {
+    let fake = fake(|_, body| accepted(body));
+    let sandbox = fake.sandbox();
+    let other = clone_of(&sandbox, "other");
+    let file = write(&other, &format!("{PLANS}latin.md"), [0xff]);
+    edited(&sandbox, &file);
+
+    let outcome = stop(&sandbox, &sandbox.cwd);
+
+    assert_eq!(
+        told(&outcome),
+        format!("dedoduro: ~/other: {PLANS}latin.md: not utf-8")
     );
 }
 

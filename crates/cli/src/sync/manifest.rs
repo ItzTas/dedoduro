@@ -3,7 +3,7 @@ use crate::atomic;
 use crate::config::Dirs;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -15,25 +15,37 @@ pub(super) struct Manifest {
     #[serde(default)]
     pub(super) held: BTreeMap<String, String>,
     #[serde(default)]
-    pub(super) seeding: bool,
+    gone: BTreeSet<String>,
 }
 
 impl Manifest {
     pub(super) fn never_synced(&self) -> bool {
-        self.files.is_empty() && self.held.is_empty()
+        self.files.is_empty() && self.held.is_empty() && self.gone.is_empty()
     }
 
-    pub(super) fn record(&mut self, file: String, hash: Option<String>) {
-        self.held.remove(&file);
-        match hash {
-            Some(hash) => self.files.insert(file, hash),
-            None => self.files.remove(&file),
-        };
+    pub(super) fn knows(&self, file: &str) -> bool {
+        self.files.contains_key(file) || self.held.contains_key(file) || self.gone.contains(file)
+    }
+
+    pub(super) fn record(&mut self, file: String, hash: String) {
+        self.forget(&file);
+        self.files.insert(file, hash);
     }
 
     pub(super) fn hold(&mut self, file: String, hash: String) {
-        self.files.remove(&file);
+        self.forget(&file);
         self.held.insert(file, hash);
+    }
+
+    pub(super) fn delete(&mut self, file: String) {
+        self.forget(&file);
+        self.gone.insert(file);
+    }
+
+    pub(super) fn forget(&mut self, file: &str) {
+        self.files.remove(file);
+        self.held.remove(file);
+        self.gone.remove(file);
     }
 }
 
@@ -57,7 +69,7 @@ pub(super) fn load(dirs: &Dirs, repository: &Repository) -> Manifest {
         root: repository.root.clone(),
         files: BTreeMap::new(),
         held: BTreeMap::new(),
-        seeding: false,
+        gone: BTreeSet::new(),
     })
 }
 

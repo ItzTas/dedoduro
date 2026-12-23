@@ -102,27 +102,26 @@ fn conclude(
     dirs: &Dirs,
     repository: &Repository,
     manifest: &Manifest,
-    report: &Report,
     deadline: Instant,
 ) -> io::Result<()> {
     pending::update(dirs, &repository.root, deadline, || {
         let rescan = scan(repository, manifest, false);
-        let unsent = report.leaves_unsent(&rescan.changes);
+        let unsent = !rescan.changes.is_empty();
         (unsent || rescan.complete).then_some(unsent)
     })
 }
 
-fn finish_first_sync(
+fn drop_held(
     dirs: &Dirs,
     repository: &Repository,
     manifest: &mut Manifest,
+    dropped: &[String],
 ) -> io::Result<()> {
-    if !manifest.seeding {
+    if dropped.is_empty() {
         return Ok(());
     }
-    manifest.seeding = false;
-    if manifest.never_synced() {
-        return Ok(());
+    for file in dropped {
+        manifest.forget(file);
     }
     manifest::save(dirs, repository, manifest)
 }
@@ -138,15 +137,18 @@ pub fn sync(
         Trigger::Stop { deadline } => (Some(deadline), true),
         Trigger::Command => (None, false),
     };
-    manifest.seeding |= from_stop && manifest.never_synced();
     let found = scan(repository, &manifest, !from_stop);
     let changed = !found.changes.is_empty();
     let mut report = Report::new(changed, found.skipped);
+    if let Err(error) = drop_held(dirs, repository, &mut manifest, &found.dropped) {
+        report
+            .warnings
+            .push(format!("cannot save the manifest: {error}"));
+    }
     let sender = Sender {
         connection,
         place: Place::of(&repository.root, &dirs.home),
         deadline,
-        keep_existing: from_stop && manifest.seeding,
     };
     let sent = send::send(
         &sender,
@@ -156,17 +158,9 @@ pub fn sync(
         &mut manifest,
         &mut report,
     );
-    if sent.is_ok()
-        && found.complete
-        && let Err(error) = finish_first_sync(dirs, repository, &mut manifest)
-    {
-        report
-            .warnings
-            .push(format!("cannot save the manifest: {error}"));
-    }
     let locked_by = deadline.unwrap_or_else(|| Instant::now() + LOCK_WAIT);
     let listed = match &sent {
-        Ok(()) => conclude(dirs, repository, &manifest, &report, locked_by),
+        Ok(()) => conclude(dirs, repository, &manifest, locked_by),
         Err(SendError::NoProject(_)) => pending::settle(dirs, &repository.root, locked_by),
         Err(SendError::Offline(_)) if changed => mark_pending(dirs, &repository.root, locked_by),
         Err(SendError::Offline(_)) => Ok(()),

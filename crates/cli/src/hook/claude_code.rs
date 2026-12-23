@@ -1,4 +1,4 @@
-use super::{PanelCache, Place, Seen, SessionFile, Sessions};
+use super::{PanelCache, Place, Seen, SessionFile, Sessions, tilde};
 use crate::Context;
 use crate::client::{ClientError, Connection};
 use crate::config::{Config, Level};
@@ -336,6 +336,9 @@ fn sync_repositories(
         .filter(|root| current.as_ref().is_none_or(|found| found.root != **root))
         .map(|root| Repository { root: root.clone() })
         .collect();
+    let session = cwd
+        .and_then(|cwd| sync::repository_of(Path::new(cwd)))
+        .map(|found| found.root);
     let mut told = Vec::new();
     for repository in current.into_iter().chain(others) {
         if Instant::now() >= deadline {
@@ -345,13 +348,13 @@ fn sync_repositories(
         let (report, sent) = sync::sync(connection, context.dirs, &repository, trigger);
         let is_marked = marked.contains(&repository.root);
         let root = repository.root.display();
-        told.extend(report.warnings);
-        if is_marked {
+        let mut lines = report.warnings;
+        if is_marked && sent.is_ok() {
             let skipped = report.skipped.iter();
-            told.extend(skipped.map(|(file, reason)| format!("{file}: {reason}")));
+            lines.extend(skipped.map(|(file, reason)| format!("{file}: {reason}")));
         }
         match sent {
-            Err(SendError::NoProject(_)) if is_marked => told.push(format!(
+            Err(SendError::NoProject(_)) if is_marked => lines.push(format!(
                 "no project for {root}; run dedo sync there once it has one"
             )),
             Err(SendError::Offline(reason)) => {
@@ -359,6 +362,12 @@ fn sync_repositories(
             }
             Ok(()) | Err(SendError::NoProject(_)) => {}
         }
+        if session.as_ref() == Some(&repository.root) {
+            told.append(&mut lines);
+            continue;
+        }
+        let folder = tilde(&repository.root.to_string_lossy(), &context.dirs.home);
+        told.extend(lines.iter().map(|line| format!("{folder}: {line}")));
     }
     told
 }

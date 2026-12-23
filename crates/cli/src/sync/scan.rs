@@ -8,13 +8,14 @@ const UNREADABLE: &str = "cannot be read";
 const LINK: &str = "a symbolic link";
 
 pub(super) struct Content {
-    pub(super) body: String,
-    pub(super) hash: String,
+    body: String,
+    hash: String,
 }
 
 pub(super) struct LocalChange {
     pub(super) file: String,
     pub(super) content: Option<Content>,
+    keep_existing: bool,
 }
 
 impl LocalChange {
@@ -27,7 +28,13 @@ impl LocalChange {
         let (path, name) = self.file.split_at(split);
         match &self.content {
             Some(content) => {
-                json!({"change": "present", "path": path, "name": name, "body": content.body})
+                json!({
+                    "change": "present",
+                    "path": path,
+                    "name": name,
+                    "body": content.body,
+                    "keep_existing": self.keep_existing,
+                })
             }
             None => json!({"change": "deleted", "path": path, "name": name}),
         }
@@ -38,12 +45,13 @@ pub(super) struct Scan {
     pub(super) changes: Vec<LocalChange>,
     pub(super) skipped: Vec<(String, &'static str)>,
     pub(super) complete: bool,
+    pub(super) dropped: Vec<String>,
 }
 
 struct Walk<'a> {
     root: &'a Path,
     manifest: &'a Manifest,
-    include_held: bool,
+    by_command: bool,
     present: Vec<PathBuf>,
     found: Scan,
 }
@@ -110,6 +118,7 @@ impl Walk<'_> {
             Ok(content) => self.found.changes.push(LocalChange {
                 file: name.to_owned(),
                 content: Some(content),
+                keep_existing: !self.by_command && !self.manifest.knows(name),
             }),
             Err(reason) => self.skip(&file, reason),
         }
@@ -117,25 +126,34 @@ impl Walk<'_> {
 
     fn settled(&self, file: &str, hash: &String) -> bool {
         self.manifest.files.get(file) == Some(hash)
-            || (!self.include_held && self.manifest.held.get(file) == Some(hash))
+            || (!self.by_command && self.manifest.held.get(file) == Some(hash))
+    }
+
+    fn missing(&self, file: &str) -> bool {
+        !self
+            .present
+            .iter()
+            .any(|present| Path::new(file).starts_with(present))
     }
 
     fn deletions(&mut self) {
-        let gone = self
+        let deleted = self
             .manifest
             .files
             .keys()
-            .filter(|file| {
-                !self
-                    .present
-                    .iter()
-                    .any(|present| Path::new(file).starts_with(present))
-            })
+            .filter(|file| self.missing(file))
             .map(|file| LocalChange {
                 file: file.clone(),
                 content: None,
+                keep_existing: false,
             });
-        self.found.changes.extend(gone);
+        let deleted: Vec<LocalChange> = deleted.collect();
+        self.found.changes.extend(deleted);
+    }
+
+    fn drop_held(&mut self) {
+        let gone = self.manifest.held.keys().filter(|file| self.missing(file));
+        self.found.dropped = gone.cloned().collect();
     }
 }
 
@@ -154,16 +172,17 @@ fn content(path: &Path) -> Result<Content, &'static str> {
     Ok(Content { body, hash })
 }
 
-pub(super) fn scan(repository: &Repository, manifest: &Manifest, include_held: bool) -> Scan {
+pub(super) fn scan(repository: &Repository, manifest: &Manifest, by_command: bool) -> Scan {
     let mut walk = Walk {
         root: &repository.root,
         manifest,
-        include_held,
+        by_command,
         present: Vec::new(),
         found: Scan {
             changes: Vec::new(),
             skipped: Vec::new(),
             complete: true,
+            dropped: Vec::new(),
         },
     };
     match repository.folder() {
@@ -177,6 +196,9 @@ pub(super) fn scan(repository: &Repository, manifest: &Manifest, include_held: b
             walk.unlisted(&path);
             return walk.found;
         }
+    }
+    if walk.found.complete {
+        walk.drop_held();
     }
     if walk.found.complete && !repository.is_linked_worktree() {
         walk.deletions();

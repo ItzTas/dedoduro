@@ -99,7 +99,6 @@ pub struct Report {
     pub frozen: usize,
     pub warnings: Vec<String>,
     pub skipped: Vec<(String, &'static str)>,
-    refused: Vec<(String, Option<String>)>,
 }
 
 impl Report {
@@ -130,7 +129,7 @@ impl Report {
                 from_name,
             } => {
                 self.moved += 1;
-                manifest.record(format!("{from_path}{from_name}"), None);
+                manifest.forget(&format!("{from_path}{from_name}"));
             }
             Applied::Obsolete => self.obsolete += 1,
             Applied::Frozen => {
@@ -139,32 +138,34 @@ impl Report {
                     "{file}: the diary's copy is frozen; this change was not saved"
                 ));
             }
-            Applied::Missing => {}
+            Applied::Missing => {
+                manifest.forget(&file);
+                return;
+            }
             Applied::Kept => {
                 self.warnings.push(format!(
                     "{file}: the diary has another version; run dedo sync to send this one"
                 ));
-                if let Some(hash) = hash {
-                    manifest.hold(file, hash);
-                }
+                hold(manifest, file, hash);
                 return;
             }
             Applied::Refused { reason } => {
                 self.warnings.push(format!("{file}: {reason}"));
-                self.refused.push((file, hash));
+                hold(manifest, file, hash);
                 return;
             }
         }
-        manifest.record(file, hash);
+        match hash {
+            Some(hash) => manifest.record(file, hash),
+            None => manifest.delete(file),
+        }
     }
+}
 
-    pub(super) fn leaves_unsent(&self, changes: &[LocalChange]) -> bool {
-        changes.iter().any(|change| {
-            !self
-                .refused
-                .iter()
-                .any(|(file, hash)| *file == change.file && hash.as_ref() == change.hash())
-        })
+fn hold(manifest: &mut Manifest, file: String, hash: Option<String>) {
+    match hash {
+        Some(hash) => manifest.hold(file, hash),
+        None => manifest.forget(&file),
     }
 }
 
@@ -192,15 +193,13 @@ pub(super) struct Sender<'a> {
     pub(super) connection: &'a Connection,
     pub(super) place: Place,
     pub(super) deadline: Option<Instant>,
-    pub(super) keep_existing: bool,
 }
 
 impl Sender<'_> {
-    fn post(&self, batch: &[LocalChange], keep_existing: bool) -> Result<Synced, SendError> {
+    fn post(&self, batch: &[LocalChange]) -> Result<Synced, SendError> {
         let mut body = Map::new();
         let changes = batch.iter().map(LocalChange::payload).collect();
         body.insert("changes".into(), Value::Array(changes));
-        body.insert("keep_existing".into(), Value::Bool(keep_existing));
         self.place.describe(&mut body);
         let body = Value::Object(body);
         let segments = ["api", "v1", "sync"];
@@ -231,10 +230,10 @@ pub(super) fn send(
         return Ok(());
     }
     if manifest.never_synced() {
-        sender.post(&[], false)?;
+        sender.post(&[])?;
     }
     for batch in batches(changes, manifest) {
-        for outcome in sender.post(&batch, sender.keep_existing)?.outcomes {
+        for outcome in sender.post(&batch)?.outcomes {
             report.apply(outcome, &batch, manifest);
         }
         manifest::save(dirs, repository, manifest)
