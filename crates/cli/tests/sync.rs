@@ -1596,21 +1596,57 @@ fn pull_of_nothing_creates_no_folder_and_needs_a_project() {
 
 #[test]
 fn pulled_files_are_not_sent_back() {
-    let Some((server, sandbox)) = diary() else {
+    let fake = listing(vec![listed(PLANS, "a.md"), listed(PLANS, "b.md")]);
+    let sandbox = fake.sandbox();
+    plan(&sandbox.cwd, "a.md", "# local");
+    pull(&sandbox, &[]);
+
+    let outcome = stop(&sandbox, &sandbox.cwd);
+
+    assert_eq!(told(&outcome), "");
+    assert_eq!(fake.requests.lock().unwrap().len(), 1);
+    assert!(pending(&sandbox).is_empty());
+}
+
+fn second_server(sandbox: &Sandbox) -> Option<Server> {
+    let server = server()?;
+    project(&server, "app", REMOTE);
+    sandbox.configure(&server.url, &server.token, "");
+    Some(server)
+}
+
+#[test]
+fn a_new_server_receives_every_file() {
+    let Some((_first, sandbox)) = diary() else {
         return;
     };
     plan(&sandbox.cwd, "a.md", "# A");
     plan(&sandbox.cwd, "b.md", "# B");
     sync(&sandbox);
-    let other = other_machine(&server);
-    plan(&other.cwd, "a.md", "# local");
-    pull(&other, &[]);
-    let fake = fake(|_, body| accepted(body));
-    other.configure(&fake.url, &server.token, "");
+    let Some(second) = second_server(&sandbox) else {
+        return;
+    };
 
-    let outcome = stop(&other, &other.cwd);
+    assert_eq!(sync(&sandbox), counts(2, 0, 0, 0, 0));
+    assert_eq!(names(&second), ["a.md", "b.md"]);
+}
 
-    assert_eq!(told(&outcome), "");
-    assert!(fake.batches().is_empty());
-    assert!(pending(&other).is_empty());
+#[test]
+fn pull_after_a_server_change_overwrites_nothing() {
+    let Some((_first, sandbox)) = diary() else {
+        return;
+    };
+    plan(&sandbox.cwd, "a.md", "# only on the first server");
+    sync(&sandbox);
+    let Some(second) = second_server(&sandbox) else {
+        return;
+    };
+    let other = other_machine(&second);
+    plan(&other.cwd, "a.md", "# from the second server");
+    sync(&other);
+
+    let output = pull(&sandbox, &[]);
+
+    assert_eq!(output, format!("{}{}", differs("a.md"), pulled(0, 0, 1)));
+    assert_eq!(read(&sandbox.cwd, "a.md"), "# only on the first server");
 }

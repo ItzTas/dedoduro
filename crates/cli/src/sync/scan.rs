@@ -125,7 +125,7 @@ impl Walk<'_> {
     }
 
     fn settled(&self, file: &str, hash: &String) -> bool {
-        self.manifest.files.get(file) == Some(hash)
+        self.manifest.hash_of(file) == Some(hash)
             || (!self.by_command && self.manifest.held.get(file) == Some(hash))
     }
 

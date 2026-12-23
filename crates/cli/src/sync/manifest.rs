@@ -9,9 +9,16 @@ use std::io;
 use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize)]
+pub(super) struct Accepted {
+    pub(super) hash: String,
+    pub(super) redacted: bool,
+}
+
+#[derive(Serialize, Deserialize)]
 pub(super) struct Manifest {
     root: PathBuf,
-    pub(super) files: BTreeMap<String, String>,
+    server: String,
+    pub(super) files: BTreeMap<String, Accepted>,
     #[serde(default)]
     pub(super) held: BTreeMap<String, String>,
     #[serde(default)]
@@ -27,9 +34,13 @@ impl Manifest {
         self.files.contains_key(file) || self.held.contains_key(file) || self.gone.contains(file)
     }
 
-    pub(super) fn record(&mut self, file: String, hash: String) {
+    pub(super) fn hash_of(&self, file: &str) -> Option<&String> {
+        self.files.get(file).map(|accepted| &accepted.hash)
+    }
+
+    pub(super) fn record(&mut self, file: String, accepted: Accepted) {
         self.forget(&file);
-        self.files.insert(file, hash);
+        self.files.insert(file, accepted);
     }
 
     pub(super) fn hold(&mut self, file: String, hash: String) {
@@ -64,12 +75,14 @@ fn path_of(dirs: &Dirs, repository: &Repository) -> PathBuf {
     dirs.sync_dir().join(format!("{}.json", &digest[..16]))
 }
 
-pub(super) fn load(dirs: &Dirs, repository: &Repository) -> Manifest {
+pub(super) fn load(dirs: &Dirs, repository: &Repository, server: &str) -> Manifest {
     let stored = fs::read_to_string(path_of(dirs, repository))
         .ok()
-        .and_then(|text| serde_json::from_str(&text).ok());
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .filter(|manifest: &Manifest| manifest.server == server);
     stored.unwrap_or_else(|| Manifest {
         root: repository.root.clone(),
+        server: server.to_owned(),
         files: BTreeMap::new(),
         held: BTreeMap::new(),
         gone: BTreeSet::new(),

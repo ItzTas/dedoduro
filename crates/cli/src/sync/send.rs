@@ -1,4 +1,4 @@
-use super::manifest::{self, Manifest};
+use super::manifest::{self, Accepted, Manifest};
 use super::scan::LocalChange;
 use super::{MAX_SYNC_BATCH_BYTES, MAX_SYNC_CHANGES, Repository};
 use crate::client::{ClientError, Connection};
@@ -14,7 +14,7 @@ fn keeping_moves_together(changes: Vec<LocalChange>, manifest: &Manifest) -> Vec
         .partition(|change| change.content.is_none());
     let mut groups = Vec::new();
     for gone in deleted {
-        let hash = manifest.files.get(&gone.file);
+        let hash = manifest.hash_of(&gone.file);
         let arrived = present
             .iter()
             .position(|change| !manifest.files.contains_key(&change.file) && change.hash() == hash);
@@ -65,6 +65,7 @@ struct Synced {
 struct Outcome {
     path: String,
     name: String,
+    redacted: Vec<String>,
     #[serde(flatten)]
     result: Applied,
 }
@@ -160,7 +161,10 @@ impl Report {
             }
         }
         match hash {
-            Some(hash) => manifest.record(file, hash),
+            Some(hash) => {
+                let redacted = !outcome.redacted.is_empty();
+                manifest.record(file, Accepted { hash, redacted });
+            }
             None => manifest.delete(file),
         }
     }

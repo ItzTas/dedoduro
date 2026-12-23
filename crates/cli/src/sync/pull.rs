@@ -1,4 +1,4 @@
-use super::manifest::{self, Manifest, digest};
+use super::manifest::{self, Accepted, Manifest, digest};
 use super::{Repository, SendError};
 use crate::atomic;
 use crate::client::Connection;
@@ -135,7 +135,7 @@ impl Puller<'_> {
             self.keep(file, local);
             return;
         }
-        if self.force || self.manifest.files.get(&file) == Some(&local) {
+        if self.force || self.manifest.hash_of(&file) == Some(&local) {
             self.write(&relative, file, hash, document);
             return;
         }
@@ -160,12 +160,16 @@ impl Puller<'_> {
                 "{file} holds redacted secrets ([REDACTED:...]); put them back by hand"
             ));
         }
-        self.manifest.record(file, hash);
+        let accepted = Accepted {
+            hash,
+            redacted: false,
+        };
+        self.manifest.record(file, accepted);
     }
 
     fn keep(&mut self, file: String, local: String) {
         self.pulled.kept += 1;
-        if self.manifest.files.get(&file) != Some(&local) {
+        if self.manifest.hash_of(&file) != Some(&local) {
             self.manifest.hold(file, local);
         }
     }
@@ -190,7 +194,7 @@ pub fn pull(
         .json()?;
     let mut puller = Puller {
         root: &repository.root,
-        manifest: manifest::load(dirs, repository),
+        manifest: manifest::load(dirs, repository, &connection.config.server),
         force,
         pulled: Pulled::default(),
     };

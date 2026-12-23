@@ -134,7 +134,7 @@ pub fn sync(
     repository: &Repository,
     trigger: Trigger,
 ) -> (Report, Result<(), SendError>) {
-    let mut manifest = manifest::load(dirs, repository);
+    let mut manifest = manifest::load(dirs, repository, &connection.config.server);
     let (deadline, from_stop) = match trigger {
         Trigger::Stop { deadline } => (Some(deadline), true),
         Trigger::Command => (None, false),
