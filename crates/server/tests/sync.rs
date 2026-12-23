@@ -107,6 +107,33 @@ async fn sync_route_round_trip() {
 }
 
 #[tokio::test]
+async fn sync_route_keeps_existing_documents_when_asked() {
+    let Some(server) = server().await else {
+        return;
+    };
+    let (authorization, _) = diary(&server).await;
+    let batch = |body: &str, keep_existing: bool| json!({"changes": [present("a.md", body)], "keep_existing": keep_existing, "git_remote": REMOTE});
+    post(
+        &server,
+        &authorization,
+        "/api/v1/sync",
+        batch("newer", false),
+    )
+    .await;
+
+    let answer = post(
+        &server,
+        &authorization,
+        "/api/v1/sync",
+        batch("older", true),
+    )
+    .await;
+
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(json(&answer)["outcomes"][0]["result"], json!("kept"));
+}
+
+#[tokio::test]
 async fn sync_refuses_more_than_one_hundred_changes() {
     let Some(server) = server().await else {
         return;

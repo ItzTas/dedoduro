@@ -95,9 +95,23 @@ fn deleted(path: &str, name: &str) -> FileChange {
 
 async fn sync(store: &Store, changes: Vec<FileChange>) -> Vec<SyncOutcome> {
     store
-        .sync_documents(&ctx(), SyncBatch { changes })
+        .sync_documents(
+            &ctx(),
+            SyncBatch {
+                changes,
+                keep_existing: false,
+            },
+        )
         .await
         .unwrap()
+}
+
+async fn keeping(store: &Store, changes: Vec<FileChange>) -> Vec<SyncOutcome> {
+    let batch = SyncBatch {
+        changes,
+        keep_existing: true,
+    };
+    store.sync_documents(&ctx(), batch).await.unwrap()
 }
 
 async fn one(store: &Store, change: FileChange) -> SyncOutcome {
@@ -386,6 +400,59 @@ async fn frozen_document_is_reported_not_written() {
 }
 
 #[tokio::test]
+async fn keeping_existing_documents_writes_only_what_is_new() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let secret = "key: sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789abcdefghij";
+    let current = one(&store, present(PLANS, "a.md", "newer"))
+        .await
+        .record
+        .unwrap();
+    one(&store, present(PLANS, "s.md", secret)).await;
+    let gone = one(&store, present(PLANS, "o.md", "body"))
+        .await
+        .record
+        .unwrap();
+    one(&store, deleted(PLANS, "o.md")).await;
+    let frozen = one(&store, present(PLANS, "f.md", "body"))
+        .await
+        .record
+        .unwrap();
+    store
+        .set(&ctx(), frozen, vec![SetChange::Freeze])
+        .await
+        .unwrap();
+
+    let outcomes = keeping(
+        &store,
+        vec![
+            present(PLANS, "a.md", "older"),
+            present(PLANS, "s.md", secret),
+            present(PLANS, "o.md", "body"),
+            present(PLANS, "f.md", "other"),
+            present(PLANS, "n.md", "new"),
+        ],
+    )
+    .await;
+
+    assert_eq!(
+        results(&outcomes),
+        [
+            SyncResult::Kept,
+            SyncResult::Unchanged,
+            SyncResult::Kept,
+            SyncResult::Frozen,
+            SyncResult::Added
+        ]
+    );
+    assert_eq!(outcomes[0].record, Some(current));
+    assert_eq!(store.get(current).await.unwrap().version.body, "newer");
+    assert_eq!(version_count(&store, current).await, 1);
+    assert_eq!(status_of(&store, gone).await.as_deref(), Some("obsolete"));
+}
+
+#[tokio::test]
 async fn paths_outside_docs_superpowers_are_refused() {
     let Some((_db, store)) = setup().await else {
         return;
@@ -563,6 +630,7 @@ async fn unknown_repository_is_no_project() {
         ..ctx()
     };
     let batch = SyncBatch {
+        keep_existing: false,
         changes: vec![present(PLANS, "a.md", "body")],
     };
 

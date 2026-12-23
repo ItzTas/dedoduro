@@ -231,6 +231,8 @@ pub enum FileChange {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SyncBatch {
     pub changes: Vec<FileChange>,
+    #[serde(default)]
+    pub keep_existing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -256,6 +258,7 @@ pub enum SyncResult {
     Obsolete,
     Frozen,
     Missing,
+    Kept,
     Refused {
         reason: String,
     },

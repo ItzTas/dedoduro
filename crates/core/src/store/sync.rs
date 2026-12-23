@@ -66,6 +66,7 @@ impl Store {
         batch: SyncBatch,
     ) -> Result<Vec<SyncOutcome>, CoreError> {
         let shelf = self.shelf(ctx).await?;
+        let keep_existing = batch.keep_existing;
         let entries: Vec<Entry> = batch
             .changes
             .into_iter()
@@ -80,7 +81,7 @@ impl Store {
                 continue;
             }
             let applied = self
-                .apply(ctx, &shelf, &entries, index, &mut settled)
+                .apply(ctx, &shelf, &entries, index, &mut settled, keep_existing)
                 .await
                 .or_else(refused)?;
             settled[index] = true;
@@ -172,6 +173,7 @@ impl Store {
         entries: &[Entry],
         index: usize,
         settled: &mut [bool],
+        keep_existing: bool,
     ) -> Result<Applied, CoreError> {
         let entry = &entries[index];
         let place = match &entry.place {
@@ -185,6 +187,9 @@ impl Store {
             return self.remove(ctx, shelf, place).await;
         };
         if let Some(document) = self.document_at(shelf, place).await? {
+            if keep_existing && differs(shelf, &document, body) {
+                return Ok(Applied::untouched(Some(document.id), SyncResult::Kept));
+            }
             return self.rewrite(ctx, document, body).await;
         }
         let Some((source, document)) = self.move_source(shelf, entries, body, settled).await?
@@ -416,6 +421,14 @@ fn waits_for_moves(entries: &[Entry], index: usize) -> bool {
         && !entries.iter().any(|other| {
             other.body.is_some() && other.place.as_ref().is_ok_and(|found| found == place)
         })
+}
+
+fn differs(shelf: &Shelf, document: &Document, body: &str) -> bool {
+    if document.frozen {
+        return false;
+    }
+    document.status.as_deref() == Some(OBSOLETE)
+        || shelf.redactor.redact(body).text != document.body
 }
 
 fn revived(document: &Document) -> Option<String> {
