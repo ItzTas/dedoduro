@@ -229,6 +229,7 @@ fn fake(answer: impl Fn(usize, &Value) -> Answer + Send + Sync + 'static) -> Fak
         let url = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new()
             .route("/api/v1/sync", post(synced))
+            .route("/api/v1/sync/pull", post(synced))
             .route(
                 "/api/v1/session/{session}/handoff",
                 get(|| async { Json(json!({"needs_handoff": true})) }),
@@ -1315,4 +1316,301 @@ fn file_moved_in_a_linked_worktree_becomes_a_new_document() {
         document(&server, "a.md")["record"],
         document(&server, "b.md")["record"]
     );
+}
+
+fn pull(sandbox: &Sandbox, arguments: &[&str]) -> String {
+    let arguments: Vec<&str> = ["pull"].iter().chain(arguments).copied().collect();
+    let outcome = sandbox.run(&arguments, "");
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    outcome.stdout
+}
+
+fn pulled(written: u32, already_there: u32, kept: u32) -> String {
+    format!("{written} written, {already_there} already there, {kept} kept\n")
+}
+
+fn other_machine(server: &Server) -> Sandbox {
+    let sandbox = server.sandbox();
+    repository(&sandbox.cwd, REMOTE);
+    sandbox
+}
+
+fn read(root: &Path, name: &str) -> String {
+    fs::read_to_string(root.join(format!("{PLANS}{name}"))).unwrap()
+}
+
+fn differs(file: &str) -> String {
+    format!("{PLANS}{file} differs from the diary; keep it, or run dedo pull --force\n")
+}
+
+fn holds_secrets(file: &str) -> String {
+    format!("{PLANS}{file} holds redacted secrets ([REDACTED:...]); put them back by hand\n")
+}
+
+fn keeps_secrets(file: &str) -> String {
+    format!("{PLANS}{file} is kept, because the diary's copy has redacted secrets\n")
+}
+
+fn with_secret() -> String {
+    format!("token: ghp_{}\n", "aB3".repeat(12))
+}
+
+#[test]
+fn pull_recreates_files_on_a_fresh_machine() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    let files = [
+        (format!("{PLANS}a.md"), "# A\r\nno newline at the end"),
+        ("docs/superpowers/specs/deep/b.md".to_owned(), "# Ação\n"),
+    ];
+    for (file, body) in &files {
+        write(&sandbox.cwd, file, body);
+    }
+    sync(&sandbox);
+    let other = other_machine(&server);
+
+    assert_eq!(pull(&other, &[]), pulled(2, 0, 0));
+    for (file, body) in &files {
+        assert_eq!(fs::read(other.cwd.join(file)).unwrap(), body.as_bytes());
+    }
+    assert_eq!(pull(&other, &[]), pulled(0, 2, 0));
+}
+
+#[test]
+fn pull_keeps_local_changes_without_force() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    plan(&sandbox.cwd, "a.md", "# diary");
+    sync(&sandbox);
+    let other = other_machine(&server);
+    plan(&other.cwd, "a.md", "# local");
+
+    let output = pull(&other, &[]);
+
+    assert_eq!(output, format!("{}{}", differs("a.md"), pulled(0, 0, 1)));
+    assert_eq!(read(&other.cwd, "a.md"), "# local");
+}
+
+#[test]
+fn pull_force_overwrites() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    plan(&sandbox.cwd, "a.md", "# diary");
+    sync(&sandbox);
+    let other = other_machine(&server);
+    write(&other.cwd, &format!("{PLANS}a.md"), [0xff]);
+
+    assert_eq!(pull(&other, &["--force"]), pulled(1, 0, 0));
+    assert_eq!(read(&other.cwd, "a.md"), "# diary");
+}
+
+#[test]
+fn pull_updates_files_unchanged_since_the_last_sync() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    plan(&sandbox.cwd, "a.md", "# first");
+    sync(&sandbox);
+    let other = other_machine(&server);
+    pull(&other, &[]);
+    server.advance(60);
+    plan(&sandbox.cwd, "a.md", "# second");
+    sync(&sandbox);
+
+    assert_eq!(pull(&other, &[]), pulled(1, 0, 0));
+    assert_eq!(read(&other.cwd, "a.md"), "# second");
+}
+
+#[test]
+fn pull_keeps_an_edit_the_frozen_document_refused() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    plan(&sandbox.cwd, "a.md", "# A");
+    sync(&sandbox);
+    let record = document(&server, "a.md")["record"].clone();
+    server.post("/api/v1/set", json!({"id": record, "frozen": true}));
+    server.advance(60);
+    plan(&sandbox.cwd, "a.md", "# A, edited");
+    stop(&sandbox, &sandbox.cwd);
+
+    let output = pull(&sandbox, &[]);
+
+    assert_eq!(output, format!("{}{}", differs("a.md"), pulled(0, 0, 1)));
+    assert_eq!(read(&sandbox.cwd, "a.md"), "# A, edited");
+}
+
+#[test]
+fn pull_warns_about_redacted_files() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    plan(&sandbox.cwd, "a.md", &with_secret());
+    sync(&sandbox);
+    let other = other_machine(&server);
+
+    let first = pull(&other, &[]);
+    let second = pull(&other, &[]);
+
+    assert_eq!(
+        first,
+        format!("{}{}", holds_secrets("a.md"), pulled(1, 0, 0))
+    );
+    assert_eq!(
+        second,
+        format!("{}{}", holds_secrets("a.md"), pulled(0, 1, 0))
+    );
+    assert!(read(&other.cwd, "a.md").contains("[REDACTED:github-pat]"));
+}
+
+#[test]
+fn pull_never_replaces_a_file_with_a_redacted_copy() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    plan(&sandbox.cwd, "a.md", &with_secret());
+    sync(&sandbox);
+    let other = other_machine(&server);
+    plan(&other.cwd, "a.md", "# local");
+    let expected = format!("{}{}", keeps_secrets("a.md"), pulled(0, 0, 1));
+
+    for (machine, body) in [(&sandbox, with_secret()), (&other, "# local".to_owned())] {
+        for arguments in [&[][..], &["--force"]] {
+            assert_eq!(pull(machine, arguments), expected);
+            assert_eq!(read(&machine.cwd, "a.md"), body);
+        }
+    }
+}
+
+fn listing(documents: Vec<(String, String)>) -> Fake {
+    fake(move |_, _| {
+        let documents: Vec<Value> = documents
+            .iter()
+            .map(|(path, name)| {
+                json!({"path": path, "name": name, "record": null, "body": "# diary", "redacted": false})
+            })
+            .collect();
+        Answer::Reply(
+            StatusCode::OK,
+            json!({"project": null, "documents": documents}),
+        )
+    })
+}
+
+fn listed(path: &str, name: &str) -> (String, String) {
+    (path.to_owned(), name.to_owned())
+}
+
+#[test]
+fn pull_writes_nothing_outside_the_folder() {
+    let elsewhere = tempfile::TempDir::new().unwrap();
+    let outside = elsewhere.path();
+    let absolute = format!("{}/", outside.display());
+    let fake = listing(vec![
+        listed("docs/superpowers/../../", "parent.md"),
+        listed(&absolute, "absolute.md"),
+        listed(PLANS, "../../../../name.md"),
+        listed(PLANS, &format!("{absolute}name.md")),
+        listed("docs/superpowers-old/", "sibling.md"),
+        listed(PLANS, "script.sh"),
+        listed("docs/superpowers/linked/", "behind.md"),
+        listed(PLANS, "link.md"),
+    ]);
+    let sandbox = fake.sandbox();
+    let victim = write(outside, "victim.md", "# untouched");
+    fs::create_dir_all(sandbox.cwd.join(PLANS)).unwrap();
+    symlink(outside, sandbox.cwd.join("docs/superpowers/linked")).unwrap();
+    symlink(&victim, sandbox.cwd.join(format!("{PLANS}link.md"))).unwrap();
+
+    let output = pull(&sandbox, &["--force"]);
+
+    assert_eq!(
+        output.matches(" is skipped, because ").count(),
+        8,
+        "{output}"
+    );
+    assert!(output.ends_with(&pulled(0, 0, 0)), "{output}");
+    assert_eq!(fs::read_to_string(victim).unwrap(), "# untouched");
+    assert_eq!(fs::read_dir(outside).unwrap().count(), 1);
+    assert!(!sandbox.cwd.join("parent.md").exists());
+    assert!(!sandbox.cwd.join("name.md").exists());
+    assert!(!sandbox.cwd.join("docs/superpowers-old").exists());
+    assert!(!sandbox.cwd.join(format!("{PLANS}script.sh")).exists());
+}
+
+#[test]
+fn pull_names_a_file_it_cannot_write_and_goes_on() {
+    let fake = listing(vec![listed(PLANS, "folder.md"), listed(PLANS, "b.md")]);
+    let sandbox = fake.sandbox();
+    fs::create_dir_all(sandbox.cwd.join(format!("{PLANS}folder.md"))).unwrap();
+
+    let outcome = sandbox.run(&["pull"], "");
+
+    assert_eq!(outcome.code, 1);
+    assert_eq!(
+        outcome.stdout,
+        format!(
+            "{PLANS}folder.md: cannot be written: it is not a regular file\n{}",
+            pulled(1, 0, 0)
+        )
+    );
+    assert_eq!(read(&sandbox.cwd, "b.md"), "# diary");
+    assert_eq!(manifest_files(&sandbox), [format!("{PLANS}b.md")]);
+}
+
+#[test]
+fn pull_refuses_a_linked_docs_folder() {
+    let sandbox = Sandbox::logged_in(&refused_server(), "ddr_token");
+    repository(&sandbox.cwd, REMOTE);
+    symlink(&sandbox.dirs.home, sandbox.cwd.join("docs")).unwrap();
+
+    let outcome = sandbox.run(&["pull"], "");
+
+    assert_eq!(outcome.code, 1);
+    assert!(
+        outcome.stderr.contains("docs is a symbolic link"),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
+fn pull_of_nothing_creates_no_folder_and_needs_a_project() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    let unknown = server.sandbox();
+    repository(&unknown.cwd, "git@example.test:org/unknown.git");
+
+    let empty = pull(&sandbox, &[]);
+    let refused = unknown.run(&["pull"], "");
+
+    assert_eq!(empty, pulled(0, 0, 0));
+    assert!(!sandbox.cwd.join("docs").exists());
+    assert_eq!(refused.code, 1);
+    assert!(refused.stderr.contains("no project"), "{}", refused.stderr);
+}
+
+#[test]
+fn pulled_files_are_not_sent_back() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    plan(&sandbox.cwd, "a.md", "# A");
+    plan(&sandbox.cwd, "b.md", "# B");
+    sync(&sandbox);
+    let other = other_machine(&server);
+    plan(&other.cwd, "a.md", "# local");
+    pull(&other, &[]);
+    let fake = fake(|_, body| accepted(body));
+    other.configure(&fake.url, &server.token, "");
+
+    let outcome = stop(&other, &other.cwd);
+
+    assert_eq!(told(&outcome), "");
+    assert!(fake.batches().is_empty());
+    assert!(pending(&other).is_empty());
 }

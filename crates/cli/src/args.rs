@@ -40,6 +40,11 @@ pub enum Command {
     Sync {
         path: Option<PathBuf>,
     },
+    Pull {
+        path: Option<PathBuf>,
+        #[arg(long)]
+        force: bool,
+    },
     Due {
         #[arg(long)]
         project: Option<String>,

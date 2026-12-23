@@ -1,4 +1,5 @@
 mod due;
+mod pull;
 mod sync;
 mod test_import;
 
@@ -77,6 +78,7 @@ pub fn execute(command: Command, context: &Context, streams: &mut Streams) -> an
         Command::Tree => tree(context, streams),
         Command::Report { since, until } => report(context, streams, since, until),
         Command::Sync { path } => sync::run(context, streams, path),
+        Command::Pull { path, force } => pull::run(context, streams, path, force),
         Command::Due { project } => due::run(context, streams, project),
         Command::Notify { command } => notify::run(context, streams, command),
         Command::Token {

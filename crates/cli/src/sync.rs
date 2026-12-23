@@ -1,5 +1,6 @@
 mod manifest;
 mod pending;
+mod pull;
 mod scan;
 mod send;
 
@@ -16,6 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub use pending::{mark_pending, pending};
+pub use pull::{Pulled, pull};
 pub use send::{Report, SendError};
 
 const MAX_SYNC_CHANGES: usize = 100;
