@@ -177,7 +177,11 @@ fn execute(step: &Step, cwd: &Path, out: &mut dyn Write) -> anyhow::Result<Ran> 
             Ok(0) => break,
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("step {} started, but its output cannot be read", step.name)
+                });
+            }
         };
         let chunk = &buffer[..read];
         shown = shown
@@ -191,7 +195,12 @@ fn execute(step: &Step, cwd: &Path, out: &mut dyn Write) -> anyhow::Result<Ran> 
     if output.back().is_some_and(|byte| *byte != b'\n') {
         shown = shown.and_then(|()| writeln!(out));
     }
-    let status = child.wait()?;
+    let status = child.wait().with_context(|| {
+        format!(
+            "step {} started, but its exit status cannot be read",
+            step.name
+        )
+    })?;
     Ok(Ran {
         code: status.code().unwrap_or(-1),
         took: started.elapsed(),
@@ -248,19 +257,7 @@ fn record_run(
     let Err(error) = attach(client, project, step, &log.id, &output) else {
         return Ok(());
     };
-    if !matches!(
-        error,
-        ClientError::Refused {
-            status: STORAGE_OFF,
-            ..
-        }
-    ) {
-        writeln!(
-            stderr,
-            "dedo: warning: cannot upload the output of step {}: {error}; keeping its end in the log",
-            step.name
-        )?;
-    }
+    let warned = warn(stderr, step, &error);
     let end = tail(&output).replace('\0', "\u{fffd}");
     client
         .post(
@@ -274,7 +271,24 @@ fn record_run(
         .with_context(|| {
             format!("{outcome} and its log was saved, but its output cannot be added to it")
         })?;
-    Ok(())
+    Ok(warned?)
+}
+
+fn warn(stderr: &mut dyn Write, step: &Step, error: &ClientError) -> io::Result<()> {
+    if matches!(
+        error,
+        ClientError::Refused {
+            status: STORAGE_OFF,
+            ..
+        }
+    ) {
+        return Ok(());
+    }
+    writeln!(
+        stderr,
+        "dedo: warning: cannot upload the output of step {}: {error}; keeping its end in the log",
+        step.name
+    )
 }
 
 fn attach(
@@ -317,4 +331,96 @@ fn fenced(text: &str) -> String {
         "\n"
     };
     format!("{fence}\n{text}{end}{fence}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keyring::Token;
+    use crate::runbook::Shell;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::runtime::Runtime;
+
+    struct Closed;
+
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn output_is_added_to_the_log_when_the_warning_cannot_be_written() {
+        let edited = Arc::new(AtomicBool::new(false));
+        let seen = edited.clone();
+        let runtime = Runtime::new().unwrap();
+        let url = runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let app = Router::new()
+                .route(
+                    "/api/v1/add",
+                    post(|| async { Json(json!({"id": "l1", "version": "v2"})) }),
+                )
+                .route(
+                    "/api/v1/request_upload",
+                    post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+                )
+                .route(
+                    "/api/v1/edit",
+                    post(move || async move {
+                        seen.store(true, Ordering::SeqCst);
+                        Json(json!({}))
+                    }),
+                );
+            tokio::spawn(async move { axum::serve(listener, app).await });
+            url
+        });
+        let client = Client::new(
+            &url,
+            Token::new("ddr_token".to_owned()),
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        let runbook = Record {
+            id: "r1".to_owned(),
+            kind: "document".to_owned(),
+            project: None,
+            version: Version {
+                id: "v1".to_owned(),
+                title: None,
+                type_name: None,
+                body: String::new(),
+            },
+        };
+        let step = Step {
+            name: "greet".to_owned(),
+            shell: Shell::Sh,
+            script: String::new(),
+            heading: None,
+        };
+        let ran = Ran {
+            code: 0,
+            took: Duration::ZERO,
+            output: b"hello\n".to_vec(),
+            shown: Ok(()),
+        };
+
+        let outcome = record_run(&client, &mut Closed, &runbook, &step, &ran);
+
+        assert!(edited.load(Ordering::SeqCst));
+        let error = outcome.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+    }
 }
