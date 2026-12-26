@@ -120,7 +120,7 @@ fn suffix(status: Option<&str>) -> String {
         .unwrap_or_default()
 }
 
-fn one_line(text: &str) -> String {
+pub fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -143,13 +143,51 @@ pub fn visible(text: &str) -> String {
 }
 
 fn hides(character: char) -> bool {
-    matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        || (character.is_control() && !matches!(character, '\n' | '\t'))
+    matches!(
+        character,
+        '\u{ad}'
+            | '\u{61c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{e0000}'..='\u{e007f}'
+    ) || (character.is_control() && !matches!(character, '\n' | '\t'))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visible_escapes_what_would_not_be_seen() {
+        let hidden = [
+            '\r',
+            '\u{1b}',
+            '\u{7f}',
+            '\u{85}',
+            '\u{ad}',
+            '\u{61c}',
+            '\u{200b}',
+            '\u{200f}',
+            '\u{2028}',
+            '\u{202e}',
+            '\u{2060}',
+            '\u{206f}',
+            '\u{feff}',
+            '\u{e0000}',
+            '\u{e007f}',
+        ];
+        for character in hidden {
+            assert_eq!(
+                visible(&character.to_string()),
+                character.escape_unicode().to_string()
+            );
+        }
+        let shown = "a\n\tb \u{e9}\u{200a}\u{2010}\u{2027}\u{202f}\u{205f}\u{2070}\u{e0080}";
+
+        assert_eq!(visible(shown), shown);
+    }
 
     #[test]
     fn flatten_drops_control_characters_and_joins_lines() {

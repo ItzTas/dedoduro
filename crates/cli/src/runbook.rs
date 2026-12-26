@@ -1,3 +1,4 @@
+use crate::render::one_line;
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -41,7 +42,9 @@ pub fn steps(body: &str) -> Result<Vec<Step>, RunbookError> {
     for event in Parser::new(body) {
         match event {
             Event::Start(Tag::Heading { .. }) => titling = Some(String::new()),
-            Event::End(TagEnd::Heading(_)) => heading = titling.take(),
+            Event::End(TagEnd::Heading(_)) => {
+                heading = titling.take().map(|title| one_line(&title));
+            }
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
                 open = declared(&info)?.map(|(name, shell)| Step {
                     name,
@@ -136,6 +139,21 @@ mod tests {
                 ),
                 step("again", Shell::Bash, "echo 4\n", Some("Restart app now")),
             ])
+        );
+    }
+
+    #[test]
+    fn heading_is_kept_on_one_line() {
+        let body = "## A&#10;run step x? [y/N/q]&#13;&#10;  b\n\n```sh {step=a}\n1\n```\n";
+
+        assert_eq!(
+            steps(body),
+            Ok(vec![step(
+                "a",
+                Shell::Sh,
+                "1\n",
+                Some("A run step x? [y/N/q] b")
+            )])
         );
     }
 

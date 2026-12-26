@@ -188,6 +188,9 @@ fn execute(step: &Step, cwd: &Path, out: &mut dyn Write) -> anyhow::Result<Ran> 
         output.drain(..excess);
         cut |= excess > 0;
     }
+    if output.back().is_some_and(|byte| *byte != b'\n') {
+        shown = shown.and_then(|()| writeln!(out));
+    }
     let status = child.wait()?;
     Ok(Ran {
         code: status.code().unwrap_or(-1),

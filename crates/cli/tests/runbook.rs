@@ -134,6 +134,22 @@ fn runbook_asks_before_each_step_and_logs_runs() {
 }
 
 #[test]
+fn what_follows_unfinished_output_starts_on_its_own_line() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    let body = "```sh {step=one}\nprintf a\n```\n\n```sh {step=two}\ntrue\n```\n";
+    let id = runbook(&server, "none", body);
+
+    let outcome = run_interactive(&sandbox, &["runbook", &id], "y\ny\n");
+
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        "printf a\nrun step one? [y/N/q] a\ntrue\nrun step two? [y/N/q] "
+    );
+}
+
+#[test]
 fn answer_no_skips_and_q_stops() {
     let Some(server) = server() else { return };
     let sandbox = server.sandbox();
@@ -397,7 +413,7 @@ fn output_over_a_mebibyte_keeps_its_end() {
     assert!(
         outcome
             .stdout
-            .ends_with(&format!("{}x", "é".repeat(600_000)))
+            .ends_with(&format!("{}x\n", "é".repeat(600_000)))
     );
     let logs = logs(&server, &id);
     let kept = download(&server, &linked(&logs[0], "attached_to")[0]);
