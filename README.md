@@ -345,6 +345,58 @@ pytest, vitest and Playwright reports are covered by tests.
 Over the HTTP API, `POST /api/v1/request_upload` answers JSON with `upload`, `url`, `expires_at`,
 `quota` and `text` (the same line the MCP tool answers).
 
+## Runbooks
+
+A runbook is a `document` of type `runbook`. Each fenced `bash` or `sh` block marked
+`{step=<name>}` is a step:
+
+````markdown
+## 3. Restart the service
+```bash {step=restart}
+ssh app-server docker restart billing
+```
+````
+
+A step name takes letters, digits, `_` and `-`, and can appear once per runbook. Code blocks
+without the mark are ignored, and so are indented ones. A step in another language, a repeated
+name or a `{step` mark written any other way is an error, so a typo does not silently drop a step.
+
+Steps never run on the server. Run them from a terminal, in the folder they should run in:
+
+```sh
+dedo runbook <id> --list           # name, shell and heading of each step
+dedo runbook <id>                  # ask about every step, in order
+dedo runbook <id> --step restart   # only this one; repeat --step for more
+```
+
+`<id>` is the record id, with or without `dedoduro://` in front. Steps chosen with `--step` keep
+the order of the document. Before each step, `dedo` prints the heading and the script and asks
+`run step <name>? [y/N/q]`: `y` runs it, `q` or the end of the input stops, and anything else
+skips it. Control characters other than newline and tab, and the bidirectional formatting
+characters, are printed escaped (`\u{1b}`). The script itself runs unchanged.
+
+A step runs with `bash -c` or `sh -c`:
+
+- Its exit code is that of the last command. Put `set -e` at the top to stop at the first failure.
+- It gets no keyboard input.
+- A process it leaves in the background has to redirect its output (`>/dev/null 2>&1`), or the
+  run waits for it.
+- Ctrl-C ends `dedo` too, and that step is not logged.
+
+Each step that runs becomes a `log` in the runbook's project (or in the personal diary if it has
+none), with a `relates_to` link to the runbook. The log records the runbook version, the step,
+the exit code and how long it took, at level `info` for exit code 0 and `error` otherwise. The
+output, standard error included, is attached as `<step>-<log id>.txt` under `runbook-runs/`; only
+the last 1 MiB is kept, and secrets in it are redacted. If storage is off, the last 20 KB go into
+the log's body instead. The same happens when the upload fails for another reason, with a warning.
+A skipped step leaves no log.
+
+A step that exits with anything but 0 (a signal counts as -1) stops the run, and `dedo` exits 1.
+It also stops if a log cannot be saved, and says which step ran and how it exited.
+
+In a Claude Code session, Claude runs the steps with its own Bash tool, one call per step, so your
+usual permission prompts apply. The plugin's skill tells it to log each run.
+
 ## Reminders
 
 A `reminder` record says when to bring something back up. `data` has `at` (RFC 3339, required),

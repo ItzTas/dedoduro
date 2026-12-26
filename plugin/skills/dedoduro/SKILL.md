@@ -53,6 +53,18 @@ For an automated run, import its JUnit XML instead of typing the cases. From a t
 `application/xml`), then `add(kind: "test_run", junit: <upload id>)`. Fields you pass in `data`
 override what the import found.
 
+## Runbooks
+
+A runbook is a `document` of type `runbook`, and its code blocks marked `{step=<name>}` are the
+steps. To run one, `get` the runbook and run each step's script with the Bash tool, one call per
+step, so the owner approves each.
+
+After each step, `add` a `log` in the runbook's project, or with `project: none` if it has none.
+Set `data.level` to `info` for exit code 0 and `error` otherwise, put the step name and the exit
+code in the body, add the output when it is short, and link it to the runbook with `relates_to`.
+
+Never call `dedo runbook`: it waits for the owner's keyboard.
+
 ## Superpowers documents
 
 The files under `docs/superpowers/` reach the diary by themselves at the end of each turn, so
