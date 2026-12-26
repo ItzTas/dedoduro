@@ -27,7 +27,7 @@ pub fn normalize_remote(url: &str) -> Option<String> {
     Some(format!("{}/{path}", host.to_lowercase()))
 }
 
-fn trim_folder(path: &str) -> &str {
+pub(crate) fn trim_folder(path: &str) -> &str {
     path.trim_end_matches('/')
 }
 

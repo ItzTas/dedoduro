@@ -127,6 +127,7 @@ fn explain(error: CoreError) -> String {
             "this folder matches several projects: {}. Ask the owner which one, then pass project",
             candidate_list(&candidates)
         ),
+        CoreError::UnclearRepository(problem) => problem.to_string(),
         CoreError::DuplicateError { matches } => format!(
             "a similar error is already recorded:\n{}\nSame error: add a log linked to it with seen_again. A different one: add it again with distinct: true",
             matches.iter().map(duplicate).collect::<Vec<_>>().join("\n")

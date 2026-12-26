@@ -52,7 +52,7 @@ async fn add(store: &Store, value: Value) -> RecordId {
     store.add(&ctx(), record(value)).await.unwrap().id
 }
 
-async fn setup_with_remotes(remotes: &[&str]) -> Option<(TestDb, Store, RecordId)> {
+async fn setup_with_refs(refs: Value) -> Option<(TestDb, Store, RecordId)> {
     let db = support::database().await?;
     migrate(db.connection()).await.unwrap();
     let store = Store::new(
@@ -60,16 +60,20 @@ async fn setup_with_remotes(remotes: &[&str]) -> Option<(TestDb, Store, RecordId
         ticking_clock(),
         StoreConfig::default(),
     );
-    let refs: Vec<Value> = remotes
-        .iter()
-        .map(|remote| json!({"kind": "git", "value": remote}))
-        .collect();
     let project = add(
         &store,
         json!({"kind": "project", "project": "none", "title": "dedoduro", "refs": refs}),
     )
     .await;
     Some((db, store, project))
+}
+
+async fn setup_with_remotes(remotes: &[&str]) -> Option<(TestDb, Store, RecordId)> {
+    let refs = remotes
+        .iter()
+        .map(|remote| json!({"kind": "git", "value": remote}))
+        .collect();
+    setup_with_refs(refs).await
 }
 
 async fn setup() -> Option<(TestDb, Store)> {
@@ -699,6 +703,131 @@ async fn unknown_repository_is_no_project() {
 
     assert!(matches!(synced, Err(CoreError::NoProject { .. })));
     assert!(matches!(listed, Err(CoreError::NoProject { .. })));
+}
+
+fn at(cwd: &str, remote: Option<&str>) -> CallContext {
+    CallContext {
+        cwd: Some(cwd.to_string()),
+        git_remote: remote.map(str::to_string),
+        ..ctx()
+    }
+}
+
+async fn refusal(store: &Store, caller: &CallContext) -> String {
+    let changes = vec![present(PLANS, "a.md", "other"), deleted(PLANS, "b.md")];
+    let synced = store.sync_documents(caller, SyncBatch { changes }).await;
+    let listed = store.synced_documents(caller).await;
+
+    let Err(CoreError::UnclearRepository(problem)) = synced else {
+        panic!("{synced:?}");
+    };
+    assert!(
+        matches!(&listed, Err(CoreError::UnclearRepository(found)) if *found == problem),
+        "{listed:?}"
+    );
+    problem.to_string()
+}
+
+#[tokio::test]
+async fn a_remote_that_is_not_a_git_ref_of_the_project_is_refused() {
+    let path = json!({"kind": "path", "value": "~/work"});
+    let listed = json!({"kind": "git", "value": REMOTE});
+    for refs in [json!([path, listed]), json!([path])] {
+        let Some((_db, store, _)) = setup_with_refs(refs).await else {
+            return;
+        };
+        let mut documents = Vec::new();
+        for name in ["a.md", "b.md"] {
+            let document = json!({"kind": "document", "project": "dedoduro", "path": PLANS, "name": name, "body": "mine"});
+            documents.push(add(&store, document).await);
+        }
+
+        for caller in [
+            at("~/work", Some("git@github.com:x/web.git")),
+            at("~/work/web", Some("git@github.com:x/web.git")),
+            at("~/work/web", Some("/srv/git/web.git")),
+        ] {
+            let message = refusal(&store, &caller).await;
+            assert!(
+                message.starts_with("add this repository's `git` ref to the project dedoduro"),
+                "{message}"
+            );
+        }
+
+        for document in documents {
+            assert_eq!(version_count(&store, document).await, 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_repository_without_a_remote_syncs_when_its_folder_is_the_whole_project() {
+    let refs = json!([{"kind": "path", "value": "~/work/"}]);
+    let Some((_db, store, _)) = setup_with_refs(refs).await else {
+        return;
+    };
+    let caller = at("~/work", None);
+    let changes = vec![present(PLANS, "a.md", "body")];
+
+    let synced = store
+        .sync_documents(&caller, SyncBatch { changes })
+        .await
+        .unwrap();
+    let listed = store.synced_documents(&caller).await.unwrap();
+
+    assert_eq!(results(&synced), [SyncResult::Added]);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].path, PLANS);
+    refusal(&store, &at("~/work/web", None)).await;
+}
+
+#[tokio::test]
+async fn a_repository_without_a_remote_is_refused_when_the_project_may_have_others() {
+    let folder = json!({"kind": "path", "value": "~/work"});
+    let other = json!({"kind": "path", "value": "~/other"});
+    let listed = json!({"kind": "git", "value": REMOTE});
+    for refs in [json!([folder, other]), json!([folder, listed])] {
+        let Some((_db, store, _)) = setup_with_refs(refs).await else {
+            return;
+        };
+
+        let message = refusal(&store, &at("~/work", None)).await;
+
+        assert!(message.contains("`origin` remote"), "{message}");
+        assert!(
+            message.contains("the project dedoduro its `git` ref"),
+            "{message}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn git_refs_that_share_a_repository_name_are_refused_and_the_others_sync() {
+    let remotes = [
+        "git@github.com:a/billing.git",
+        "https://user:hunter2@github.com/b/billing",
+        "git@github.com:a/web.git",
+    ];
+    let Some((_db, store, _)) = setup_with_remotes(&remotes).await else {
+        return;
+    };
+
+    for remote in &remotes[..2] {
+        let message = refusal(&store, &at("~/billing", Some(remote))).await;
+        assert!(
+            message.contains("github.com/a/billing and github.com/b/billing"),
+            "{message}"
+        );
+        assert!(!message.contains("hunter2"), "{message}");
+    }
+    let changes = vec![present(PLANS, "a.md", "body")];
+    let web = at("~/web", Some(remotes[2]));
+    let synced = store.sync_documents(&web, SyncBatch { changes }).await;
+    let view = store.get(synced.unwrap()[0].record.unwrap()).await.unwrap();
+    assert_eq!(
+        view.version.path.as_deref(),
+        Some("web/docs/superpowers/plans/")
+    );
 }
 
 #[tokio::test]

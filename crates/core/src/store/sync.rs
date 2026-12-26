@@ -1,15 +1,17 @@
+use super::delete::title_of;
 use super::{CallContext, CoreError, Store, redactor_of, sql};
 use crate::entity::record_refs;
+use crate::error::UnclearRepository;
 use crate::ids::{RecordId, VersionId};
 use crate::model::{
     FileChange, NewRecord, ProjectArg, SyncBatch, SyncOutcome, SyncResult, SyncedDocument,
     VersionPatch, normalize_path,
 };
 use crate::redact::Redactor;
-use crate::resolve::{self, normalize_remote};
+use crate::resolve::{self, normalize_remote, trim_folder};
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter};
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 const ROOT: &str = "docs/superpowers/";
@@ -146,22 +148,17 @@ impl Store {
                 .ok_or_else(|| CoreError::NoProject {
                     cwd: ctx.cwd.clone(),
                 })?;
-        let repositories: HashSet<String> = record_refs::Entity::find()
+        let refs = record_refs::Entity::find()
             .filter(record_refs::Column::RecordId.eq(Uuid::from(project)))
-            .filter(record_refs::Column::Kind.eq("git"))
+            .filter(record_refs::Column::Kind.is_in(["git", "path"]))
             .all(&self.db)
+            .await?;
+        let title = title_of(&self.db, project)
             .await?
-            .into_iter()
-            .map(|row| normalize_remote(&row.value).unwrap_or(row.value))
-            .collect();
-        let prefix = if repositories.len() < 2 {
-            String::new()
-        } else {
-            repository_of(ctx).map_or_else(String::new, |repository| format!("{repository}/"))
-        };
+            .unwrap_or_else(|| project.to_string());
         Ok(Shelf {
             project,
-            prefix,
+            prefix: prefix_of(ctx, &refs, title)?,
             redactor: redactor_of(&self.db).await?,
         })
     }
@@ -360,15 +357,54 @@ impl Store {
     }
 }
 
-fn repository_of(ctx: &CallContext) -> Option<String> {
-    let remote = ctx.git_remote.as_deref().and_then(normalize_remote);
-    let source = remote.as_deref().or(ctx.cwd.as_deref())?;
-    source
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .filter(|segment| !segment.is_empty())
-        .map(str::to_string)
+fn repository(remote: &str) -> String {
+    normalize_remote(remote).unwrap_or_else(|| trim_folder(remote.trim()).to_string())
+}
+
+fn name_of(repository: &str) -> &str {
+    repository
+        .rsplit_once('/')
+        .map_or(repository, |(_, name)| name)
+}
+
+fn prefix_of(
+    ctx: &CallContext,
+    refs: &[record_refs::Model],
+    project: String,
+) -> Result<String, UnclearRepository> {
+    let of_kind = |kind: &'static str| refs.iter().filter(move |row| row.kind == kind);
+    let listed: BTreeSet<String> = of_kind("git").map(|row| repository(&row.value)).collect();
+    let Some(remote) = &ctx.git_remote else {
+        let folders: BTreeSet<&str> = of_kind("path").map(|row| trim_folder(&row.value)).collect();
+        let whole_project = ctx
+            .cwd
+            .as_deref()
+            .is_some_and(|cwd| folders == BTreeSet::from([trim_folder(cwd)]));
+        if listed.is_empty() && whole_project {
+            return Ok(String::new());
+        }
+        return Err(UnclearRepository::NoRemote { project });
+    };
+    let asking = repository(remote);
+    if !listed.contains(&asking) {
+        return Err(UnclearRepository::NotListed { project });
+    }
+    let name = name_of(&asking);
+    let same_name: Vec<String> = listed
+        .iter()
+        .filter(|found| name_of(found) == name)
+        .cloned()
+        .collect();
+    if same_name.len() > 1 {
+        return Err(UnclearRepository::SameName {
+            project,
+            refs: same_name,
+        });
+    }
+    if listed.len() < 2 {
+        return Ok(String::new());
+    }
+    Ok(format!("{name}/"))
 }
 
 fn entry(prefix: &str, change: FileChange) -> Entry {

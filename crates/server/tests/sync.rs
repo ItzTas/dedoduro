@@ -107,6 +107,28 @@ async fn sync_route_round_trip() {
 }
 
 #[tokio::test]
+async fn sync_and_pull_refuse_a_repository_the_project_does_not_list() {
+    let Some(server) = server().await else {
+        return;
+    };
+    let (authorization, project) = diary(&server).await;
+    let refs = json!({"id": project, "add_refs": [{"kind": "path", "value": "~/work"}]});
+    let set = post(&server, &authorization, "/api/v1/set", refs).await;
+    assert_eq!(set.status, 200, "{}", set.body);
+    let place =
+        json!({"changes": [], "cwd": "~/work/web", "git_remote": "git@github.com:x/web.git"});
+
+    for path in ["/api/v1/sync", "/api/v1/sync/pull"] {
+        let answer = post(&server, &authorization, path, place.clone()).await;
+
+        assert_eq!(answer.status, 422, "{}", answer.body);
+        assert_eq!(json(&answer)["error"], json!("unclear_repository"));
+        let message = json(&answer)["message"].as_str().unwrap().to_owned();
+        assert!(message.contains("the project dedoduro"), "{message}");
+    }
+}
+
+#[tokio::test]
 async fn sync_route_keeps_existing_documents_change_by_change() {
     let Some(server) = server().await else {
         return;

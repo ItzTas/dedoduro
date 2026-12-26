@@ -3,6 +3,23 @@ use crate::ids::{PendingId, RecordId, UploadId, VersionId};
 use crate::kinds::InvalidData;
 use crate::model::{ErrorMatch, PathError};
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum UnclearRepository {
+    #[error(
+        "add this repository's `git` ref to the project {project}; without it the diary cannot tell this repository's documents from another's"
+    )]
+    NotListed { project: String },
+    #[error(
+        "this repository has no `origin` remote, so the diary cannot tell its documents from another's; give the repository a remote and the project {project} its `git` ref"
+    )]
+    NoRemote { project: String },
+    #[error(
+        "the `git` refs {} of the project {project} have the same repository name, so their documents would overwrite each other; move one of them to another project",
+        .refs.join(" and ")
+    )]
+    SameName { project: String, refs: Vec<String> },
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
     #[error("record {0} not found")]
@@ -37,6 +54,8 @@ pub enum CoreError {
     UnknownProject { name: String, known: Vec<String> },
     #[error("ambiguous project, {} candidates", .candidates.len())]
     AmbiguousProject { candidates: Vec<(RecordId, String)> },
+    #[error(transparent)]
+    UnclearRepository(#[from] UnclearRepository),
     #[error("a similar error already exists ({} matches)", .matches.len())]
     DuplicateError { matches: Vec<ErrorMatch> },
     #[error("{} records are frozen inside the folder", .0.len())]

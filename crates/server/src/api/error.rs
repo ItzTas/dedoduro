@@ -139,6 +139,11 @@ impl From<CoreError> for ApiError {
                 "no_project",
                 json!({"cwd": cwd}),
             ),
+            CoreError::UnclearRepository(_) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unclear_repository",
+                json!({}),
+            ),
             CoreError::UnknownKind(kind) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "unknown_kind",
