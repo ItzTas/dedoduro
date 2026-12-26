@@ -179,7 +179,7 @@ fn hold_present(manifest: &mut Manifest, file: String, hash: Option<String>) {
 #[derive(Debug, thiserror::Error)]
 pub enum SendError {
     #[error("{0}")]
-    NoProject(String),
+    Refused(String),
     #[error("{0}")]
     Offline(String),
 }
@@ -190,7 +190,7 @@ impl From<ClientError> for SendError {
             ClientError::Refused {
                 status: 409 | 422,
                 message,
-            } => Self::NoProject(message),
+            } => Self::Refused(message),
             other => Self::Offline(other.to_string()),
         }
     }

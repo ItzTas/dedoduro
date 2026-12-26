@@ -354,13 +354,14 @@ fn sync_repositories(
             lines.extend(skipped.map(|(file, reason)| format!("{file}: {reason}")));
         }
         match sent {
-            Err(SendError::NoProject(_)) if is_marked => lines.push(format!(
-                "no project for {root}; run dedo sync there once it has one"
+            Err(SendError::Refused(message)) if is_marked => lines.push(format!(
+                "specs and plans not synced: {}. Run dedo sync in {root} once that is solved",
+                flatten(&message)
             )),
             Err(SendError::Offline(reason)) => {
                 let _ = writeln!(errors, "dedo hook: cannot sync {root}: {reason}");
             }
-            Ok(()) | Err(SendError::NoProject(_)) => {}
+            Ok(()) | Err(SendError::Refused(_)) => {}
         }
         if session.as_ref() == Some(&repository.root) {
             told.append(&mut lines);

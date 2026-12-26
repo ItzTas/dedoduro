@@ -133,6 +133,13 @@ fn sync(sandbox: &Sandbox) -> String {
     outcome.stdout
 }
 
+fn not_synced(root: &Path, message: &str) -> String {
+    format!(
+        "dedoduro: specs and plans not synced: {message}. Run dedo sync in {} once that is solved",
+        root.display()
+    )
+}
+
 fn counts(added: u32, updated: u32, unchanged: u32, moved: u32, obsolete: u32) -> String {
     format!(
         "{added} added, {updated} updated, {unchanged} unchanged, {moved} moved, {obsolete} obsolete, 0 frozen\n"
@@ -498,7 +505,8 @@ fn repository_without_project_stays_pending_while_the_list_is_locked() {
     assert_eq!(pending(&sandbox), [sandbox.cwd.to_str().unwrap()]);
     let message = told(&outcome);
     assert!(
-        message.contains("no project for") && message.contains("cannot update the pending list"),
+        message.contains("not synced: no project.")
+            && message.contains("cannot update the pending list"),
         "{message}"
     );
 }
@@ -983,14 +991,72 @@ fn repository_without_project_is_dropped_from_pending() {
     assert_eq!(unmarked.stdout, "");
     assert_eq!(
         told(&marked),
-        format!(
-            "dedoduro: no project for {}; run dedo sync there once it has one",
-            sandbox.cwd.display()
-        )
+        not_synced(&sandbox.cwd, "no project for cwd ~/work")
     );
     assert!(pending(&sandbox).is_empty());
     assert_eq!(command.code, 1);
     assert!(command.stderr.contains("no project"), "{}", command.stderr);
+}
+
+#[test]
+fn folder_of_several_projects_is_dropped_from_pending_with_the_server_message() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    project(&server, "twin", REMOTE);
+    let file = plan(&sandbox.cwd, "a.md", "# A");
+    edited(&sandbox, &file);
+
+    let outcome = stop(&sandbox, &sandbox.cwd);
+
+    assert_eq!(
+        told(&outcome),
+        not_synced(&sandbox.cwd, "ambiguous project, 2 candidates")
+    );
+    assert!(pending(&sandbox).is_empty());
+}
+
+#[test]
+fn unlisted_repository_beside_a_synced_one_is_refused_and_changes_nothing_of_it() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.post(
+        "/api/v1/add",
+        json!({"kind": "project", "title": "app", "refs": [
+            {"kind": "path", "value": "~/work"},
+            {"kind": "git", "value": REMOTE}
+        ]}),
+    );
+    let (api, web) = (sandbox.cwd.join("api"), sandbox.cwd.join("web"));
+    repository(&api, REMOTE);
+    repository(&web, "git@example.test:org/web.git");
+    plan(&api, "roadmap.md", "# api");
+    stop(&sandbox, &api);
+    let record = document(&server, "roadmap.md")["record"].clone();
+    let file = plan(&web, "roadmap.md", "# web");
+    plan(&web, "other.md", "# web only");
+    edited(&sandbox, &file);
+
+    let told = told(&stop(&sandbox, &web));
+    let commands = ["sync", "pull"].map(|name| sandbox.run(&[name, web.to_str().unwrap()], ""));
+    fs::remove_file(&file).unwrap();
+    let after_delete = sandbox.run(&["sync", web.to_str().unwrap()], "");
+
+    let refusal = "add this repository's `git` ref to the project app; without it the diary cannot tell this repository's documents from another's";
+    assert_eq!(told, not_synced(&web, refusal));
+    assert!(pending(&sandbox).is_empty());
+    for outcome in commands.iter().chain([&after_delete]) {
+        assert_eq!(outcome.code, 1);
+        assert_eq!(outcome.stdout, "");
+        assert_eq!(outcome.stderr, format!("dedo: {refusal}\n"));
+    }
+    assert_eq!(names(&server), ["roadmap.md"]);
+    assert_eq!(document(&server, "roadmap.md")["body"], "# api");
+    assert_eq!(status(&server, &record), "current");
+    let pull = sandbox.run(&["pull", api.to_str().unwrap()], "");
+    assert_eq!(pull.stdout, pulled(0, 1, 0), "{}", pull.stderr);
+    assert_eq!(read(&api, "roadmap.md"), "# api");
+    assert!(!api.join(format!("{PLANS}other.md")).exists());
 }
 
 #[test]

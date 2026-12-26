@@ -163,7 +163,7 @@ pub fn sync(
     let locked_by = deadline.unwrap_or_else(|| Instant::now() + LOCK_WAIT);
     let listed = match &sent {
         Ok(()) => conclude(dirs, repository, &manifest, locked_by),
-        Err(SendError::NoProject(_)) => pending::settle(dirs, &repository.root, locked_by),
+        Err(SendError::Refused(_)) => pending::settle(dirs, &repository.root, locked_by),
         Err(SendError::Offline(_)) if changed => mark_pending(dirs, &repository.root, locked_by),
         Err(SendError::Offline(_)) => Ok(()),
     };
