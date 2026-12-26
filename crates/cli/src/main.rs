@@ -1,6 +1,6 @@
 use dedoduro_cli::{
     Context, Dirs, NotifySend, Services, Streams, SystemClock, SystemKeyring, SystemSystemctl,
-    SystemdTimers, XdgOpen, run,
+    SystemdTimers, Terminal, XdgOpen, run,
 };
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
@@ -43,16 +43,17 @@ fn main() -> ExitCode {
         clock: &SystemClock,
         executable,
     };
+    let stdin = io::stdin();
     let context = Context {
         dirs: &dirs,
         store: Arc::new(SystemKeyring),
         opener: &XdgOpen,
         notify: &services,
         cwd,
-        interactive: io::stdin().is_terminal(),
+        terminal: stdin.is_terminal().then_some(&stdin as &dyn Terminal),
     };
     let mut streams = Streams {
-        stdin: &mut io::stdin().lock(),
+        stdin: &mut stdin.lock(),
         stdout: &mut io::stdout().lock(),
         stderr: &mut io::stderr().lock(),
     };

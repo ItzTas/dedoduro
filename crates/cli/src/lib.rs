@@ -10,6 +10,7 @@ mod opener;
 mod render;
 mod runbook;
 mod sync;
+mod terminal;
 
 use args::{Cli, Command};
 use clap::Parser;
@@ -23,6 +24,7 @@ pub use notify::{
     Systemctl, SystemdTimers, TimerError, Timers, WallClock,
 };
 pub use opener::{Opener, XdgOpen};
+pub use terminal::Terminal;
 
 pub struct Context<'a> {
     pub dirs: &'a Dirs,
@@ -30,7 +32,7 @@ pub struct Context<'a> {
     pub opener: &'a dyn Opener,
     pub notify: &'a Services<'a>,
     pub cwd: PathBuf,
-    pub interactive: bool,
+    pub terminal: Option<&'a dyn Terminal>,
 }
 
 pub struct Streams<'a> {

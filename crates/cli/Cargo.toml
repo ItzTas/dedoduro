@@ -20,6 +20,7 @@ keyring.workspace = true
 pulldown-cmark.workspace = true
 reqwest = { workspace = true, features = ["blocking", "json", "rustls"] }
 rpassword.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -33,5 +34,6 @@ axum.workspace = true
 dedodurod.workspace = true
 dedoduro-core.workspace = true
 dedoduro-test-support.workspace = true
+rustix = { workspace = true, features = ["pty"] }
 tokio.workspace = true
 tempfile.workspace = true

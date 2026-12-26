@@ -137,7 +137,7 @@ fn normalize(server: &str) -> anyhow::Result<String> {
 }
 
 fn read_token(context: &Context, streams: &mut Streams) -> anyhow::Result<Token> {
-    let typed = if context.interactive {
+    let typed = if context.terminal.is_some() {
         rpassword::prompt_password("Token: ")
     } else {
         let mut line = String::new();

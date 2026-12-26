@@ -139,7 +139,7 @@ fn notify(sandbox: &Sandbox, recorder: &Recorder, arguments: &[&str]) -> Outcome
         opener: &sandbox.opener,
         notify: &services,
         cwd: sandbox.cwd.clone(),
-        interactive: false,
+        terminal: None,
     };
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let code = dedoduro_cli::run(

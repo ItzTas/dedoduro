@@ -2,9 +2,12 @@
 mod interactive;
 mod support;
 
+use dedoduro_cli::Terminal;
 use dedodurod::storage::Storage;
-use interactive::{run_interactive, server_without_storage};
+use interactive::{Quiet, run_interactive, server_without_storage};
 use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, BufRead, Cursor, Read};
 use support::{Server, server, server_with};
@@ -380,6 +383,119 @@ fn end_of_input_stops_the_run() {
     assert!(logs(&server, &id).is_empty());
 }
 
+#[derive(Default)]
+struct Keyboard {
+    queued: RefCell<VecDeque<u8>>,
+    after_prompts: RefCell<VecDeque<&'static str>>,
+}
+
+impl Keyboard {
+    fn typing(ahead: &str, after_prompts: &[&'static str]) -> Self {
+        Self {
+            queued: RefCell::new(ahead.bytes().collect()),
+            after_prompts: RefCell::new(after_prompts.iter().copied().collect()),
+        }
+    }
+}
+
+impl Terminal for Keyboard {
+    fn discard_input(&self) -> io::Result<()> {
+        self.queued.borrow_mut().clear();
+        Ok(())
+    }
+}
+
+struct Typed<'a> {
+    keyboard: &'a Keyboard,
+    line: Vec<u8>,
+}
+
+impl Read for Typed<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.fill_buf()?.read(buffer)?;
+        self.consume(read);
+        Ok(read)
+    }
+}
+
+impl BufRead for Typed<'_> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if !self.line.is_empty() {
+            return Ok(&self.line);
+        }
+        let mut queued = self.keyboard.queued.borrow_mut();
+        if queued.is_empty() {
+            let typed = self.keyboard.after_prompts.borrow_mut().pop_front();
+            queued.extend(typed.unwrap_or_default().bytes());
+        }
+        let end = queued
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(queued.len(), |newline| newline + 1);
+        self.line.extend(queued.drain(..end));
+        Ok(&self.line)
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.line.drain(..amount);
+    }
+}
+
+#[test]
+fn input_typed_before_the_prompt_does_not_answer_it() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    let body = "```sh {step=one}\necho 1 > one\n```\n\n```sh {step=two}\necho 2 > two\n```\n";
+    let id = runbook(&server, "none", body);
+    let keyboard = Keyboard::typing("y\ny\n", &["y\ny\n", "n\n"]);
+    let mut typed = Typed {
+        keyboard: &keyboard,
+        line: Vec::new(),
+    };
+
+    let outcome = sandbox.execute(
+        sandbox.store.clone(),
+        &["runbook", &id],
+        &mut typed,
+        Some(&keyboard),
+    );
+
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    assert!(sandbox.cwd.join("one").exists());
+    assert!(!sandbox.cwd.join("two").exists());
+    assert_eq!(titles(&logs(&server, &id)), ["Restart: step one exited 0"]);
+}
+
+struct Stuck;
+
+impl Terminal for Stuck {
+    fn discard_input(&self) -> io::Result<()> {
+        Err(io::Error::other("the terminal is gone"))
+    }
+}
+
+#[test]
+fn input_that_cannot_be_discarded_stops_before_asking() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    let id = runbook(&server, "none", TWO_STEPS);
+
+    let outcome = sandbox.execute(
+        sandbox.store.clone(),
+        &["runbook", &id],
+        &mut Cursor::new(b"y\n"),
+        Some(&Stuck),
+    );
+
+    assert_eq!(outcome.code, 1);
+    assert_eq!(
+        outcome.stderr,
+        "dedo: cannot discard what was typed before the question: the terminal is gone\n"
+    );
+    assert_eq!(outcome.stdout, "Greet\necho hello | tee greeting.txt\n");
+    assert!(logs(&server, &id).is_empty());
+}
+
 struct ServerStopsWhileAsked {
     server: Option<Server>,
     answers: Cursor<&'static [u8]>,
@@ -412,7 +528,12 @@ fn log_that_cannot_be_saved_stops_the_run() {
         answers: Cursor::new(b"y\ny\n"),
     };
 
-    let outcome = sandbox.execute(sandbox.store.clone(), &["runbook", &id], &mut input, true);
+    let outcome = sandbox.execute(
+        sandbox.store.clone(),
+        &["runbook", &id],
+        &mut input,
+        Some(&Quiet),
+    );
 
     assert_eq!(outcome.code, 1);
     assert!(

@@ -1,6 +1,6 @@
 use dedoduro_cli::{
     Context, Desktop, DesktopError, Dirs, MemoryStore, Opener, Scheduled, Services, Streams,
-    Systemctl, TimerError, Timers, Token, TokenStore, Urgency, WallClock, run,
+    Systemctl, Terminal, TimerError, Timers, Token, TokenStore, Urgency, WallClock, run,
 };
 use dedoduro_core::clock::Clock;
 use dedoduro_core::migration::migrate;
@@ -144,7 +144,7 @@ impl Sandbox {
         stdin: &str,
     ) -> Outcome {
         let mut input = Cursor::new(stdin.as_bytes().to_vec());
-        self.execute(store, arguments, &mut input, false)
+        self.execute(store, arguments, &mut input, None)
     }
 
     pub fn execute(
@@ -152,7 +152,7 @@ impl Sandbox {
         store: Arc<dyn TokenStore + Send + Sync>,
         arguments: &[&str],
         input: &mut dyn BufRead,
-        interactive: bool,
+        terminal: Option<&dyn Terminal>,
     ) -> Outcome {
         let services = Services {
             timers: &NoTimers,
@@ -167,7 +167,7 @@ impl Sandbox {
             opener: &self.opener,
             notify: &services,
             cwd: self.cwd.clone(),
-            interactive,
+            terminal,
         };
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let code = run(

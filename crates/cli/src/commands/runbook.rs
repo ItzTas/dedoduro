@@ -59,7 +59,7 @@ pub fn run(
     names: &[String],
     list: bool,
 ) -> anyhow::Result<()> {
-    if !list && !context.interactive {
+    if !list && context.terminal.is_none() {
         bail!("runbook steps ask before they run; start dedo runbook from a terminal");
     }
     let id = id.strip_prefix(SCHEME).unwrap_or(id);
@@ -78,11 +78,15 @@ pub fn run(
     let steps =
         steps(&record.version.body).map_err(|error| anyhow!(visible(&error.to_string())))?;
     let steps = chosen(steps, names)?;
-    if list {
+    let Some(terminal) = context.terminal.filter(|_| !list) else {
         return print_list(streams, &steps);
-    }
+    };
     for step in &steps {
         show(streams, step)?;
+        terminal
+            .discard_input()
+            .context("cannot discard what was typed before the question")?;
+        ask(streams, step)?;
         let mut answer = String::new();
         if streams.stdin.read_line(&mut answer)? == 0 {
             writeln!(streams.stdout)?;
@@ -147,6 +151,10 @@ fn show(streams: &mut Streams, step: &Step) -> io::Result<()> {
     if !script.ends_with('\n') {
         writeln!(streams.stdout)?;
     }
+    Ok(())
+}
+
+fn ask(streams: &mut Streams, step: &Step) -> io::Result<()> {
     write!(streams.stdout, "run step {}? [y/N/q] ", step.name)?;
     streams.stdout.flush()
 }
