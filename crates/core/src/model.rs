@@ -270,6 +270,13 @@ pub struct SyncedDocument {
     pub record: RecordId,
     pub body: String,
     pub redacted: bool,
+    pub obsolete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SyncedDocuments {
+    pub documents: Vec<SyncedDocument>,
+    pub obsolete: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

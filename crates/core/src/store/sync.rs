@@ -5,7 +5,7 @@ use crate::error::UnclearRepository;
 use crate::ids::{RecordId, VersionId};
 use crate::model::{
     FileChange, NewRecord, ProjectArg, SyncBatch, SyncOutcome, SyncResult, SyncedDocument,
-    VersionPatch, normalize_path,
+    SyncedDocuments, VersionPatch, normalize_path,
 };
 use crate::redact::Redactor;
 use crate::resolve::{self, normalize_remote, trim_folder};
@@ -101,44 +101,58 @@ impl Store {
     pub async fn synced_documents(
         &self,
         ctx: &CallContext,
-    ) -> Result<Vec<SyncedDocument>, CoreError> {
+        with_obsolete: bool,
+    ) -> Result<SyncedDocuments, CoreError> {
         let shelf = self.shelf(ctx).await?;
         let rows = self
             .db
             .query_all_raw(sql(
-                "SELECT c.record_id, c.path, c.name, v.body
+                "SELECT c.record_id, c.path, c.name, c.status = $3, v.body
                  FROM record_current c
                  JOIN records r ON r.id = c.record_id
-                 JOIN record_versions v ON v.id = r.current_version_id
-                 WHERE c.kind = 'document' AND c.project = $1 AND c.status = $2
-                   AND c.name IS NOT NULL AND starts_with(c.path, $3)
+                 LEFT JOIN record_versions v
+                   ON v.id = r.current_version_id AND (c.status = $2 OR $5)
+                 WHERE c.kind = 'document' AND c.project = $1 AND c.status IN ($2, $3)
+                   AND c.name IS NOT NULL AND starts_with(c.path, $4)
                  ORDER BY c.path, c.name",
                 vec![
                     Uuid::from(shelf.project).into(),
                     CURRENT.into(),
+                    OBSOLETE.into(),
                     format!("{}{ROOT}", shelf.prefix).into(),
+                    with_obsolete.into(),
                 ],
             ))
             .await?;
         let mut documents = Vec::with_capacity(rows.len());
+        let mut obsolete_count = 0;
         for row in rows {
             let record: Uuid = row.try_get_by_index(0)?;
             let stored: String = row.try_get_by_index(1)?;
             let name: String = row.try_get_by_index(2)?;
-            let body: String = row.try_get_by_index(3)?;
+            let obsolete: bool = row.try_get_by_index(3)?;
+            let body: Option<String> = row.try_get_by_index(4)?;
             let path = stored[shelf.prefix.len()..].to_string();
             if place_of("", &path, &name).is_err() {
                 continue;
             }
+            obsolete_count += usize::from(obsolete);
+            let Some(body) = body else {
+                continue;
+            };
             documents.push(SyncedDocument {
                 path,
                 name,
                 record: record.into(),
                 redacted: body.contains("[REDACTED:"),
                 body,
+                obsolete,
             });
         }
-        Ok(documents)
+        Ok(SyncedDocuments {
+            documents,
+            obsolete: obsolete_count,
+        })
     }
 
     async fn shelf(&self, ctx: &CallContext) -> Result<Shelf, CoreError> {

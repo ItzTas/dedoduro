@@ -8,7 +8,7 @@ use axum::{Extension, Json};
 use dedoduro_core::ids::RecordId;
 use dedoduro_core::model::{
     CallContext, FileChange, MAX_SYNC_CHANGES, MAX_SYNC_FILE_BYTES, ProjectArg, SyncBatch,
-    SyncOutcome, SyncedDocument,
+    SyncOutcome, SyncedDocuments,
 };
 use dedoduro_core::resolve::resolve;
 use serde::{Deserialize, Serialize};
@@ -27,10 +27,19 @@ pub(super) struct Synced {
     outcomes: Vec<SyncOutcome>,
 }
 
+#[derive(Deserialize)]
+pub(super) struct PullParams {
+    #[serde(default)]
+    obsolete: bool,
+    #[serde(flatten)]
+    hook: Hook,
+}
+
 #[derive(Serialize)]
 pub(super) struct Pulled {
     project: Option<RecordId>,
-    documents: Vec<SyncedDocument>,
+    #[serde(flatten)]
+    listed: SyncedDocuments,
 }
 
 fn within_limits(changes: &[FileChange]) -> Result<(), ApiError> {
@@ -69,10 +78,10 @@ pub(super) async fn sync(
 pub(super) async fn pull(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
-    ApiJson(hook): ApiJson<Hook>,
+    ApiJson(params): ApiJson<PullParams>,
 ) -> Result<Json<Pulled>, ApiError> {
-    let ctx = caller(&principal, &hook, ProjectArg::FromContext);
+    let ctx = caller(&principal, &params.hook, ProjectArg::FromContext);
     let project = project_of(&state, &ctx).await?;
-    let documents = state.store.synced_documents(&ctx).await?;
-    Ok(Json(Pulled { project, documents }))
+    let listed = state.store.synced_documents(&ctx, params.obsolete).await?;
+    Ok(Json(Pulled { project, listed }))
 }

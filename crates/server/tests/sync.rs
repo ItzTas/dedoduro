@@ -93,6 +93,22 @@ async fn sync_route_round_trip() {
     assert_eq!(pulled["documents"].as_array().unwrap().len(), 3);
     assert_eq!(pulled["documents"][0]["name"], json!("b.md"));
     assert_eq!(pulled["documents"][0]["redacted"], json!(false));
+    assert_eq!(pulled["obsolete"], json!(0));
+
+    let deletion = json!([{"change": "deleted", "path": PLANS, "name": "b.md"}]);
+    post(&server, &authorization, "/api/v1/sync", hook(deletion)).await;
+    let place = json!({"cwd": "/home/me/dedoduro", "git_remote": REMOTE});
+    let mut with_obsolete = place.clone();
+    with_obsolete["obsolete"] = json!(true);
+
+    for (body, listed) in [(place, 2), (with_obsolete, 3)] {
+        let answer = post(&server, &authorization, "/api/v1/sync/pull", body).await;
+
+        assert_eq!(json(&answer)["obsolete"], json!(1), "{}", answer.body);
+        let documents = json(&answer)["documents"].clone();
+        assert_eq!(documents.as_array().unwrap().len(), listed);
+        assert_eq!(documents[0]["obsolete"], json!(listed == 3));
+    }
 
     let unknown = post(
         &server,

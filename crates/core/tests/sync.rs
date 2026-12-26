@@ -9,6 +9,7 @@ use dedoduro_core::ids::{RecordId, TokenId};
 use dedoduro_core::migration::migrate;
 use dedoduro_core::model::{
     Author, CallContext, FileChange, NewRecord, ProjectArg, SyncBatch, SyncOutcome, SyncResult,
+    SyncedDocuments,
 };
 use dedoduro_core::store::{Definition, HistoryEntry, SetChange, Store, StoreConfig};
 use serde_json::{Value, json};
@@ -546,7 +547,8 @@ async fn paths_outside_docs_superpowers_are_refused() {
             assert_eq!(outcome.record, None);
         }
     }
-    assert!(store.synced_documents(&ctx()).await.unwrap().is_empty());
+    let listed = store.synced_documents(&ctx(), false).await.unwrap();
+    assert!(listed.documents.is_empty());
 }
 
 #[tokio::test]
@@ -679,7 +681,11 @@ async fn project_with_two_repositories_prefixes_the_path() {
     );
     assert_eq!(added.path, PLANS);
     assert_eq!(untouched.result, SyncResult::Missing);
-    let listed = store.synced_documents(&ctx()).await.unwrap();
+    let listed = store
+        .synced_documents(&ctx(), false)
+        .await
+        .unwrap()
+        .documents;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].path, PLANS);
     assert_eq!(listed[0].name, "a.md");
@@ -699,7 +705,7 @@ async fn unknown_repository_is_no_project() {
     };
 
     let synced = store.sync_documents(&elsewhere, batch).await;
-    let listed = store.synced_documents(&elsewhere).await;
+    let listed = store.synced_documents(&elsewhere, false).await;
 
     assert!(matches!(synced, Err(CoreError::NoProject { .. })));
     assert!(matches!(listed, Err(CoreError::NoProject { .. })));
@@ -716,7 +722,7 @@ fn at(cwd: &str, remote: Option<&str>) -> CallContext {
 async fn refusal(store: &Store, caller: &CallContext) -> String {
     let changes = vec![present(PLANS, "a.md", "other"), deleted(PLANS, "b.md")];
     let synced = store.sync_documents(caller, SyncBatch { changes }).await;
-    let listed = store.synced_documents(caller).await;
+    let listed = store.synced_documents(caller, false).await;
 
     let Err(CoreError::UnclearRepository(problem)) = synced else {
         panic!("{synced:?}");
@@ -773,7 +779,11 @@ async fn a_repository_without_a_remote_syncs_when_its_folder_is_the_whole_projec
         .sync_documents(&caller, SyncBatch { changes })
         .await
         .unwrap();
-    let listed = store.synced_documents(&caller).await.unwrap();
+    let listed = store
+        .synced_documents(&caller, false)
+        .await
+        .unwrap()
+        .documents;
 
     assert_eq!(results(&synced), [SyncResult::Added]);
     assert_eq!(listed.len(), 1);
@@ -830,8 +840,24 @@ async fn git_refs_that_share_a_repository_name_are_refused_and_the_others_sync()
     );
 }
 
+fn summary(listed: &SyncedDocuments) -> Vec<(&str, &str, &str, bool, bool)> {
+    listed
+        .documents
+        .iter()
+        .map(|document| {
+            (
+                document.path.as_str(),
+                document.name.as_str(),
+                document.body.as_str(),
+                document.redacted,
+                document.obsolete,
+            )
+        })
+        .collect()
+}
+
 #[tokio::test]
-async fn pull_lists_current_documents_with_prefix_stripped_and_redaction_flag() {
+async fn pull_lists_documents_with_prefix_stripped_and_flags() {
     let other = "git@github.com:x/dedoduro-web.git";
     let Some((_db, store, _)) = setup_with_remotes(&[REMOTE, other]).await else {
         return;
@@ -854,33 +880,29 @@ async fn pull_lists_current_documents_with_prefix_stripped_and_redaction_flag() 
         ("dedoduro/docs/superpowers/plans/", "../../escape.md"),
         ("dedoduro/docs/superpowers/plans/", "script.sh"),
     ] {
-        add(
-            &store,
-            json!({"kind": "document", "path": path, "name": name, "body": "not synced"}),
-        )
-        .await;
+        for (name, status) in [
+            (name.to_string(), "current"),
+            (format!("old-{name}"), "obsolete"),
+        ] {
+            add(
+                &store,
+                json!({"kind": "document", "path": path, "name": name, "status": status, "body": "not synced"}),
+            )
+            .await;
+        }
     }
 
-    let listed = store.synced_documents(&ctx()).await.unwrap();
+    let current = store.synced_documents(&ctx(), false).await.unwrap();
+    let all = store.synced_documents(&ctx(), true).await.unwrap();
 
-    let seen: Vec<(&str, &str, &str, bool)> = listed
-        .iter()
-        .map(|document| {
-            (
-                document.path.as_str(),
-                document.name.as_str(),
-                document.body.as_str(),
-                document.redacted,
-            )
-        })
-        .collect();
-    assert_eq!(
-        seen,
-        [
-            (PLANS, "a.md", "plan", false),
-            (PLANS, "b.md", "token [REDACTED:github-pat]\n", true),
-            (SPECS, "a.md", "spec", false),
-        ]
+    let (plan, secret, gone, spec) = (
+        (PLANS, "a.md", "plan", false, false),
+        (PLANS, "b.md", "token [REDACTED:github-pat]\n", true, false),
+        (PLANS, "gone.md", "gone", false, true),
+        (SPECS, "a.md", "spec", false, false),
     );
-    assert_eq!(Some(listed[0].record), outcomes[4].record);
+    assert_eq!(summary(&current), [plan, secret, spec]);
+    assert_eq!(summary(&all), [plan, secret, gone, spec]);
+    assert_eq!((current.obsolete, all.obsolete), (1, 1));
+    assert_eq!(Some(current.documents[0].record), outcomes[4].record);
 }
