@@ -372,8 +372,10 @@ dedo runbook <id> --step restart   # only this one; repeat --step for more
 `<id>` is the record id, with or without `dedoduro://` in front. Steps chosen with `--step` keep
 the order of the document. Before each step, `dedo` prints the heading and the script and asks
 `run step <name>? [y/N/q]`: `y` runs it, `q` or the end of the input stops, and anything else
-skips it. Control characters other than newline and tab, and the bidirectional formatting
-characters, are printed escaped (`\u{1b}`). The script itself runs unchanged.
+skips it. Anything typed before the question appears is thrown away, so keys pressed while a step
+runs never answer the next one. Control characters other than newline and tab, and invisible or
+bidirectional characters such as a zero-width space, are printed escaped (`\u{1b}`). The script
+itself runs unchanged.
 
 A step runs with `bash -c` or `sh -c`:
 
