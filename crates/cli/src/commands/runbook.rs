@@ -98,15 +98,9 @@ pub fn run(
             _ => continue,
         }
         let ran = execute(step, &context.cwd, streams.stdout)?;
-        let code = ran.code;
-        record_run(&connection.client, streams.stderr, &record, step, &ran).with_context(|| {
-            format!(
-                "step {} ran and exited {code}, but its log cannot be saved",
-                step.name
-            )
-        })?;
-        if code != 0 {
-            bail!("step {} exited {code}", step.name);
+        record_run(&connection.client, streams.stderr, &record, step, &ran)?;
+        if ran.code != 0 {
+            bail!("step {} exited {}", step.name, ran.code);
         }
         ran.shown?;
     }
@@ -232,6 +226,7 @@ fn record_run(
         ran.code,
         ran.took.as_secs()
     );
+    let outcome = format!("step {} ran and exited {}", step.name, ran.code);
     let log: Written = client
         .post(
             &["api", "v1", "add"],
@@ -243,8 +238,9 @@ fn record_run(
                 "data": {"level": level},
                 "links": [{"kind": "relates_to", "to": runbook.id}],
             }),
-        )?
-        .json()?;
+        )
+        .and_then(|reply| reply.json())
+        .with_context(|| format!("{outcome}, but its log cannot be saved"))?;
     let output = String::from_utf8_lossy(&ran.output);
     let Err(error) = attach(client, project, step, &log.id, &output) else {
         return Ok(());
@@ -262,14 +258,19 @@ fn record_run(
             step.name
         )?;
     }
-    client.post(
-        &["api", "v1", "edit"],
-        &json!({
-            "id": log.id,
-            "base_version": log.version,
-            "body": format!("{body}\n\nOutput (last 20 KB):\n{}", fenced(tail(&output))),
-        }),
-    )?;
+    let end = tail(&output).replace('\0', "\u{fffd}");
+    client
+        .post(
+            &["api", "v1", "edit"],
+            &json!({
+                "id": log.id,
+                "base_version": log.version,
+                "body": format!("{body}\n\nOutput (last 20 KB):\n{}", fenced(&end)),
+            }),
+        )
+        .with_context(|| {
+            format!("{outcome} and its log was saved, but its output cannot be added to it")
+        })?;
     Ok(())
 }
 

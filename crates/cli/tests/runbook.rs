@@ -2,6 +2,9 @@
 mod interactive;
 mod support;
 
+use axum::http::StatusCode;
+use axum::routing::post;
+use axum::{Json, Router};
 use dedoduro_cli::Terminal;
 use dedodurod::storage::Storage;
 use interactive::{Quiet, run_interactive, server_without_storage};
@@ -10,7 +13,8 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, BufRead, Cursor, Read};
-use support::{Server, server, server_with};
+use support::{Sandbox, Server, server, server_with};
+use tokio::runtime::Runtime;
 
 const TWO_STEPS: &str = "# Deploy\n\n## Greet\n\n```bash {step=greet}\necho hello | tee greeting.txt\n```\n\n## Part\n\n```sh {step=part}\necho bye >&2\n```\n";
 
@@ -283,6 +287,79 @@ fn storage_off_puts_output_tail_in_the_log() {
         "é".repeat(10_239)
     );
     assert!(long.ends_with(&tail), "{} bytes", long.len());
+}
+
+#[test]
+fn nul_in_the_output_reaches_the_log_with_storage_off() {
+    let Some(server) = server_without_storage() else {
+        return;
+    };
+    let sandbox = server.sandbox();
+    let id = runbook(&server, "none", "```sh {step=nul}\nprintf 'a\\0b'\n```\n");
+
+    let outcome = run_interactive(&sandbox, &["runbook", &id], "y\n");
+
+    assert_eq!(outcome.stderr, "");
+    assert_eq!(outcome.code, 0);
+    let logs = logs(&server, &id);
+    assert!(text(&logs[0], "body").ends_with("```\na\u{fffd}b\n```"));
+}
+
+struct Fake {
+    _runtime: Runtime,
+    url: String,
+}
+
+fn server_that_cannot_edit(upload: StatusCode) -> Fake {
+    let runtime = Runtime::new().unwrap();
+    let record = json!({
+        "id": "r1", "kind": "document", "project": null,
+        "version": {
+            "id": "v1", "title": "Restart", "type": "runbook",
+            "body": "```sh {step=greet}\necho hello\n```\n"
+        }
+    });
+    let url = runtime.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route("/api/v1/get", post(|| async { Json(record) }))
+            .route(
+                "/api/v1/add",
+                post(|| async { Json(json!({"id": "l1", "version": "v2"})) }),
+            )
+            .route(
+                "/api/v1/request_upload",
+                post(move || async move { (upload, Json(json!({"message": "no uploads"}))) }),
+            )
+            .route(
+                "/api/v1/edit",
+                post(|| async {
+                    let refusal = Json(json!({"message": "no edits"}));
+                    (StatusCode::INTERNAL_SERVER_ERROR, refusal)
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        url
+    });
+    Fake {
+        _runtime: runtime,
+        url,
+    }
+}
+
+#[test]
+fn output_that_cannot_be_added_to_a_saved_log_is_reported() {
+    let fake = server_that_cannot_edit(StatusCode::SERVICE_UNAVAILABLE);
+    let sandbox = Sandbox::logged_in(&fake.url, "ddr_token");
+
+    let outcome = run_interactive(&sandbox, &["runbook", "r1"], "y\n");
+
+    assert_eq!(outcome.code, 1);
+    assert_eq!(
+        outcome.stderr,
+        "dedo: step greet ran and exited 0 and its log was saved, but its output cannot be added to it: no edits\n"
+    );
 }
 
 #[test]
