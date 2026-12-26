@@ -8,6 +8,7 @@ mod keyring;
 mod notify;
 mod opener;
 mod render;
+mod runbook;
 mod sync;
 
 use args::{Cli, Command};

@@ -1,5 +1,6 @@
 mod due;
 mod pull;
+mod runbook;
 mod sync;
 mod test_import;
 
@@ -88,6 +89,7 @@ pub fn execute(command: Command, context: &Context, streams: &mut Streams) -> an
             command: TokenCommand::Revoke { label },
         } => token_revoke(context, streams, &label),
         Command::Confirm { id } => confirm(context, streams, &id),
+        Command::Runbook { id, step, list } => runbook::run(context, streams, &id, &step, list),
         Command::Test {
             command:
                 TestCommand::Import {

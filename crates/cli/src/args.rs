@@ -60,6 +60,13 @@ pub enum Command {
     Confirm {
         id: String,
     },
+    Runbook {
+        id: String,
+        #[arg(long)]
+        step: Vec<String>,
+        #[arg(long)]
+        list: bool,
+    },
     Test {
         #[command(subcommand)]
         command: TestCommand,

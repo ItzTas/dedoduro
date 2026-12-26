@@ -131,6 +131,22 @@ pub fn flatten(text: &str) -> String {
         .join(" ")
 }
 
+pub fn visible(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            if !hides(character) {
+                return character.to_string();
+            }
+            character.escape_unicode().to_string()
+        })
+        .collect()
+}
+
+fn hides(character: char) -> bool {
+    matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        || (character.is_control() && !matches!(character, '\n' | '\t'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

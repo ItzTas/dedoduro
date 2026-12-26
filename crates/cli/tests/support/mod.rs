@@ -11,7 +11,7 @@ use dedodurod::storage::Storage;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::fs;
-use std::io::{self, Cursor};
+use std::io::{self, BufRead, Cursor};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -143,6 +143,17 @@ impl Sandbox {
         arguments: &[&str],
         stdin: &str,
     ) -> Outcome {
+        let mut input = Cursor::new(stdin.as_bytes().to_vec());
+        self.execute(store, arguments, &mut input, false)
+    }
+
+    pub fn execute(
+        &self,
+        store: Arc<dyn TokenStore + Send + Sync>,
+        arguments: &[&str],
+        input: &mut dyn BufRead,
+        interactive: bool,
+    ) -> Outcome {
         let services = Services {
             timers: &NoTimers,
             desktop: &NoDesktop,
@@ -156,15 +167,14 @@ impl Sandbox {
             opener: &self.opener,
             notify: &services,
             cwd: self.cwd.clone(),
-            interactive: false,
+            interactive,
         };
-        let mut input = Cursor::new(stdin.as_bytes().to_vec());
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let code = run(
             std::iter::once("dedo").chain(arguments.iter().copied()),
             &context,
             &mut Streams {
-                stdin: &mut input,
+                stdin: input,
                 stdout: &mut stdout,
                 stderr: &mut stderr,
             },
@@ -186,6 +196,10 @@ pub struct Server {
 }
 
 pub fn server() -> Option<Server> {
+    server_with(Some(Storage::memory()))
+}
+
+pub fn server_with(storage: Option<Storage>) -> Option<Server> {
     let runtime = Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -203,7 +217,7 @@ pub fn server() -> Option<Server> {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let app = router(
             AppState::new(clock.clone(), db.connection().clone(), url.parse().unwrap())
-                .with_storage(Some(Storage::memory())),
+                .with_storage(storage),
         );
         tokio::spawn(async move { axum::serve(listener, app).await });
         let token = admin::create_token(db.connection(), &clock, "laptop")
