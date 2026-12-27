@@ -13,9 +13,9 @@ pub enum FetchError {
     NotHttps,
     #[error("the client id must not use an IP address")]
     IpLiteral,
-    #[error("cannot resolve the client id host")]
+    #[error("the client id host has no public address")]
     Resolve(#[source] std::io::Error),
-    #[error("the client id host does not resolve to a public address")]
+    #[error("the client id host has no public address")]
     PrivateAddress(IpAddr),
     #[error("the client document did not arrive within 5 seconds")]
     Timeout,
@@ -56,7 +56,10 @@ async fn download(url: &Url) -> Result<Vec<u8>, FetchError> {
     let port = url.port_or_known_default().unwrap_or(443);
     let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
-        .map_err(FetchError::Resolve)?
+        .map_err(|error| {
+            tracing::warn!(%host, %error, "cannot resolve a client document host");
+            FetchError::Resolve(error)
+        })?
         .collect();
     if let Some(private) = addresses
         .iter()
@@ -146,15 +149,13 @@ fn public_v4(ip: Ipv4Addr) -> bool {
 }
 
 fn public_v6(ip: Ipv6Addr) -> bool {
-    let segments = ip.segments();
-    let private = ip.is_unspecified()
-        || ip.is_loopback()
-        || segments[0] & 0xfe00 == 0xfc00
-        || segments[0] & 0xffc0 == 0xfe80
-        || segments[0] & 0xff00 == 0xff00
-        || (segments[0] == 0x2001 && segments[1] == 0x0db8)
-        || (segments[0] == 0x64 && segments[1] == 0xff9b && segments[2..6] == [0, 0, 0, 0]);
-    !private
+    let [first, second, ..] = ip.segments();
+    let global_unicast = first & 0xe000 == 0x2000;
+    let protocol_assignment = first == 0x2001 && second < 0x0200;
+    let six_to_four = first == 0x2002;
+    let documentation =
+        (first == 0x2001 && second == 0x0db8) || (first == 0x3fff && second < 0x1000);
+    global_unicast && !(protocol_assignment || six_to_four || documentation)
 }
 
 #[cfg(test)]
@@ -162,7 +163,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn public_address_refuses_private_ranges() {
+    fn only_public_addresses_are_accepted() {
         for refused in [
             "127.0.0.1",
             "10.1.2.3",
@@ -185,10 +186,33 @@ mod tests {
             "64:ff9b::1",
             "ff02::1",
             "::",
+            "::10.0.0.1",
+            "64:ff9b::a00:1",
+            "64:ff9b:1::a00:1",
+            "100::1",
+            "2001::1",
+            "2001:2::1",
+            "2001:20::1",
+            "2002:a00:1::1",
+            "3fff::1",
+            "3fff:fff::1",
+            "5f00::1",
+            "fec0::1",
+            "febf::1",
         ] {
             assert!(!public_address(refused.parse().unwrap()), "{refused}");
         }
-        for accepted in ["1.1.1.1", "100.128.0.1", "2606:4700::1111", "172.32.0.1"] {
+        for accepted in [
+            "1.1.1.1",
+            "100.128.0.1",
+            "172.32.0.1",
+            "::ffff:1.1.1.1",
+            "2001:200::1",
+            "2001:4860:4860::8888",
+            "2606:4700::1111",
+            "2a00:1450::1",
+            "3fff:1000::1",
+        ] {
             assert!(public_address(accepted.parse().unwrap()), "{accepted}");
         }
     }

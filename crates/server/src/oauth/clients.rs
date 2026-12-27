@@ -222,11 +222,15 @@ fn valid_redirect_uri(uri: &str) -> bool {
 fn invisible(character: char) -> bool {
     matches!(
         character,
-        '\u{061c}'
+        '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
             | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
+            | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
             | '\u{feff}'
+            | '\u{e0000}'..='\u{e007f}'
     )
 }
 
@@ -518,6 +522,23 @@ mod tests {
             let mut spaced = valid();
             spaced["client_name"] = json!(format!("A{space}{space}B"));
             assert_eq!(document(spaced).unwrap().name, "A B", "{space:?}");
+        }
+        for invisible in [
+            '\u{ad}',
+            '\u{61c}',
+            '\u{180e}',
+            '\u{200b}',
+            '\u{202e}',
+            '\u{2060}',
+            '\u{206f}',
+            '\u{3164}',
+            '\u{feff}',
+            '\u{e0000}',
+            '\u{e007f}',
+        ] {
+            let mut hiding = valid();
+            hiding["client_name"] = json!(format!("A{invisible}B"));
+            assert_eq!(document(hiding).unwrap().name, "AB", "{invisible:?}");
         }
         let mut blank = valid();
         blank["client_name"] = json!("\n\u{7}");

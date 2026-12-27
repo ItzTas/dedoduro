@@ -1,4 +1,5 @@
 use dedodurod::admin;
+use dedodurod::{ClientDocuments, FetchError};
 use dedodurod_test_support::{
     Answer, CHALLENGE, FakeDocuments, Owner, TestServer, authorize_path, json, location, owner,
     parameters, register, registered_client, request_id, server, server_at,
@@ -11,6 +12,7 @@ use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use url::Url;
 use webauthn_rs::prelude::PublicKeyCredential;
 
@@ -574,6 +576,64 @@ async fn metadata_document_with_other_client_id_is_refused() {
             .body
             .contains("client_id does not equal the document URL")
     );
+}
+
+struct Unreachable;
+
+#[async_trait::async_trait]
+impl ClientDocuments for Unreachable {
+    async fn fetch(&self, url: &Url) -> Result<Vec<u8>, FetchError> {
+        if url.path() == "/private" {
+            return Err(FetchError::PrivateAddress("10.1.2.3".parse().unwrap()));
+        }
+        Err(FetchError::Resolve(std::io::Error::other(
+            "no such name: internal.example",
+        )))
+    }
+}
+
+#[tokio::test]
+async fn a_host_without_a_public_address_gets_one_answer_that_names_no_address() {
+    let Some(server) = server_with_client_documents(Arc::new(Unreachable)).await else {
+        return;
+    };
+
+    for path in ["private", "unknown"] {
+        let client_id = format!("https://internal.example/{path}");
+        let page = server.get(&authorize_path(&client_id, &[]), None).await;
+
+        assert_eq!(page.status, 400);
+        assert!(
+            page.body
+                .contains("the client id host has no public address"),
+            "{}",
+            page.body
+        );
+        assert!(!page.body.contains("10.1.2.3"), "{}", page.body);
+        assert!(!page.body.contains("internal.example"), "{}", page.body);
+    }
+}
+
+#[tokio::test]
+async fn authorize_escapes_the_client_name() {
+    let documents = FakeDocuments::new();
+    let mut hostile = document(DOCUMENT);
+    hostile["client_name"] = json!("<script>alert(1)</script>");
+    documents.serve(DOCUMENT, &hostile);
+    let Some(server) = server_with_client_documents(documents).await else {
+        return;
+    };
+
+    let page = server.get(&authorize_path(DOCUMENT, &[]), None).await;
+
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body
+            .contains("&#60;script&#62;alert(1)&#60;/script&#62; wants to read"),
+        "{}",
+        page.body
+    );
+    assert!(!page.body.contains("<script>alert(1)"), "{}", page.body);
 }
 
 #[tokio::test]
