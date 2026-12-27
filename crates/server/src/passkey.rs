@@ -321,7 +321,7 @@ async fn register_finish(
         .unwrap_or_else(|| "passkey".to_string());
     save(&state, &code, &label, &passkey, now).await?;
     Ok(Json(
-        json!({"message": format!("passkey {label} registered; you can close this page")}),
+        json!({"message": format!("registered as \"{label}\"; you can close this page")}),
     ))
 }
 

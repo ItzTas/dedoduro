@@ -2,8 +2,8 @@ use dedoduro_core::error::CoreError;
 use dedoduro_core::ids::PendingId;
 use dedodurod::admin;
 use dedodurod_test_support::{
-    Advancer, Answer, Owner, PUBLIC_URL, TestServer, origin, owner, post_json_at, register, server,
-    server_at, sign,
+    Advancer, Answer, Owner, PUBLIC_URL, TestServer, origin, owner, post_json_at, register,
+    register_as, server, server_at, sign,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities, ClientConfig,
@@ -297,6 +297,20 @@ async fn register_passkey_with_code() {
         .await,
         1
     );
+}
+
+#[tokio::test]
+async fn registering_a_passkey_answers_with_its_name() {
+    let Some(server) = server().await else { return };
+
+    for label in ["passkey", "laptop"] {
+        let (_, answer) = register_as(&server, &owner(), label).await;
+
+        assert_eq!(
+            json(&answer)["message"],
+            format!("registered as \"{label}\"; you can close this page")
+        );
+    }
 }
 
 #[tokio::test]

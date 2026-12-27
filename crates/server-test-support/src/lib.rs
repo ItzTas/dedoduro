@@ -403,6 +403,10 @@ pub fn owner() -> Owner {
 }
 
 pub async fn register(server: &TestServer, passkey: &Owner) -> String {
+    register_as(server, passkey, "laptop").await.0
+}
+
+pub async fn register_as(server: &TestServer, passkey: &Owner, label: &str) -> (String, Answer) {
     let (code, link) = admin::passkey_code(server.db.connection(), &server.clock(), &origin())
         .await
         .unwrap();
@@ -428,12 +432,12 @@ pub async fn register(server: &TestServer, passkey: &Owner) -> String {
     let finish = server
         .post_json(
             "/passkey/register/finish",
-            &json!({"code": code, "label": "laptop", "credential": credential}),
+            &json!({"code": code, "label": label, "credential": credential}),
             &[],
         )
         .await;
     assert_eq!(finish.status, 200, "{}", finish.body);
-    code
+    (code, finish)
 }
 
 pub fn sign(passkey: &Owner, start: &Answer) -> PublicKeyCredential {

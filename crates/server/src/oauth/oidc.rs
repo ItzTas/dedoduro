@@ -1,6 +1,6 @@
 use super::OAuth;
 use super::authorize::{
-    SIGN_IN_LIFETIME, complete, database, gone, live_request, refuse_request, see_other,
+    EXPIRED, SIGN_IN_LIFETIME, complete, database, gone, live_request, refuse_request, see_other,
 };
 use super::fetch::{FetchError, read_body};
 use super::secure_or_loopback;
@@ -37,7 +37,6 @@ const UNUSABLE_ANSWER: &str =
     "the sign-in provider's answer could not be used; go back and try again";
 const OTHER_BROWSER: &str =
     "this sign-in did not start in this browser; start it again from the app";
-const UNKNOWN_SIGN_IN: &str = "this sign-in expired; start it again from the app";
 const NOT_THE_OWNER: &str = "you signed in as someone who is not this diary's owner";
 
 pub(super) struct Oidc {
@@ -398,7 +397,7 @@ async fn claim(state: &AppState, sent_state: &str) -> Result<Attempt, Refusal> {
         ))
         .await
         .map_err(database)?
-        .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, UNKNOWN_SIGN_IN))?;
+        .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, EXPIRED))?;
     let read = || -> Result<Attempt, DbErr> {
         Ok(Attempt {
             request: row.try_get("", "id")?,

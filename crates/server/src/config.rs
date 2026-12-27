@@ -196,6 +196,7 @@ fn oidc_config(
     )?;
     let name = raw
         .name
+        .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| url.host_str().unwrap_or_default().to_owned());
     Ok(OidcConfig {
         issuer,
@@ -593,6 +594,21 @@ mod tests {
         assert_eq!(oidc.issuer, "http://127.0.0.1:8081");
         assert_eq!(oidc.name, "Zitadel");
         assert!(oidc.only);
+    }
+
+    #[test]
+    fn oidc_blank_name_falls_back_to_the_issuer_host() {
+        let dir = Dir::new();
+        for blank in ["name = \"\"\n", "name = \"  \"\n"] {
+            let config_file = oidc_file(&dir, "https://id.example/realms/me", "secret", blank);
+
+            let oidc = Config::load(&config_file, &env_of(&[DB]))
+                .unwrap()
+                .oidc
+                .unwrap();
+
+            assert_eq!(oidc.name, "id.example", "{blank}");
+        }
     }
 
     #[test]

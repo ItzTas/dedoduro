@@ -31,7 +31,7 @@ const MAX_UNFINISHED_REQUESTS: i64 = 1000;
 const MAX_STATE_BYTES: usize = 2048;
 const CHALLENGE_CHARS: usize = 43;
 const SELF_REGISTERED: &str = "registered itself; its name is not verified";
-const EXPIRED: &str = "this sign-in expired; start it again from the app";
+pub(super) const EXPIRED: &str = "this sign-in expired; start it again from the app";
 
 #[derive(Template)]
 #[template(path = "authorize.html")]
