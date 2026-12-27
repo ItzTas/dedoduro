@@ -16,6 +16,7 @@ use time::{Date, OffsetDateTime};
 const TIMEOUT: Duration = Duration::from_secs(2);
 const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
 const SESSION_END_TIMEOUT: Duration = Duration::from_secs(1);
+const NAMED_OBSOLETE: usize = 5;
 const NOT_LOGGED_IN: &str = "dedoduro: not logged in (run dedo login)";
 const UNREACHABLE: &str = "dedoduro: server unreachable";
 const HANDOFF_REASON: &str = "Write the dedoduro handoff: edit(id: \"current\") with what was done, where you stopped and the next step.";
@@ -320,6 +321,20 @@ pub fn post_tool_use(text: &str, context: &Context) -> anyhow::Result<()> {
         .context("cannot mark the repository to be synced")
 }
 
+fn marked_obsolete(files: &[String]) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let named = files.len().min(NAMED_OBSOLETE);
+    let mut names = files[..named].join(", ");
+    if files.len() > named {
+        names.push_str(&format!(" and {} more", files.len() - named));
+    }
+    Some(format!(
+        "marked obsolete, because the files are gone: {names}. dedo pull --obsolete writes them back"
+    ))
+}
+
 fn sync_repositories(
     connection: &Connection,
     cwd: Option<&str>,
@@ -349,6 +364,7 @@ fn sync_repositories(
         let is_marked = marked.contains(&repository.root);
         let root = repository.root.display();
         let mut lines = report.warnings;
+        lines.extend(marked_obsolete(&report.obsolete));
         if is_marked && sent.is_ok() {
             let skipped = report.skipped.iter();
             lines.extend(skipped.map(|(file, reason)| format!("{file}: {reason}")));

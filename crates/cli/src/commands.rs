@@ -11,6 +11,7 @@ use crate::hook::{Place, claude_code};
 use crate::keyring::Token;
 use crate::notify;
 use crate::render::{self, Hit, Listing, TokenInfo};
+use crate::sync::PullOptions;
 use crate::{Context, Streams};
 use anyhow::{Context as _, anyhow, bail};
 use serde::Deserialize;
@@ -79,7 +80,11 @@ pub fn execute(command: Command, context: &Context, streams: &mut Streams) -> an
         Command::Tree => tree(context, streams),
         Command::Report { since, until } => report(context, streams, since, until),
         Command::Sync { path } => sync::run(context, streams, path),
-        Command::Pull { path, force } => pull::run(context, streams, path, force),
+        Command::Pull {
+            path,
+            force,
+            obsolete,
+        } => pull::run(context, streams, path, PullOptions { force, obsolete }),
         Command::Due { project } => due::run(context, streams, project),
         Command::Notify { command } => notify::run(context, streams, command),
         Command::Token {

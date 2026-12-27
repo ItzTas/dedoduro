@@ -53,7 +53,7 @@ fn print(report: &Report, out: &mut dyn Write) -> io::Result<()> {
             report.updated,
             report.unchanged,
             report.moved,
-            report.obsolete,
+            report.obsolete.len(),
             report.frozen
         )?;
     } else {

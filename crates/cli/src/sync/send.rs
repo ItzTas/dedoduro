@@ -96,7 +96,7 @@ pub struct Report {
     pub updated: usize,
     pub unchanged: usize,
     pub moved: usize,
-    pub obsolete: usize,
+    pub obsolete: Vec<String>,
     pub frozen: usize,
     pub warnings: Vec<String>,
     pub skipped: Vec<(String, &'static str)>,
@@ -112,7 +112,7 @@ impl Report {
     }
 
     pub fn confirmed(&self) -> usize {
-        self.added + self.updated + self.unchanged + self.moved + self.obsolete + self.frozen
+        self.added + self.updated + self.unchanged + self.moved + self.obsolete.len() + self.frozen
     }
 
     fn apply(&mut self, outcome: Outcome, batch: &[LocalChange], manifest: &mut Manifest) {
@@ -132,7 +132,7 @@ impl Report {
                 self.moved += 1;
                 manifest.forget(&format!("{from_path}{from_name}"));
             }
-            Applied::Obsolete => self.obsolete += 1,
+            Applied::Obsolete => self.obsolete.push(file.clone()),
             Applied::Frozen => {
                 self.frozen += 1;
                 self.warnings.push(format!(

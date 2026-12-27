@@ -15,6 +15,7 @@ use std::path::{Component, Path, PathBuf};
 #[derive(Deserialize)]
 struct Listed {
     documents: Vec<Document>,
+    obsolete: usize,
 }
 
 #[derive(Deserialize)]
@@ -23,6 +24,13 @@ struct Document {
     name: String,
     body: String,
     redacted: bool,
+    obsolete: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct Options {
+    pub force: bool,
+    pub obsolete: bool,
 }
 
 #[derive(Default)]
@@ -31,6 +39,7 @@ pub struct Pulled {
     pub already_there: usize,
     pub kept: usize,
     pub failed: usize,
+    pub obsolete_left: usize,
     pub notes: Vec<String>,
 }
 
@@ -125,9 +134,13 @@ impl Puller<'_> {
             self.write(&relative, file, hash, document);
             return;
         };
+        if document.obsolete {
+            self.leave(&file, local == hash);
+            return;
+        }
         if local == hash {
             self.pulled.already_there += 1;
-            self.accept(file, hash, document.redacted);
+            self.accept(file, hash, document);
             return;
         }
         if document.redacted {
@@ -152,21 +165,37 @@ impl Puller<'_> {
             return;
         }
         self.pulled.written += 1;
-        self.accept(file, hash, document.redacted);
+        self.accept(file, hash, document);
     }
 
-    fn accept(&mut self, file: String, hash: String, redacted: bool) {
-        if redacted {
+    fn accept(&mut self, file: String, hash: String, document: &Document) {
+        if document.redacted {
             self.pulled.notes.push(format!(
                 "{} holds redacted secrets ([REDACTED:...]); put them back by hand",
                 flatten(&file)
             ));
+        }
+        if document.obsolete {
+            self.manifest.delete(file);
+            return;
         }
         let accepted = Accepted {
             hash,
             redacted: false,
         };
         self.manifest.record(file, accepted);
+    }
+
+    fn leave(&mut self, file: &str, same: bool) {
+        if same {
+            self.pulled.already_there += 1;
+            return;
+        }
+        self.pulled.kept += 1;
+        self.pulled.notes.push(format!(
+            "{} is kept, because the diary's copy is obsolete",
+            flatten(file)
+        ));
     }
 
     fn keep_from_redacted(&mut self, file: String, local: String) {
@@ -208,10 +237,11 @@ pub fn pull(
     connection: &Connection,
     dirs: &Dirs,
     repository: &Repository,
-    force: bool,
+    options: Options,
 ) -> Result<(Pulled, io::Result<()>), SendError> {
     let mut body = Map::new();
     Place::of(&repository.root, &dirs.home).describe(&mut body);
+    body.insert("obsolete".into(), Value::Bool(options.obsolete));
     let listed: Listed = connection
         .client
         .post(&["api", "v1", "sync", "pull"], &Value::Object(body))?
@@ -219,8 +249,11 @@ pub fn pull(
     let mut puller = Puller {
         root: &repository.root,
         manifest: manifest::load(dirs, repository, &connection.config.server),
-        force,
-        pulled: Pulled::default(),
+        force: options.force,
+        pulled: Pulled {
+            obsolete_left: if options.obsolete { 0 } else { listed.obsolete },
+            ..Pulled::default()
+        },
     };
     for document in &listed.documents {
         puller.document(document);

@@ -44,6 +44,8 @@ pub enum Command {
         path: Option<PathBuf>,
         #[arg(long)]
         force: bool,
+        #[arg(long)]
+        obsolete: bool,
     },
     Due {
         #[arg(long)]

@@ -1564,12 +1564,12 @@ fn listing(documents: Vec<(String, String)>) -> Fake {
         let documents: Vec<Value> = documents
             .iter()
             .map(|(path, name)| {
-                json!({"path": path, "name": name, "record": null, "body": "# diary", "redacted": false})
+                json!({"path": path, "name": name, "record": null, "body": "# diary", "redacted": false, "obsolete": false})
             })
             .collect();
         Answer::Reply(
             StatusCode::OK,
-            json!({"project": null, "documents": documents}),
+            json!({"project": null, "documents": documents, "obsolete": 0}),
         )
     })
 }
@@ -1788,4 +1788,130 @@ fn pull_keeps_a_secret_put_back_by_hand() {
 
     assert_eq!(output, format!("{}{}", differs("a.md"), pulled(0, 0, 1)));
     assert_eq!(read(&other.cwd, "a.md"), with_secret());
+}
+
+fn marked_obsolete(files: &str) -> String {
+    format!(
+        "dedoduro: marked obsolete, because the files are gone: {files}. dedo pull --obsolete writes them back"
+    )
+}
+
+#[test]
+fn stop_names_up_to_five_documents_it_marks_obsolete() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    let files: Vec<PathBuf> = (1..=8)
+        .map(|number| {
+            plan(
+                &sandbox.cwd,
+                &format!("{number}.md"),
+                &format!("# {number}"),
+            )
+        })
+        .collect();
+    plan(&sandbox.cwd, "stays.md", "# stays");
+    stop(&sandbox, &sandbox.cwd);
+
+    fs::remove_file(&files[7]).unwrap();
+    let one = stop(&sandbox, &sandbox.cwd);
+    for file in &files[..7] {
+        fs::remove_file(file).unwrap();
+    }
+    let seven = stop(&sandbox, &sandbox.cwd);
+
+    assert_eq!(told(&one), marked_obsolete(&format!("{PLANS}8.md")));
+    let named = ["1", "2", "3", "4", "5"].map(|number| format!("{PLANS}{number}.md"));
+    assert_eq!(
+        told(&seven),
+        marked_obsolete(&format!("{} and 2 more", named.join(", ")))
+    );
+    assert_eq!(names(&server), ["stays.md"]);
+}
+
+fn left_obsolete(sandbox: &Sandbox) {
+    let files = ["a.md", "b.md"].map(|name| plan(&sandbox.cwd, name, &format!("# {name}")));
+    plan(&sandbox.cwd, "c.md", "# C");
+    sync(sandbox);
+    for file in files {
+        fs::remove_file(file).unwrap();
+    }
+    stop(sandbox, &sandbox.cwd);
+}
+
+#[test]
+fn pull_counts_obsolete_documents_and_writes_them_when_asked() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    left_obsolete(&sandbox);
+    let other = other_machine(&server);
+    let hint =
+        "2 obsolete documents were not written; dedo pull --obsolete writes them\n".to_owned();
+
+    assert_eq!(pull(&other, &[]), pulled(1, 0, 0) + &hint);
+    for machine in [&sandbox, &other] {
+        assert_eq!(pull(machine, &["--obsolete"]), pulled(2, 1, 0));
+        assert_eq!(read(&machine.cwd, "a.md"), "# a.md");
+    }
+}
+
+#[test]
+fn file_pulled_from_an_obsolete_document_makes_it_current_at_the_next_stop() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    let other = other_machine(&server);
+    for machine in [&sandbox, &other] {
+        left_obsolete(&sandbox);
+        assert_eq!(names(&server), ["c.md"]);
+        pull(machine, &["--obsolete"]);
+
+        let outcome = stop(machine, &machine.cwd);
+
+        assert_eq!(outcome.stdout, "");
+        assert_eq!(names(&server), ["a.md", "b.md", "c.md"]);
+    }
+}
+
+#[test]
+fn pull_never_replaces_a_file_with_an_obsolete_document() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    left_obsolete(&sandbox);
+    let other = other_machine(&server);
+    plan(&other.cwd, "a.md", "# local");
+
+    for arguments in [&["--obsolete"][..], &["--obsolete", "--force"]] {
+        let output = pull(&other, arguments);
+
+        assert!(
+            output.starts_with(&format!(
+                "{PLANS}a.md is kept, because the diary's copy is obsolete\n"
+            )),
+            "{output}"
+        );
+        assert!(output.ends_with(" 1 kept\n"), "{output}");
+        assert_eq!(read(&other.cwd, "a.md"), "# local");
+    }
+}
+
+#[test]
+fn pull_warns_about_secrets_in_an_obsolete_document() {
+    let Some((_server, sandbox)) = diary() else {
+        return;
+    };
+    let file = plan(&sandbox.cwd, "a.md", &with_secret());
+    plan(&sandbox.cwd, "b.md", "# B");
+    sync(&sandbox);
+    fs::remove_file(file).unwrap();
+    sync(&sandbox);
+
+    let output = pull(&sandbox, &["--obsolete"]);
+
+    assert_eq!(
+        output,
+        format!("{}{}", holds_secrets("a.md"), pulled(1, 1, 0))
+    );
 }
