@@ -327,6 +327,10 @@ struct Fake {
 }
 
 fn server_that_cannot_edit(upload: StatusCode) -> Fake {
+    fake_server(json!({"id": "l1", "version": "v2"}), upload)
+}
+
+fn fake_server(added: Value, upload: StatusCode) -> Fake {
     let runtime = Runtime::new().unwrap();
     let record = json!({
         "id": "r1", "kind": "document", "project": null,
@@ -340,10 +344,7 @@ fn server_that_cannot_edit(upload: StatusCode) -> Fake {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new()
             .route("/api/v1/get", post(|| async { Json(record) }))
-            .route(
-                "/api/v1/add",
-                post(|| async { Json(json!({"id": "l1", "version": "v2"})) }),
-            )
+            .route("/api/v1/add", post(|| async { Json(added) }))
             .route(
                 "/api/v1/request_upload",
                 post(move || async move { (upload, Json(json!({"message": "no uploads"}))) }),
@@ -375,6 +376,23 @@ fn output_that_cannot_be_added_to_a_saved_log_is_reported() {
     assert_eq!(
         outcome.stderr,
         "dedo: step greet ran and exited 0 and its log was saved, but its output cannot be added to it: no edits\n"
+    );
+}
+
+#[test]
+fn log_whose_answer_cannot_be_read_may_have_been_saved() {
+    let fake = fake_server(json!("saved"), StatusCode::OK);
+    let sandbox = Sandbox::logged_in(&fake.url, "ddr_token");
+
+    let outcome = run_interactive(&sandbox, &["runbook", "r1"], "y\n");
+
+    assert_eq!(outcome.code, 1);
+    assert!(
+        outcome.stderr.starts_with(
+            "dedo: step greet ran and exited 0, but its log may not have been saved: the server sent an answer that cannot be read"
+        ),
+        "{}",
+        outcome.stderr
     );
 }
 

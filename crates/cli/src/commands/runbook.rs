@@ -252,7 +252,14 @@ fn record_run(
             }),
         )
         .and_then(|reply| reply.json())
-        .with_context(|| format!("{outcome}, but its log cannot be saved"))?;
+        .map_err(|error| {
+            let log = if may_have_arrived(&error) {
+                "may not have been saved"
+            } else {
+                "cannot be saved"
+            };
+            anyhow!(error).context(format!("{outcome}, but its log {log}"))
+        })?;
     let output = String::from_utf8_lossy(&ran.output);
     let Err(error) = attach(client, project, step, &log.id, &output) else {
         return Ok(());
@@ -272,6 +279,14 @@ fn record_run(
             format!("{outcome} and its log was saved, but its output cannot be added to it")
         })?;
     Ok(warned?)
+}
+
+fn may_have_arrived(error: &ClientError) -> bool {
+    match error {
+        ClientError::Unreadable(_) => true,
+        ClientError::Unreachable(error) => !error.is_connect(),
+        _ => false,
+    }
 }
 
 fn warn(stderr: &mut dyn Write, step: &Step, error: &ClientError) -> io::Result<()> {

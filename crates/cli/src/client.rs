@@ -139,7 +139,10 @@ impl Client {
         let url = Url::parse(url).map_err(|_| {
             ClientError::Unreadable("the upload address is not a valid URL".to_owned())
         })?;
-        read(self.http.put(url).body(body))
+        read(self.http.put(url).body(body)).map_err(|error| match error {
+            ClientError::Unreachable(error) => ClientError::Unreachable(error.without_url()),
+            other => other,
+        })
     }
 
     fn send(&self, request: RequestBuilder) -> Result<Reply, ClientError> {
@@ -175,4 +178,30 @@ pub fn endpoint(base: &Url, segments: &[&str], query: &[(&str, &str)]) -> Result
 fn envelope_message(body: &str) -> Option<String> {
     let value: Value = serde_json::from_str(body).ok()?;
     value.get("message")?.as_str().map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn failed_upload_does_not_show_its_address() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let token = Token::new("ddr_token".to_owned());
+        let client = Client::new("http://127.0.0.1:1", token, Duration::from_secs(5)).unwrap();
+
+        let refused = client.put_to(
+            &format!("http://{address}/upload/u1?token=once"),
+            Vec::new(),
+        );
+
+        let error = refused.err().unwrap();
+        assert!(matches!(error, ClientError::Unreachable(_)), "{error}");
+        let shown = format!("{:#}", anyhow::Error::from(error));
+        assert!(!shown.contains("once"), "{shown}");
+        assert!(!shown.contains("/upload/"), "{shown}");
+    }
 }
