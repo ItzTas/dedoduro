@@ -22,6 +22,8 @@ const UNUSED_CLIENT_AGE: Duration = Duration::hours(24);
 const MAX_UNUSED_CLIENTS: u64 = 100;
 const MAX_UNUSED_DOCUMENTS: u64 = 100;
 const MAX_REDIRECT_URIS: usize = 10;
+const MAX_REDIRECT_URI_BYTES: usize = 2048;
+pub(super) const MAX_REGISTRATION_BYTES: usize = 64 * 1024;
 const MAX_NAME_CHARS: usize = 100;
 const UNNAMED: &str = "unnamed client";
 
@@ -201,7 +203,7 @@ pub(super) fn has_control_or_space(text: &str) -> bool {
 }
 
 fn valid_redirect_uri(uri: &str) -> bool {
-    if has_control_or_space(uri) {
+    if uri.len() > MAX_REDIRECT_URI_BYTES || has_control_or_space(uri) {
         return false;
     }
     let Ok(url) = uri.parse::<Url>() else {
@@ -456,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn document_without_redirect_uris_is_refused() {
+    fn document_without_usable_redirect_uris_is_refused() {
         let mut missing = valid();
         missing.as_object_mut().unwrap().remove("redirect_uris");
         assert!(matches!(
@@ -473,6 +475,12 @@ mod tests {
         plain_http["redirect_uris"] = json!(["http://app.example/cb"]);
         assert!(matches!(
             document(plain_http),
+            Err(ClientRefusal::InvalidDocument(_))
+        ));
+        let mut long = valid();
+        long["redirect_uris"] = json!([format!("https://app.example/{}", "a".repeat(2029))]);
+        assert!(matches!(
+            document(long),
             Err(ClientRefusal::InvalidDocument(_))
         ));
     }

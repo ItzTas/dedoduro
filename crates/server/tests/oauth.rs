@@ -154,6 +154,23 @@ async fn register_refuses_non_loopback_http_redirect() {
 }
 
 #[tokio::test]
+async fn register_limits_the_length_of_a_redirect_uri_and_of_the_body() {
+    let Some(server) = server().await else { return };
+    let prefix = "https://app.example/";
+    let uri = |length: usize| format!("{prefix}{}", "a".repeat(length - prefix.len()));
+    let registration = |uri: String| json!({"redirect_uris": [uri]});
+
+    let longest = post_json(&server, "/oauth/register", &registration(uri(2048))).await;
+    let too_long = post_json(&server, "/oauth/register", &registration(uri(2049))).await;
+    let huge = post_json(&server, "/oauth/register", &registration(uri(64 * 1024))).await;
+
+    assert_eq!(longest.status, 201, "{}", longest.body);
+    assert_eq!(too_long.status, 400);
+    assert_eq!(json(&too_long)["error"], "invalid_redirect_uri");
+    assert_eq!(huge.status, 413);
+}
+
+#[tokio::test]
 async fn register_stops_at_one_hundred_unused_clients() {
     let Some(server) = server().await else { return };
     let body = json!({"redirect_uris": ["http://localhost/callback"]});

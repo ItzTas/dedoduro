@@ -6,6 +6,7 @@ mod token;
 
 use crate::app::AppState;
 use crate::config::OidcConfig;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
@@ -132,7 +133,10 @@ pub(crate) fn routes(oauth: &OAuth) -> Router<AppState> {
             "/.well-known/oauth-authorization-server",
             get(move || async move { Json(server) }),
         )
-        .route("/oauth/register", post(clients::register))
+        .route(
+            "/oauth/register",
+            post(clients::register).layer(DefaultBodyLimit::max(clients::MAX_REGISTRATION_BYTES)),
+        )
         .route("/oauth/authorize", get(authorize::authorize))
         .route("/oauth/token", post(token::token));
     if oauth.oidc.is_none() {
