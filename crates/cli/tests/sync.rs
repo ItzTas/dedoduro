@@ -1415,6 +1415,16 @@ fn unsent(file: &str) -> String {
     format!("{PLANS}{file} has changes that were not sent yet; the next sync sends them\n")
 }
 
+fn held_back(file: &str) -> String {
+    format!("{PLANS}{file} has changes that were not sent; dedo sync sends them\n")
+}
+
+fn may_hold_a_secret(file: &str) -> String {
+    format!(
+        "{PLANS}{file} differs from the diary and may hold a secret the diary does not have; dedo sync sends this version, dedo pull --force takes the diary's and loses the secret\n"
+    )
+}
+
 fn holds_secrets(file: &str) -> String {
     format!("{PLANS}{file} holds redacted secrets ([REDACTED:...]); put them back by hand\n")
 }
@@ -1513,7 +1523,7 @@ fn pull_keeps_an_edit_the_frozen_document_refused() {
 
     let output = pull(&sandbox, &[]);
 
-    assert_eq!(output, format!("{}{}", unsent("a.md"), pulled(0, 0, 1)));
+    assert_eq!(output, format!("{}{}", held_back("a.md"), pulled(0, 0, 1)));
     assert_eq!(read(&sandbox.cwd, "a.md"), "# A, edited");
 }
 
@@ -1762,7 +1772,10 @@ fn pull_keeps_a_file_whose_secret_only_exists_here() {
     let output = pull(&sandbox, &[]);
     let automatic = stop(&sandbox, &sandbox.cwd);
 
-    assert_eq!(output, format!("{}{}", differs("a.md"), pulled(0, 0, 1)));
+    assert_eq!(
+        output,
+        format!("{}{}", may_hold_a_secret("a.md"), pulled(0, 0, 1))
+    );
     assert_eq!(read(&sandbox.cwd, "a.md"), secret);
     assert_eq!(told(&automatic), "");
     assert_eq!(document(&server, "a.md")["body"], "# plan\n");
@@ -1786,7 +1799,10 @@ fn pull_keeps_a_secret_put_back_by_hand() {
 
     let output = pull(&other, &[]);
 
-    assert_eq!(output, format!("{}{}", differs("a.md"), pulled(0, 0, 1)));
+    assert_eq!(
+        output,
+        format!("{}{}", may_hold_a_secret("a.md"), pulled(0, 0, 1))
+    );
     assert_eq!(read(&other.cwd, "a.md"), with_secret());
 }
 
@@ -1914,4 +1930,57 @@ fn pull_warns_about_secrets_in_an_obsolete_document() {
         output,
         format!("{}{}", holds_secrets("a.md"), pulled(1, 1, 0))
     );
+}
+
+#[test]
+fn sync_command_sends_the_real_text_once_its_secret_is_allowed() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    plan(&sandbox.cwd, "a.md", &with_secret());
+    stop(&sandbox, &sandbox.cwd);
+    server.post(
+        "/api/v1/define",
+        json!({"what": "secret_exception", "rule": "github-pat", "value": format!("ghp_{}", "aB3".repeat(12))}),
+    );
+    server.advance(60);
+
+    let automatic = stop(&sandbox, &sandbox.cwd);
+
+    assert_eq!(automatic.stdout, "");
+    assert!(
+        document(&server, "a.md")["body"]
+            .as_str()
+            .unwrap()
+            .contains("[REDACTED:")
+    );
+    assert_eq!(sync(&sandbox), counts(0, 1, 0, 0, 0));
+    assert_eq!(document(&server, "a.md")["body"], with_secret());
+    assert_eq!(sync(&sandbox), "nothing to send\n");
+}
+
+#[test]
+fn sync_command_sends_a_file_that_pull_kept_from_a_redacted_copy() {
+    let Some((server, sandbox)) = diary() else {
+        return;
+    };
+    plan(&sandbox.cwd, "a.md", &with_secret());
+    sync(&sandbox);
+    let other = other_machine(&server);
+    pull(&other, &[]);
+    server.advance(60);
+    plan(&sandbox.cwd, "a.md", &format!("# again\n{}", with_secret()));
+    sync(&sandbox);
+
+    let output = pull(&other, &[]);
+    let automatic = stop(&other, &other.cwd);
+
+    assert_eq!(
+        output,
+        format!("{}{}", keeps_secrets("a.md"), pulled(0, 0, 1))
+    );
+    assert_eq!(automatic.stdout, "");
+    server.advance(60);
+    assert_eq!(sync(&other), counts(0, 1, 0, 0, 0));
+    assert_eq!(document(&server, "a.md")["body"], read(&other.cwd, "a.md"));
 }

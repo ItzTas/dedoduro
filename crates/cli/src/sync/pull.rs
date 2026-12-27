@@ -204,22 +204,33 @@ impl Puller<'_> {
             "{} is kept, because the diary's copy has redacted secrets; dedo sync sends this version",
             flatten(&file)
         ));
-        if self.manifest.hash_of(&file) != Some(&local) {
-            self.manifest.hold(file, local);
-        }
+        self.manifest.hold(file, local);
     }
 
     fn keep(&mut self, file: String, local: String, diary: &String) {
         self.pulled.kept += 1;
-        if self.manifest.hash_of(&file) == Some(diary) {
-            self.pulled.notes.push(format!(
-                "{} has changes that were not sent yet; the next sync sends them",
-                flatten(&file)
-            ));
+        let accepted = self.manifest.files.get(&file);
+        if accepted.is_some_and(|accepted| accepted.hash == *diary) {
+            let unsent = if self.manifest.is_held(&file, &local) {
+                "not sent; dedo sync sends them"
+            } else {
+                "not sent yet; the next sync sends them"
+            };
+            self.pulled
+                .notes
+                .push(format!("{} has changes that were {unsent}", flatten(&file)));
             return;
         }
+        let (differs, forced) = if accepted.is_some_and(|accepted| accepted.redacted) {
+            (
+                "differs from the diary and may hold a secret the diary does not have",
+                " and loses the secret",
+            )
+        } else {
+            ("differs from the diary", "")
+        };
         self.pulled.notes.push(format!(
-            "{} differs from the diary; dedo sync sends this version, dedo pull --force takes the diary's",
+            "{} {differs}; dedo sync sends this version, dedo pull --force takes the diary's{forced}",
             flatten(&file)
         ));
         self.manifest.hold(file, local);

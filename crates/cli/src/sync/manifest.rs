@@ -43,6 +43,10 @@ impl Manifest {
         self.files.insert(file, accepted);
     }
 
+    pub(super) fn is_held(&self, file: &str, hash: &str) -> bool {
+        self.held.get(file).is_some_and(|held| held == hash)
+    }
+
     pub(super) fn hold(&mut self, file: String, hash: String) {
         self.held.insert(file, hash);
     }
