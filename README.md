@@ -43,7 +43,7 @@ Write a config file for the server:
 
 ```toml
 bind = "127.0.0.1:8080"
-public_url = "http://127.0.0.1:8080"
+public_url = "http://localhost:8080"
 database_url_file = "/path/to/file/holding/the/database/url"
 ```
 
@@ -66,8 +66,8 @@ dedodurod serve
 ## Log in
 
 ```sh
-dedo login --server http://127.0.0.1:8080   # paste the token when asked
-dedo status                                  # the panel for the current folder
+dedo login --server http://localhost:8080   # paste the token when asked
+dedo status                                 # the panel for the current folder
 ```
 
 The token goes to the system keyring, not to a file. `dedo logout` removes it.
@@ -130,17 +130,18 @@ only = false
   environment; when both are set, the environment wins. The server sends it to the token endpoint
   with HTTP Basic authentication (`client_secret_basic`).
 - `subject` is the `sub` claim of your account, the value the provider puts in the ID tokens it
-  issues for you. Any other account is refused. The provider's admin console or documentation says
-  where to find it.
+  issues for you. Any other account is refused. In Zitadel it is the User ID on the account's page
+  in the console. In Keycloak it is the ID on the Details tab of the user, unless the client has a
+  pairwise subject mapper.
 - `name` is the text on the button, `Sign in with <name>`. It defaults to the issuer's host.
 - `only = true` hides the passkey button on the consent page. Confirming deletes still uses a
   passkey.
 
 The sign-in has to finish in the browser that started it, within the 10 minutes the consent page
-lasts. The server checks this with a cookie. Over HTTPS it is a `__Host-` cookie, which only an HTTPS
-server on your `public_url` host can set. On a loopback HTTP address, servers on other ports of the same host
-share cookies with dedoduro, so the check holds only if you trust them. The server connects to the provider directly and does not use `HTTP_PROXY` or
-`HTTPS_PROXY`.
+lasts. The server checks this with a cookie. Over HTTPS it is a `__Host-` cookie, which only an
+HTTPS server on your `public_url` host can set. On a loopback HTTP address, servers on other ports
+of the same host share cookies with dedoduro, so the check holds only if you trust them. The server
+connects to the provider directly and does not use `HTTP_PROXY` or `HTTPS_PROXY`.
 
 ## Claude Code plugin
 
@@ -148,7 +149,7 @@ share cookies with dedoduro, so the check holds only if you trust them. The serv
 server address, then load the plugin:
 
 ```sh
-export DEDODURO_URL=http://127.0.0.1:8080
+export DEDODURO_URL=http://localhost:8080
 claude --plugin-dir plugin
 ```
 
@@ -178,7 +179,7 @@ curl -H "$(dedo auth header)" -H 'Content-Type: application/json' \
   -d '{"kind": "project", "title": "billing",
        "refs": [{"kind": "path", "value": "~/Workspace/billing"},
                 {"kind": "git", "value": "git@github.com:example/billing.git"}]}' \
-  http://127.0.0.1:8080/api/v1/add
+  http://localhost:8080/api/v1/add
 ```
 
 ## Superpowers specs and plans
@@ -190,9 +191,29 @@ symbolic links are not followed. The diary's copy has its secrets redacted, like
 
 ### Set it up
 
-Add `docs/superpowers/` to your global git ignore. `git config --global core.excludesFile` shows
-where that file is; when it prints nothing, Git reads `~/.config/git/ignore`. In each repository
-that already tracks the folder, run this once and commit:
+Give each repository's project a `git` ref with the URL of its `origin` remote (see Register a
+project), so that every clone reaches the same documents. To add one to a project you already
+have, ask the agent to `set` it with `add_refs`.
+
+Next, define the two type rules, once for the whole diary. Do it before the first sync, so the
+imported documents get their type:
+
+```sh
+curl -H "$(dedo auth header)" -H 'Content-Type: application/json' \
+  -d '{"what": "type_rule", "pattern": "**/docs/superpowers/plans/*.md", "type": "plan"}' \
+  http://localhost:8080/api/v1/define
+curl -H "$(dedo auth header)" -H 'Content-Type: application/json' \
+  -d '{"what": "type_rule", "pattern": "**/docs/superpowers/specs/*.md", "type": "spec"}' \
+  http://localhost:8080/api/v1/define
+```
+
+Then import what already exists: run `dedo sync` in each repository. It takes a path too, as in
+`dedo sync ~/Workspace/billing`.
+
+With the documents in the diary, take the folder out of git. Add `docs/superpowers/` to your
+global git ignore. `git config --global core.excludesFile` shows where that file is; when it
+prints nothing, Git reads `~/.config/git/ignore`. In each repository that already tracks the
+folder, run this once and commit:
 
 ```sh
 git rm -r --cached docs/superpowers
@@ -201,24 +222,34 @@ git rm -r --cached docs/superpowers
 In your other clones of the repository, pulling that commit deletes the files. Run `dedo pull`
 there right after it, before a turn ends, or their documents may become `obsolete`.
 
-Give each repository's project a `git` ref with the remote URL (see Register a project), so that
-every clone reaches the same documents. To add one to a project you already have, ask the agent to
-`set` it with `add_refs`.
+### Repositories the diary refuses
 
-Then define the two type rules, once for the whole diary. Do it before the first sync, so the
-imported documents get their type:
+A project also matches by folder, so the server checks which of its repositories is asking. It
+refuses to sync or pull in these cases:
 
-```sh
-curl -H "$(dedo auth header)" -H 'Content-Type: application/json' \
-  -d '{"what": "type_rule", "pattern": "**/docs/superpowers/plans/*.md", "type": "plan"}' \
-  http://127.0.0.1:8080/api/v1/define
-curl -H "$(dedo auth header)" -H 'Content-Type: application/json' \
-  -d '{"what": "type_rule", "pattern": "**/docs/superpowers/specs/*.md", "type": "spec"}' \
-  http://127.0.0.1:8080/api/v1/define
-```
+- The repository's `origin` remote is not one of the project's `git` refs. A `path` ref on a
+  parent folder is not enough, because every repository inside it matches. Add the `git` ref.
+- The repository has no `origin` remote. This works only for a project with no `git` ref and a
+  single `path` ref, which has to be the repository's own folder.
+- Two `git` refs of the project end in the same name, such as `a/billing` and `b/billing`. Both
+  repositories are refused until you move one of them to another project.
 
-To import what already exists, run `dedo sync` in each repository. It takes a path too:
-`dedo sync ~/Workspace/billing`.
+`dedo sync` and `dedo pull` print the reason and exit 1.
+
+### Before you visit an older branch
+
+Git overwrites and deletes ignored files without asking. A branch or commit from before the one
+that untracked the folder still has its own `docs/superpowers/`. Checking it out replaces your
+newer files, and going back deletes them. The next time a turn ends, the documents of the deleted
+files become `obsolete`.
+
+- Run `dedo sync` before you check out such a branch, so the diary has your latest text.
+- Merge the untracking commit into the branches you still work on.
+- To get the files back, return to your branch and run `dedo pull --obsolete`. It writes every
+  document whose file is missing, including the ones you deleted on purpose.
+
+If a turn ended while you were on the older branch, its text was saved as the latest version of
+those documents. The newer text is still in each document's history, where the agent can read it.
 
 ### What happens each turn
 
@@ -228,18 +259,21 @@ marked one, and sends what changed since the last sync. It compares the files th
 also sees what a shell command wrote, moved or deleted. Warnings show up as messages that start
 with `dedoduro:`.
 
-If the server cannot be reached, the changes go at the end of a later turn. A repository with no
-project in the diary is dropped from the marked list with a warning. Once it has a project, run
-`dedo sync` there.
+If the server cannot be reached, the changes go at the end of a later turn. A marked repository
+that has no project in the diary, or that the diary refuses, leaves the marked list with a warning
+that gives the reason. Run `dedo sync` there once you have fixed it.
 
 - A deleted file makes its document `obsolete`, and creating the file again makes it `current`.
-  A file moved without changes keeps its record. Removing the whole `docs/superpowers/` folder
-  marks nothing.
+  The hook names the documents it marked, up to five of them. A file moved without changes keeps
+  its record. Removing the whole `docs/superpowers/` folder marks nothing.
 - A frozen document is not overwritten. The hook says so once and does not send that content
   again by itself.
 - The automatic sync never replaces a document with a file that is new to that folder and has
   other content, as happens with a second clone, a worktree or a merge. It says so and leaves the
   document alone until the file changes. `dedo sync` sends the local version.
+- `dedo sync` sends a file again, even unchanged, if the diary redacted a secret in it. That is how
+  the real text gets in after you add a `secret_exception`. If the document changed on another
+  machine since, this file replaces that version, which stays in the history.
 - A linked worktree never marks documents obsolete. A file renamed there becomes a new document.
 - When a project has two or more `git` refs, each repository's documents go under a folder with
   the repository's name, such as `billing/docs/superpowers/`. Documents synced before you added
@@ -256,23 +290,35 @@ one that holds the path you give it.
   file in which the diary redacted a secret when that folder sent it: it may hold the only copy,
   so it is kept.
 - It keeps a file that has other changes, and says which case it is. When only the file changed,
-  the next sync sends it. When the diary changed too, or `dedo pull` cannot tell, the automatic
-  sync leaves the file alone until it changes again, and `dedo sync` sends it right away.
+  the next sync sends it, unless the automatic sync already left that change alone; then it takes
+  `dedo sync`. When the diary changed too, or `dedo pull` cannot tell, the automatic sync leaves
+  the file alone until it changes again, and `dedo sync` sends it right away.
 - `dedo pull --force` overwrites kept files with the diary's version, except as described in the
-  next item.
+  next item. That includes a file whose secret exists only there, so save the secret first. The
+  message about the kept file warns you when that may be the case.
 - A document with redacted secrets is written with `[REDACTED:...]` in their place, for you to
   fill in by hand. It never replaces a file with other content, not even with `--force`, because
   that file may hold the only copy of the secret.
+- `dedo pull --obsolete` also writes the obsolete documents whose file is missing. It never
+  replaces an existing file with one, not even with `--force`. The next sync sends the files it
+  wrote, and their documents are `current` again.
 
 `dedo pull` never deletes a local file. It ends with a count such as
-`2 written, 5 already there, 1 kept`. If a file cannot be read or written, it names the file,
-goes on with the others and exits with an error.
+`2 written, 5 already there, 1 kept`, followed by how many obsolete documents it did not write, if
+there are any. If a file cannot be read or written, it names the file, goes on with the others and
+exits with an error.
 
 To take the diary's redacted copy anyway, delete the file and run `dedo pull` before the turn
 ends. Otherwise the automatic sync sends the deletion and the document becomes `obsolete`.
 
 What a folder last synced is remembered for one server. After you point `dedo` at another one,
 everything is sent to the new server, and `dedo pull` does not treat any file as unchanged.
+
+After you restore an older backup of the database, that memory describes a diary that no longer
+exists. On each machine, remove the folder `~/.local/state/dedoduro/sync/` and run `dedo sync` in
+every repository, which sends all the files again. Do it before any `dedo pull`, or files that did
+not change since the last sync are replaced with the older text. A document whose file you deleted
+after the backup is `current` again in the restored database, so mark it `obsolete` by hand.
 
 ## Attachments
 
@@ -372,10 +418,10 @@ dedo runbook <id> --step restart   # only this one; repeat --step for more
 `<id>` is the record id, with or without `dedoduro://` in front. Steps chosen with `--step` keep
 the order of the document. Before each step, `dedo` prints the heading and the script and asks
 `run step <name>? [y/N/q]`: `y` runs it, `q` or the end of the input stops, and anything else
-skips it. Anything typed before the question appears is thrown away, so keys pressed while a step
-runs never answer the next one. Control characters other than newline and tab, and invisible or
-bidirectional characters such as a zero-width space, are printed escaped (`\u{1b}`). The script
-itself runs unchanged.
+skips it. With the terminal in its normal line mode, anything typed before the question appears is
+thrown away, so keys pressed while a step runs do not answer the next one. Control characters other
+than newline and tab, and invisible or bidirectional characters such as a zero-width space, are
+printed escaped (`\u{1b}`). The script itself runs unchanged.
 
 A step runs with `bash -c` or `sh -c`:
 
@@ -394,7 +440,8 @@ the log's body instead. The same happens when the upload fails for another reaso
 A skipped step leaves no log.
 
 A step that exits with anything but 0 (a signal counts as -1) stops the run, and `dedo` exits 1.
-It also stops if a log cannot be saved, and says which step ran and how it exited.
+It also stops if a log cannot be saved, or if the server's answer leaves that in doubt, and says
+which step ran and how it exited.
 
 In a Claude Code session, Claude runs the steps with its own Bash tool, one call per step, so your
 usual permission prompts apply. The plugin's skill tells it to log each run.

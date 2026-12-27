@@ -2,7 +2,9 @@
 name: dedoduro
 description: >-
   Use when recording work in the dedoduro diary, such as logging what happened, saving something
-  worth knowing, noting an error and its fix, or writing the session handoff before stopping.
+  worth knowing, noting an error and its fix, or writing the session handoff before stopping. Also
+  use when asked to run a runbook, and when writing or looking for superpowers specs and plans
+  (docs/superpowers/).
 ---
 
 # Recording work in dedoduro
