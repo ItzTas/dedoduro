@@ -1,7 +1,7 @@
 use dedoduro_core::archive::{ArchivedRecord, ArchivedVersion, Group, MonthError};
 use dedoduro_core::ids::RecordId;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use thiserror::Error;
 use time::format_description::well_known::Rfc3339;
 
@@ -20,6 +20,8 @@ pub enum MarkdownError {
     UnclosedBlock,
     #[error("a fenced block is out of place")]
     UnexpectedBlock,
+    #[error("the file does not hold as many records or versions as it says")]
+    CountMismatch,
     #[error("a fenced block holds invalid JSON")]
     Json(#[from] serde_json::Error),
     #[error("the header month is invalid")]
@@ -36,6 +38,7 @@ struct Header {
     format: u64,
     project: Option<RecordId>,
     month: String,
+    records: usize,
 }
 
 struct Block<'a> {
@@ -48,6 +51,7 @@ pub fn render(group: Group, records: &[ArchivedRecord]) -> Result<String, serde_
         format: FORMAT,
         project: group.project,
         month: group.month.to_string(),
+        records: records.len(),
     })?;
     let mut text = format!("# Diary, {}\n", group.month);
     push_block(&mut text, BLOCK_FENCE, "json", &header);
@@ -68,7 +72,9 @@ fn push_record(text: &mut String, record: &ArchivedRecord) -> Result<(), serde_j
         None => record.kind.clone(),
     };
     push_heading(text, "##", &heading);
-    push_json(text, record, "versions")?;
+    let mut fields = serde_json::to_value(record)?;
+    fields["versions"] = record.versions.len().into();
+    push_json(text, &fields)?;
     for version in &record.versions {
         push_version(text, version)?;
     }
@@ -81,7 +87,11 @@ fn push_version(text: &mut String, version: &ArchivedVersion) -> Result<(), serd
         .format(&Rfc3339)
         .map_err(serde::ser::Error::custom)?;
     push_heading(text, "###", &created);
-    push_json(text, version, "body")?;
+    let mut fields = serde_json::to_value(version)?;
+    if let Value::Object(fields) = &mut fields {
+        fields.remove("body");
+    }
+    push_json(text, &fields)?;
     let fence = BODY_FENCE.max(longest_run(&version.body) + 1);
     push_block(text, fence, "text", &version.body);
     Ok(())
@@ -92,20 +102,12 @@ fn push_heading(text: &mut String, level: &str, heading: &str) {
     text.push_str(&format!("\n{level} {heading}\n"));
 }
 
-fn push_json(
-    text: &mut String,
-    value: &impl Serialize,
-    without: &str,
-) -> Result<(), serde_json::Error> {
-    let mut value = serde_json::to_value(value)?;
-    if let Value::Object(fields) = &mut value {
-        fields.remove(without);
-    }
+fn push_json(text: &mut String, value: &Value) -> Result<(), serde_json::Error> {
     push_block(
         text,
         BLOCK_FENCE,
         "json",
-        &serde_json::to_string_pretty(&value)?,
+        &serde_json::to_string_pretty(value)?,
     );
     Ok(())
 }
@@ -128,44 +130,58 @@ pub fn parse(text: &str) -> Result<(Group, Vec<ArchivedRecord>), MarkdownError> 
         .next()
         .filter(|block| block.info == "json")
         .ok_or(MarkdownError::NoHeader)?;
-    let group = group_of(header.content)?;
-    let mut records: Vec<ArchivedRecord> = Vec::new();
+    let (group, expected) = header_of(header.content)?;
+    let mut records: Vec<(usize, ArchivedRecord)> = Vec::new();
     while let Some(block) = blocks.next() {
         if block.info != "json" {
             return Err(MarkdownError::UnexpectedBlock);
         }
         let Some(body) = blocks.next_if(|next| next.info == "text") else {
-            records.push(read_json(block.content, "versions", json!([]))?);
+            records.push(read_record(block.content)?);
             continue;
         };
-        records
-            .last_mut()
-            .ok_or(MarkdownError::UnexpectedBlock)?
+        let (_, record) = records.last_mut().ok_or(MarkdownError::UnexpectedBlock)?;
+        record
             .versions
-            .push(read_json(block.content, "body", body.content.into())?);
+            .push(read_version(block.content, body.content)?);
     }
+    let complete = records.len() == expected
+        && records
+            .iter()
+            .all(|(versions, record)| record.versions.len() == *versions);
+    if !complete {
+        return Err(MarkdownError::CountMismatch);
+    }
+    let records = records.into_iter().map(|(_, record)| record).collect();
     Ok((group, records))
 }
 
-fn group_of(content: &str) -> Result<Group, MarkdownError> {
+fn header_of(content: &str) -> Result<(Group, usize), MarkdownError> {
     let Format { format } = serde_json::from_str(content)?;
     if format != FORMAT {
         return Err(MarkdownError::UnknownFormat(format));
     }
     let header: Header = serde_json::from_str(content)?;
-    Ok(Group {
+    let group = Group {
         project: header.project,
         month: header.month.parse()?,
-    })
+    };
+    Ok((group, header.records))
 }
 
-fn read_json<T: for<'de> Deserialize<'de>>(
-    content: &str,
-    field: &str,
-    value: Value,
-) -> Result<T, serde_json::Error> {
-    let mut fields: serde_json::Map<String, Value> = serde_json::from_str(content)?;
-    fields.insert(field.to_string(), value);
+fn read_record(content: &str) -> Result<(usize, ArchivedRecord), MarkdownError> {
+    let mut fields: Map<String, Value> = serde_json::from_str(content)?;
+    let versions = fields
+        .insert("versions".to_string(), json!([]))
+        .and_then(|versions| versions.as_u64())
+        .and_then(|versions| usize::try_from(versions).ok())
+        .ok_or(MarkdownError::CountMismatch)?;
+    Ok((versions, serde_json::from_value(Value::Object(fields))?))
+}
+
+fn read_version(content: &str, body: &str) -> Result<ArchivedVersion, serde_json::Error> {
+    let mut fields: Map<String, Value> = serde_json::from_str(content)?;
+    fields.insert("body".to_string(), body.into());
     serde_json::from_value(Value::Object(fields))
 }
 
@@ -342,7 +358,9 @@ mod tests {
                 "### 2026-12-20T10:00:00Z",
             ]
         );
-        assert!(text.contains("{\"format\":1,\"project\":null,\"month\":\"2026-12\"}"));
+        assert!(
+            text.contains("{\"format\":1,\"project\":null,\"month\":\"2026-12\",\"records\":2}")
+        );
     }
 
     #[test]
@@ -356,9 +374,16 @@ mod tests {
 
     #[test]
     fn cut_file_is_refused() {
-        let text = render(group(None), &[record(&["body"])]).unwrap();
-        let cut = text.trim_end().trim_end_matches('`');
+        let mut fenced = record(&["````\nfenced\n````", ""]);
+        fenced.versions[0].title = None;
+        let records = vec![record(&["first", "second"]), fenced, record(&["last\n"])];
+        let text = render(group(None), &records).unwrap();
+        let whole = (group(None), records);
 
-        assert!(matches!(parse(cut), Err(MarkdownError::UnclosedBlock)));
+        for (cut, _) in text.char_indices() {
+            if let Ok(read) = parse(&text[..cut]) {
+                assert_eq!(read, whole, "cut at {cut}");
+            }
+        }
     }
 }
