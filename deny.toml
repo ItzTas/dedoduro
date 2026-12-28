@@ -5,4 +5,5 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant is unmaintained, not vulnerable; keyring's Linux Secret Service backend pulls it in" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained, not vulnerable; keyring's Linux Secret Service backend pulls it in" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained, not vulnerable; keyring's Linux Secret Service backend pulls it in" },
+    { id = "RUSTSEC-2026-0374", reason = "basic-toml is unmaintained, not vulnerable; age uses it only at build time" },
 ]
