@@ -137,7 +137,7 @@ async fn group_holds_every_version_tag_ref_link_and_event() {
             "title": "ship it",
             "body": "one",
             "tags": ["milestone:v2", "area:core"],
-            "refs": [{"kind": "commit", "value": "abc123"}],
+            "refs": [{"kind": "commit", "value": "abc123", "extra": {"branch": "main"}}],
             "links": [{"kind": "relates_to", "to": other.to_string()}],
         }))
         .await;
@@ -145,9 +145,14 @@ async fn group_holds_every_version_tag_ref_link_and_event() {
     let third = fixture.edit(id, second, json!({"status": "doing"})).await;
     fixture
         .store
-        .set(&ctx(), id, vec![SetChange::Pin(true)])
+        .set(&ctx(), id, vec![SetChange::Pin(true), SetChange::Freeze])
         .await
         .unwrap();
+    fixture
+        .run(format!(
+            "UPDATE records SET claude_session = 'claude-1' WHERE id = '{id}'"
+        ))
+        .await;
 
     let records = archive::records(
         fixture.db.connection(),
@@ -166,8 +171,8 @@ async fn group_holds_every_version_tag_ref_link_and_event() {
     assert_eq!(task.project, None);
     assert_eq!(task.author, author());
     assert!(task.pinned);
-    assert!(!task.frozen);
-    assert_eq!(task.claude_session, None);
+    assert!(task.frozen);
+    assert_eq!(task.claude_session.as_deref(), Some("claude-1"));
     assert_eq!(task.current_version, third);
     let versions: Vec<_> = task.versions.iter().map(|version| version.id).collect();
     assert_eq!(versions, vec![first, second, third]);
@@ -179,15 +184,26 @@ async fn group_holds_every_version_tag_ref_link_and_event() {
     assert_eq!(tags, ["area:core", "milestone:v2"]);
     assert_eq!(task.refs.len(), 1);
     assert_eq!(task.refs[0].reference.value, "abc123");
+    assert_eq!(
+        task.refs[0].reference.extra,
+        Some(json!({"branch": "main"}))
+    );
     assert!(!task.refs[0].from_case);
     assert_eq!(task.links.len(), 1);
     assert_eq!(task.links[0].kind, "relates_to");
     assert_eq!(task.links[0].to, other);
-    assert_eq!(task.events.last().unwrap().action, "pin");
+    assert_eq!(task.links[0].author, author());
+    assert_eq!(task.links[0].created_at, datetime!(2026-12-15 10:00:01 UTC));
+    let actions: Vec<_> = task
+        .events
+        .iter()
+        .map(|event| event.action.as_str())
+        .collect();
+    assert_eq!(actions, ["pin", "freeze"]);
     let text = serde_json::to_value(task).unwrap();
     assert_eq!(text["created_at"], "2026-12-15T10:00:01Z");
     assert_eq!(
-        serde_json::from_value::<archive::ArchivedRecord>(text).unwrap(),
+        serde_json::from_value::<ArchivedRecord>(text).unwrap(),
         *task
     );
 }
@@ -312,6 +328,64 @@ async fn tag_key_with_a_colon_survives_the_archived_text() {
 
     assert_eq!(read, records[0]);
     assert_eq!(read.tags[0].key, "[REDACTED:rule]");
+}
+
+#[tokio::test]
+async fn equal_timestamps_are_ordered_by_id() {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    let (target, _) = fixture
+        .add(json!({"kind": "note", "project": "none", "title": "target"}))
+        .await;
+    let (id, first) = fixture
+        .add(json!({"kind": "note", "project": "none", "title": "source"}))
+        .await;
+    let author = serde_json::to_string(&author()).unwrap();
+    let at = "2026-12-20T00:00:00Z";
+    let [low, high] = [
+        "ffffffff-0000-7000-8000-000000000001",
+        "ffffffff-0000-7000-8000-000000000002",
+    ];
+    for (row, kind, action) in [(high, "uses", "second"), (low, "relates_to", "first")] {
+        fixture
+            .run(format!(
+                "INSERT INTO record_versions (id, record_id, created_at, author, body, data) VALUES ('{row}', '{id}', '{at}', '{author}', '{action}', '{{}}')"
+            ))
+            .await;
+        fixture
+            .run(format!(
+                "INSERT INTO links (id, from_id, to_id, kind, author, created_at) VALUES ('{row}', '{id}', '{target}', '{kind}', '{author}', '{at}')"
+            ))
+            .await;
+        fixture
+            .run(format!(
+                "INSERT INTO events (id, record_id, at, author, action) VALUES ('{row}', '{id}', '{at}', '{author}', '{action}')"
+            ))
+            .await;
+    }
+
+    let records = archive::records(
+        fixture.db.connection(),
+        group(None, 2026, time::Month::December),
+    )
+    .await
+    .unwrap();
+
+    let source = &records[1];
+    let versions: Vec<_> = source.versions.iter().map(|version| version.id).collect();
+    assert_eq!(
+        versions,
+        vec![first, low.parse().unwrap(), high.parse().unwrap()]
+    );
+    let links: Vec<_> = source.links.iter().map(|link| link.kind.as_str()).collect();
+    assert_eq!(links, ["relates_to", "uses"]);
+    let events: Vec<_> = source
+        .events
+        .iter()
+        .map(|event| event.action.as_str())
+        .collect();
+    assert_eq!(events, ["first", "second"]);
 }
 
 #[tokio::test]
