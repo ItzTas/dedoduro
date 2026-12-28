@@ -53,7 +53,7 @@ impl From<Anchor> for String {
 }
 
 fn invalid(error: impl std::fmt::Display) -> CoreError {
-    CoreError::InvalidArgument(format!("cannot work out the next reminder date: {error}"))
+    CoreError::InvalidArgument(format!("cannot work out the next date: {error}"))
 }
 
 impl TimeZone {
