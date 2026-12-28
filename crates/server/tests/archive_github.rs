@@ -341,3 +341,40 @@ async fn on_blob_runs_once_before_the_blob_is_answered() {
     github.put(b"two").await.unwrap();
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn blob_limit_lets_other_writes_through_until_lifted() {
+    let fake = FakeGitHub::start().await;
+    let github = client(&fake);
+    let head = github.head().await.unwrap();
+    fake.limit_blobs_after(1, 90);
+
+    let changes = [Change {
+        path: "records/a".to_owned(),
+        blob: Some(github.put(b"one").await.unwrap()),
+    }];
+    let limited = github.put(b"two").await.unwrap_err();
+    github
+        .commit(&head, &changes, datetime!(2026-12-28 03:00 UTC))
+        .await
+        .unwrap();
+    fake.lift_limit();
+
+    assert!(
+        matches!(limited, GitHubError::RateLimited { wait } if wait == Duration::from_secs(90)),
+        "{limited:?}"
+    );
+    github.put(b"two").await.unwrap();
+}
+
+#[tokio::test]
+async fn lifting_the_limit_allows_every_write_again() {
+    let fake = FakeGitHub::start().await;
+    let github = client(&fake);
+    fake.limit_after(0, 90);
+    github.put(b"one").await.unwrap_err();
+
+    fake.lift_limit();
+
+    github.put(b"one").await.unwrap();
+}

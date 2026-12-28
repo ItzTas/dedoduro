@@ -77,6 +77,7 @@ struct Repository {
     truncated: bool,
     moves_once: bool,
     limit: Option<(usize, Limit)>,
+    blob_limit: Option<(usize, Limit)>,
     on_blob: Option<BlobHook>,
 }
 
@@ -158,6 +159,16 @@ impl FakeGitHub {
 
     pub fn secondary_limit_after(&self, writes: usize) {
         self.repository().limit = Some((writes, Limit::Secondary));
+    }
+
+    pub fn limit_blobs_after(&self, uploads: usize, retry_after: u64) {
+        self.repository().blob_limit = Some((uploads, Limit::RetryAfter(retry_after)));
+    }
+
+    pub fn lift_limit(&self) {
+        let mut repository = self.repository();
+        repository.limit = None;
+        repository.blob_limit = None;
     }
 
     pub fn move_ref_once(&self) {
@@ -299,6 +310,17 @@ fn limited(limit: Limit) -> Response {
     response
 }
 
+fn spend(limit: &mut Option<(usize, Limit)>) -> Result<(), Response> {
+    let Some((left, limit)) = limit else {
+        return Ok(());
+    };
+    if *left == 0 {
+        return Err(limited(*limit));
+    }
+    *left -= 1;
+    Ok(())
+}
+
 impl Repository {
     fn handle(
         &mut self,
@@ -323,7 +345,10 @@ impl Repository {
         }
         let rest = rest.strip_prefix("/git/").ok_or_else(not_found)?;
         if method != Method::GET {
-            self.count_write()?;
+            spend(&mut self.limit)?;
+        }
+        if method == Method::POST && rest == "blobs" {
+            spend(&mut self.blob_limit)?;
         }
         if self.head.is_none() {
             return Err(refuse(StatusCode::CONFLICT, "Git Repository is empty."));
@@ -363,17 +388,6 @@ impl Repository {
                 "Unexpected Accept",
             ));
         }
-        Ok(())
-    }
-
-    fn count_write(&mut self) -> Result<(), Response> {
-        let Some((writes, limit)) = &mut self.limit else {
-            return Ok(());
-        };
-        if *writes == 0 {
-            return Err(limited(*limit));
-        }
-        *writes -= 1;
         Ok(())
     }
 
