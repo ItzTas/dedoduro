@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use dedoduro_core::archive::{self, ArchivedRecord, Attachment, Group, Month};
 use dedoduro_core::clock::Clock;
+use dedoduro_core::files::UploadRequest;
 use dedoduro_core::ids::{RecordId, TokenId, VersionId};
 use dedoduro_core::migration::migrate;
 use dedoduro_core::model::{Author, CallContext, NewRecord, ProjectArg, VersionPatch};
@@ -222,30 +223,50 @@ async fn records_of_other_groups_are_left_out() {
     assert_eq!(records[0].versions.len(), 1);
 }
 
+async fn upload(fixture: &Fixture, request: UploadRequest, size: u64) -> (RecordId, VersionId) {
+    let ticket = fixture
+        .store
+        .request_upload(&ctx(), request, 1000)
+        .await
+        .unwrap();
+    let claim = fixture
+        .store
+        .start_upload(ticket.id, ticket.token.expose())
+        .await
+        .unwrap();
+    let written = fixture
+        .store
+        .finish_upload(claim, size, 1000, Vec::new())
+        .await
+        .unwrap();
+    (written.id, written.version)
+}
+
 #[tokio::test]
 async fn attachments_list_every_version_with_its_size() {
     let Some(fixture) = setup().await else {
         return;
     };
-    let (id, first) = fixture
-        .add(json!({"kind": "note", "project": "none", "title": "report.txt"}))
+    let new = UploadRequest::New {
+        project: ProjectArg::None,
+        path: None,
+        name: "report.txt".to_string(),
+        mime: "text/plain".to_string(),
+        attach_to: None,
+    };
+    let (id, first) = upload(&fixture, new, 100).await;
+    let again = UploadRequest::Version {
+        record: id,
+        mime: None,
+    };
+    let (_, second) = upload(&fixture, again, 250).await;
+    let renamed = fixture
+        .edit(id, second, json!({"name": "summary.txt"}))
         .await;
-    let second = fixture.edit(id, first, json!({"body": "again"})).await;
+    assert_ne!(renamed, second);
     fixture
         .add(json!({"kind": "note", "project": "none", "title": "not a file"}))
         .await;
-    fixture
-        .run(format!(
-            "UPDATE records SET kind = 'file' WHERE id = '{id}'"
-        ))
-        .await;
-    for (version, size) in [(first, 100), (second, 250)] {
-        fixture
-            .run(format!(
-                "UPDATE record_versions SET data = '{{\"size\": {size}}}' WHERE id = '{version}'"
-            ))
-            .await;
-    }
 
     let attachments = archive::attachments(fixture.db.connection()).await.unwrap();
 

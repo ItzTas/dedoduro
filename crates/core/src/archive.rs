@@ -394,7 +394,7 @@ async fn versions_of(
 pub async fn attachments(db: &impl ConnectionTrait) -> Result<Vec<Attachment>, CoreError> {
     let rows = db
         .query_all_raw(sql(
-            "SELECT v.record_id, v.id, (v.data ->> 'size')::bigint FROM record_versions v JOIN records r ON r.id = v.record_id WHERE r.kind = 'file' ORDER BY v.id",
+            "SELECT v.record_id, v.id, (v.data ->> 'size')::bigint FROM record_versions v JOIN records r ON r.id = v.record_id WHERE r.kind = 'file' AND v.data ->> 'key' = v.record_id::text || '/' || v.id::text ORDER BY v.id",
             vec![],
         ))
         .await?;
