@@ -330,7 +330,8 @@ mod tests {
         full.versions[1].name = Some("a".to_string());
         full.versions[1].status = Some("done".to_string());
         full.versions[1].type_name = Some("note".to_string());
-        full.versions[1].data = json!({"size": 10, "ratio": 0.1, "body": "not the body"});
+        full.versions[1].data =
+            json!({"size": 10, "ratio": 2.0 / 3.0 * 1.0e-40, "body": "not the body"});
         full.current_version = full.versions[1].id;
         let records = vec![full];
 
