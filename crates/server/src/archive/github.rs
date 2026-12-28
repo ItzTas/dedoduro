@@ -15,6 +15,7 @@ use url::Url;
 
 pub const MUTATION_PAUSE: Duration = Duration::from_secs(1);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
+const BLOB_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const LEAST_WAIT: Duration = Duration::from_secs(60);
 const SHORTEST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
@@ -248,8 +249,13 @@ impl GitHub {
     }
 
     fn request(&self, method: Method, segments: &[&str]) -> RequestBuilder {
+        let timeout = match segments {
+            ["git", "blobs", ..] => BLOB_TIMEOUT,
+            _ => HTTP_TIMEOUT,
+        };
         self.http
             .request(method, self.address(segments))
+            .timeout(timeout)
             .bearer_auth(self.token.expose())
     }
 
@@ -544,6 +550,26 @@ mod tests {
         let wait = rate_limit_wait(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), "");
 
         assert_eq!(wait, Some(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn requests_that_carry_a_file_have_ten_minutes() {
+        let github = github("https://api.github.test", Duration::ZERO);
+        let timeout = |method, segments: &[&str]| {
+            github
+                .request(method, segments)
+                .build()
+                .unwrap()
+                .timeout()
+                .copied()
+        };
+        let long = Some(Duration::from_secs(10 * 60));
+        let short = Some(Duration::from_secs(60));
+
+        assert_eq!(timeout(Method::POST, &["git", "blobs"]), long);
+        assert_eq!(timeout(Method::GET, &["git", "blobs", "0a"]), long);
+        assert_eq!(timeout(Method::POST, &["git", "trees"]), short);
+        assert_eq!(timeout(Method::GET, &[]), short);
     }
 
     #[tokio::test]
