@@ -418,8 +418,8 @@ pub async fn save_push(
     ))
     .await?;
     txn.execute_raw(sql(
-        r#"INSERT INTO archive_state (watched_since, last_commit) VALUES ($1, $2)
-         ON CONFLICT ("only") DO UPDATE SET last_commit = excluded.last_commit"#,
+        "INSERT INTO archive_state (watched_since, last_commit) VALUES ($1, $2)
+         ON CONFLICT (singleton) DO UPDATE SET last_commit = excluded.last_commit",
         vec![now.into(), commit.into()],
     ))
     .await?;
@@ -429,8 +429,8 @@ pub async fn save_push(
 
 pub async fn succeeded(db: &impl ConnectionTrait, now: OffsetDateTime) -> Result<(), CoreError> {
     db.execute_raw(sql(
-        r#"INSERT INTO archive_state (watched_since, succeeded_at) VALUES ($1, $1)
-         ON CONFLICT ("only") DO UPDATE SET succeeded_at = excluded.succeeded_at, failed_at = NULL, last_error = NULL"#,
+        "INSERT INTO archive_state (watched_since, succeeded_at) VALUES ($1, $1)
+         ON CONFLICT (singleton) DO UPDATE SET succeeded_at = excluded.succeeded_at, failed_at = NULL, last_error = NULL",
         vec![now.into()],
     ))
     .await?;
@@ -443,8 +443,8 @@ pub async fn failed(
     now: OffsetDateTime,
 ) -> Result<(), CoreError> {
     db.execute_raw(sql(
-        r#"INSERT INTO archive_state (watched_since, failed_at, last_error) VALUES ($1, $1, $2)
-         ON CONFLICT ("only") DO UPDATE SET failed_at = COALESCE(archive_state.failed_at, excluded.failed_at), last_error = excluded.last_error"#,
+        "INSERT INTO archive_state (watched_since, failed_at, last_error) VALUES ($1, $1, $2)
+         ON CONFLICT (singleton) DO UPDATE SET failed_at = COALESCE(archive_state.failed_at, excluded.failed_at), last_error = excluded.last_error",
         vec![now.into(), error.into()],
     ))
     .await?;
@@ -453,7 +453,7 @@ pub async fn failed(
 
 pub async fn watch(db: &impl ConnectionTrait, now: OffsetDateTime) -> Result<(), CoreError> {
     db.execute_raw(sql(
-        r#"INSERT INTO archive_state (watched_since) VALUES ($1) ON CONFLICT ("only") DO NOTHING"#,
+        "INSERT INTO archive_state (watched_since) VALUES ($1) ON CONFLICT (singleton) DO NOTHING",
         vec![now.into()],
     ))
     .await?;

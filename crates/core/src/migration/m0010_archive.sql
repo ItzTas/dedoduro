@@ -5,7 +5,7 @@ CREATE TABLE archive_files (
 );
 
 CREATE TABLE archive_state (
-  "only" boolean PRIMARY KEY DEFAULT true CHECK ("only"),
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   watched_since timestamptz NOT NULL,
   succeeded_at timestamptz,
   last_commit text,
