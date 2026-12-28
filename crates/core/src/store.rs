@@ -356,7 +356,7 @@ fn to_json<T: Serialize>(value: &T) -> Result<Value, CoreError> {
     serde_json::to_value(value).map_err(|error| DbErr::Json(error.to_string()).into())
 }
 
-fn author_of(value: Value) -> Result<Author, CoreError> {
+pub(crate) fn author_of(value: Value) -> Result<Author, CoreError> {
     serde_json::from_value(value).map_err(|error| DbErr::Json(error.to_string()).into())
 }
 
