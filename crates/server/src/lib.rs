@@ -1,6 +1,7 @@
 pub mod admin;
 mod api;
 pub mod app;
+pub mod archive;
 pub mod auth;
 pub mod config;
 mod confirm;
