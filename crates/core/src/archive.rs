@@ -93,11 +93,40 @@ pub struct ArchivedRecord {
     pub frozen: bool,
     pub claude_session: Option<String>,
     pub current_version: VersionId,
+    #[serde(with = "tag_fields")]
     pub tags: Vec<Tag>,
     pub refs: Vec<ArchivedRef>,
     pub links: Vec<ArchivedLink>,
     pub events: Vec<ArchivedEvent>,
     pub versions: Vec<ArchivedVersion>,
+}
+
+mod tag_fields {
+    use crate::model::Tag;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Fields {
+        key: String,
+        value: String,
+    }
+
+    pub(super) fn serialize<S: Serializer>(tags: &[Tag], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(tags.iter().map(|tag| Fields {
+            key: tag.key.clone(),
+            value: tag.value.clone(),
+        }))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<Tag>, D::Error> {
+        let fields = Vec::<Fields>::deserialize(deserializer)?;
+        Ok(fields
+            .into_iter()
+            .map(|Fields { key, value }| Tag { key, value })
+            .collect())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

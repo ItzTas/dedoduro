@@ -3,7 +3,7 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use dedoduro_core::archive::{self, Attachment, Group, Month};
+use dedoduro_core::archive::{self, ArchivedRecord, Attachment, Group, Month};
 use dedoduro_core::clock::Clock;
 use dedoduro_core::ids::{RecordId, TokenId, VersionId};
 use dedoduro_core::migration::migrate;
@@ -264,6 +264,33 @@ async fn attachments_list_every_version_with_its_size() {
             },
         ]
     );
+}
+
+#[tokio::test]
+async fn tag_key_with_a_colon_survives_the_archived_text() {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    let (id, _) = fixture
+        .add(json!({"kind": "note", "project": "none", "title": "tagged"}))
+        .await;
+    fixture
+        .run(format!(
+            "INSERT INTO record_tags (record_id, key, value) VALUES ('{id}', '[REDACTED:rule]', 'x')"
+        ))
+        .await;
+    let records = archive::records(
+        fixture.db.connection(),
+        group(None, 2026, time::Month::December),
+    )
+    .await
+    .unwrap();
+
+    let text = serde_json::to_string(&records[0]).unwrap();
+    let read: ArchivedRecord = serde_json::from_str(&text).unwrap();
+
+    assert_eq!(read, records[0]);
+    assert_eq!(read.tags[0].key, "[REDACTED:rule]");
 }
 
 #[tokio::test]
