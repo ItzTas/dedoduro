@@ -6,10 +6,12 @@ use dedoduro_core::ids::PendingId;
 use dedoduro_core::migration::migrate;
 use dedodurod::admin::{confirm, create_token, list_tokens, passkey_code, revoke_token};
 use dedodurod::app::AppState;
+use dedodurod::archive::seal::generate;
 use dedodurod::config::Config;
 use dedodurod::logging::log_filter;
 use dedodurod::serve::serve_then_drain;
 use dedodurod::storage::Storage;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -40,6 +42,15 @@ enum Command {
     Confirm {
         id: PendingId,
     },
+    Archive {
+        #[command(subcommand)]
+        command: ArchiveCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ArchiveCommand {
+    Keygen,
 }
 
 #[derive(Subcommand)]
@@ -70,6 +81,9 @@ fn main() -> ExitCode {
             command: PasskeyCommand::Code,
         } => run_blocking(code),
         Command::Confirm { id } => run_blocking(|| approve(id)),
+        Command::Archive {
+            command: ArchiveCommand::Keygen,
+        } => keygen(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -78,6 +92,12 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn keygen() -> anyhow::Result<()> {
+    std::io::stdout()
+        .write_all(generate().expose().as_bytes())
+        .context("cannot write the identity")
 }
 
 fn run_blocking<F, Fut>(task: F) -> anyhow::Result<()>

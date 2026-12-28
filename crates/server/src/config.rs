@@ -1,4 +1,6 @@
+use crate::archive::seal::{KeyError, Keys};
 use crate::oauth::secure_or_loopback;
+use dedoduro_core::files::MAX_FILE_BYTES;
 use dedoduro_core::schedule::TimeZone;
 use dedoduro_core::secret::Secret;
 use serde::Deserialize;
@@ -6,6 +8,8 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
+use time::Time;
+use time::macros::format_description;
 use url::Url;
 
 const DEFAULT_BIND: &str = "0.0.0.0:8080";
@@ -13,6 +17,9 @@ const DEFAULT_TIME_ZONE: &str = "UTC";
 const DEFAULT_BUCKET: &str = "dedoduro";
 const DEFAULT_REGION: &str = "us-east-1";
 const DEFAULT_QUOTA_BYTES: u64 = 3_000_000_000;
+const DEFAULT_ARCHIVE_API: &str = "https://api.github.com";
+const DEFAULT_ARCHIVE_TIME: &str = "03:00";
+const DEFAULT_MAX_ATTACHMENT_BYTES: u64 = 10_000_000;
 
 pub struct Config {
     pub bind: SocketAddr,
@@ -21,6 +28,17 @@ pub struct Config {
     pub time_zone: TimeZone,
     pub storage: Option<StorageConfig>,
     pub oidc: Option<OidcConfig>,
+    pub archive: Option<ArchiveConfig>,
+}
+
+#[derive(Debug)]
+pub struct ArchiveConfig {
+    pub api: Url,
+    pub repository: String,
+    pub token: Secret,
+    pub keys: Keys,
+    pub times: Vec<Time>,
+    pub max_attachment_bytes: u64,
 }
 
 pub struct OidcConfig {
@@ -92,6 +110,18 @@ pub enum ConfigError {
     InvalidOidcIssuer,
     #[error("missing required key `{0}` in [auth.oidc]")]
     MissingOidcField(&'static str),
+    #[error("missing required key `{0}` in [archive]")]
+    MissingArchiveField(&'static str),
+    #[error("`repository` in [archive] must look like owner/name")]
+    InvalidArchiveRepository,
+    #[error("`api_url` in [archive] must be an https URL, or http on a loopback host")]
+    InvalidArchiveApiUrl,
+    #[error("`times` in [archive] must list at least one HH:MM time, without repeats")]
+    InvalidArchiveTimes,
+    #[error("`max_attachment_bytes` in [archive] cannot be above {MAX_FILE_BYTES}")]
+    ArchiveAttachmentLimit,
+    #[error("cannot use the keys of [archive]")]
+    ArchiveKeys(#[from] KeyError),
 }
 
 #[derive(Deserialize)]
@@ -102,6 +132,18 @@ struct RawConfig {
     time_zone: Option<String>,
     storage: Option<RawStorage>,
     auth: Option<RawAuth>,
+    archive: Option<RawArchive>,
+}
+
+#[derive(Deserialize)]
+struct RawArchive {
+    api_url: Option<String>,
+    repository: Option<String>,
+    token_file: Option<PathBuf>,
+    identity_file: Option<PathBuf>,
+    recovery_recipient: Option<String>,
+    times: Option<Vec<String>>,
+    max_attachment_bytes: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -159,6 +201,10 @@ impl Config {
             .and_then(|auth| auth.oidc)
             .map(|raw| oidc_config(raw, env))
             .transpose()?;
+        let archive = raw
+            .archive
+            .map(|raw| archive_config(raw, env))
+            .transpose()?;
         Ok(Config {
             bind,
             public_url,
@@ -166,8 +212,88 @@ impl Config {
             time_zone,
             storage,
             oidc,
+            archive,
         })
     }
+}
+
+fn archive_config(
+    raw: RawArchive,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<ArchiveConfig, ConfigError> {
+    let repository = raw
+        .repository
+        .ok_or(ConfigError::MissingArchiveField("repository"))?;
+    if !owner_and_name(&repository) {
+        return Err(ConfigError::InvalidArchiveRepository);
+    }
+    let api = Url::parse(raw.api_url.as_deref().unwrap_or(DEFAULT_ARCHIVE_API))
+        .ok()
+        .filter(secure_or_loopback)
+        .ok_or(ConfigError::InvalidArchiveApiUrl)?;
+    let times = archive_times(
+        raw.times
+            .unwrap_or_else(|| vec![DEFAULT_ARCHIVE_TIME.to_string()]),
+    )?;
+    let max_attachment_bytes = raw
+        .max_attachment_bytes
+        .unwrap_or(DEFAULT_MAX_ATTACHMENT_BYTES);
+    if max_attachment_bytes > MAX_FILE_BYTES {
+        return Err(ConfigError::ArchiveAttachmentLimit);
+    }
+    let token = secret(
+        env,
+        "archive GitHub token",
+        "ARCHIVE_GITHUB_TOKEN",
+        "token_file",
+        raw.token_file.as_deref(),
+    )?;
+    let (identity, _) = secret_text(
+        env,
+        "archive identity",
+        "ARCHIVE_IDENTITY",
+        "identity_file",
+        raw.identity_file.as_deref(),
+    )?;
+    let recovery = raw
+        .recovery_recipient
+        .ok_or(ConfigError::MissingArchiveField("recovery_recipient"))?;
+    let keys = Keys::new(&Secret::new(identity), &recovery)?;
+    Ok(ArchiveConfig {
+        api,
+        repository,
+        token,
+        keys,
+        times,
+        max_attachment_bytes,
+    })
+}
+
+fn owner_and_name(repository: &str) -> bool {
+    let part = |part: &str| {
+        !matches!(part, "" | "." | "..")
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    };
+    repository
+        .split_once('/')
+        .is_some_and(|(owner, name)| part(owner) && part(name))
+}
+
+fn archive_times(texts: Vec<String>) -> Result<Vec<Time>, ConfigError> {
+    let format = format_description!("[hour]:[minute]");
+    let mut times = texts
+        .iter()
+        .map(|text| Time::parse(text, &format))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ConfigError::InvalidArchiveTimes)?;
+    times.sort();
+    let repeated = times.windows(2).any(|pair| pair[0] == pair[1]);
+    if times.is_empty() || repeated {
+        return Err(ConfigError::InvalidArchiveTimes);
+    }
+    Ok(times)
 }
 
 fn oidc_field(value: Option<String>, key: &'static str) -> Result<String, ConfigError> {
@@ -245,8 +371,19 @@ fn secret(
     file_key: &'static str,
     file: Option<&Path>,
 ) -> Result<Secret, ConfigError> {
+    let (value, origin) = secret_text(env, name, variable, file_key, file)?;
+    checked_secret(value, name, origin)
+}
+
+fn secret_text(
+    env: &dyn Fn(&str) -> Option<String>,
+    name: &'static str,
+    variable: &'static str,
+    file_key: &'static str,
+    file: Option<&Path>,
+) -> Result<(String, String), ConfigError> {
     if let Some(value) = env(variable) {
-        return checked_secret(value, name, format!("the {variable} environment variable"));
+        return Ok((value, format!("the {variable} environment variable")));
     }
     let path = file.ok_or(ConfigError::MissingSecret {
         name,
@@ -258,7 +395,7 @@ fn secret(
         path: path.to_path_buf(),
         source,
     })?;
-    checked_secret(content.trim().to_string(), name, format!("`{file_key}`"))
+    Ok((content.trim().to_string(), format!("`{file_key}`")))
 }
 
 fn checked_secret(
@@ -297,10 +434,12 @@ fn checked(value: String, origin: &'static str) -> Result<Secret, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dedoduro_core::ids::RecordId;
+    use crate::archive::seal::generate;
+    use dedoduro_core::ids::{RecordId, VersionId};
     use std::collections::HashMap;
     use std::fs;
     use std::path::PathBuf;
+    use time::macros::time;
 
     struct Dir(PathBuf);
 
@@ -676,5 +815,204 @@ mod tests {
         let text = error.to_string();
         assert!(text.contains("client_secret_file"), "{text}");
         assert!(!text.contains("hunter2"), "{text}");
+    }
+
+    fn recipient() -> String {
+        age::pq::Identity::generate().to_public().to_string()
+    }
+
+    fn archive_file(dir: &Dir, repository: &str, extra: &str) -> PathBuf {
+        let token = dir.write("archive-token", "file-token\n");
+        let identity = dir.write("archive-identity", generate().expose());
+        dir.write(
+            "dedodurod.toml",
+            &format!(
+                "public_url = \"https://diary.example\"\n[archive]\nrepository = \"{repository}\"\ntoken_file = \"{}\"\nidentity_file = \"{}\"\nrecovery_recipient = \"{}\"\n{extra}",
+                token.display(),
+                identity.display(),
+                recipient()
+            ),
+        )
+    }
+
+    fn archive_with(repository: &str, extra: &str) -> Result<ArchiveConfig, ConfigError> {
+        let dir = Dir::new();
+        let config_file = archive_file(&dir, repository, extra);
+        Config::load(&config_file, &env_of(&[DB])).map(|config| config.archive.unwrap())
+    }
+
+    #[test]
+    fn archive_section_is_optional() {
+        let dir = Dir::new();
+        let config_file = dir.write("dedodurod.toml", "public_url = \"https://diary.example\"\n");
+
+        let config = Config::load(&config_file, &env_of(&[DB])).unwrap();
+
+        assert!(config.archive.is_none());
+    }
+
+    #[test]
+    fn archive_defaults() {
+        let archive = archive_with("owner/name", "").unwrap();
+
+        assert_eq!(archive.api.as_str(), "https://api.github.com/");
+        assert_eq!(archive.repository, "owner/name");
+        assert_eq!(archive.token.expose(), "file-token");
+        assert_eq!(archive.times, [time!(03:00)]);
+        assert_eq!(archive.max_attachment_bytes, 10_000_000);
+        let shown = format!("{archive:?}");
+        assert!(!shown.contains("file-token"), "{shown}");
+        assert!(!shown.contains("AGE-SECRET-KEY"), "{shown}");
+    }
+
+    #[test]
+    fn archive_env_wins_over_files() {
+        let dir = Dir::new();
+        let config_file = archive_file(&dir, "owner/name", "");
+        let identity = generate();
+        let pairs = [
+            DB,
+            ("ARCHIVE_GITHUB_TOKEN", "env-token"),
+            ("ARCHIVE_IDENTITY", identity.expose()),
+        ];
+        let env = env_of(&pairs);
+
+        let archive = Config::load(&config_file, &env).unwrap().archive.unwrap();
+
+        let version = VersionId::new();
+        assert_eq!(archive.token.expose(), "env-token");
+        assert_eq!(
+            archive.keys.file_path(version),
+            Keys::new(&identity, &recipient())
+                .unwrap()
+                .file_path(version)
+        );
+    }
+
+    #[test]
+    fn archive_needs_every_key() {
+        let dir = Dir::new();
+        let token = dir.write("archive-token", "file-token");
+        let identity = dir.write("archive-identity", generate().expose());
+        let lines = [
+            ("repository", "repository = \"owner/name\"".to_string()),
+            (
+                "token_file",
+                format!("token_file = \"{}\"", token.display()),
+            ),
+            (
+                "identity_file",
+                format!("identity_file = \"{}\"", identity.display()),
+            ),
+            (
+                "recovery_recipient",
+                format!("recovery_recipient = \"{}\"", recipient()),
+            ),
+        ];
+        for (missing, _) in &lines {
+            let section: Vec<&str> = lines
+                .iter()
+                .filter(|(key, _)| key != missing)
+                .map(|(_, line)| line.as_str())
+                .collect();
+            let config_file = dir.write(
+                "dedodurod.toml",
+                &format!(
+                    "public_url = \"https://diary.example\"\n[archive]\n{}\n",
+                    section.join("\n")
+                ),
+            );
+
+            let error = Config::load(&config_file, &env_of(&[DB])).err().unwrap();
+
+            assert!(error.to_string().contains(missing), "{missing}: {error}");
+        }
+    }
+
+    #[test]
+    fn archive_repository_must_be_owner_and_name() {
+        for repository in ["a", "a/b/c", "../x", "x/..", "./x", "a/ b", "/b", "a/", ""] {
+            let error = archive_with(repository, "").err().unwrap();
+
+            assert!(
+                matches!(error, ConfigError::InvalidArchiveRepository),
+                "{repository}: {error}"
+            );
+        }
+        assert!(archive_with("Some-owner_1/.name.rs", "").is_ok());
+    }
+
+    #[test]
+    fn archive_times_are_checked_and_sorted() {
+        let sorted = archive_with("owner/name", "times = [\"15:30\", \"03:00\"]\n").unwrap();
+
+        assert_eq!(sorted.times, [time!(03:00), time!(15:30)]);
+        for times in [
+            "[\"25:00\"]",
+            "[\"3:00\"]",
+            "[\"03:00:00\"]",
+            "[]",
+            "[\"03:00\", \"03:00\"]",
+        ] {
+            let error = archive_with("owner/name", &format!("times = {times}\n"))
+                .err()
+                .unwrap();
+
+            assert!(
+                matches!(error, ConfigError::InvalidArchiveTimes),
+                "{times}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn archive_attachment_limit_has_a_ceiling() {
+        let limit =
+            |bytes: u64| archive_with("owner/name", &format!("max_attachment_bytes = {bytes}\n"));
+
+        assert_eq!(
+            limit(MAX_FILE_BYTES).unwrap().max_attachment_bytes,
+            MAX_FILE_BYTES
+        );
+        let error = limit(MAX_FILE_BYTES + 1).err().unwrap();
+        assert!(
+            error.to_string().contains("max_attachment_bytes"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn archive_api_url_must_be_secure_or_loopback() {
+        for url in ["http://api.github.example", "ftp://localhost", "not a url"] {
+            let error = archive_with("owner/name", &format!("api_url = \"{url}\"\n"))
+                .err()
+                .unwrap();
+
+            assert!(
+                matches!(error, ConfigError::InvalidArchiveApiUrl),
+                "{url}: {error}"
+            );
+        }
+        for url in ["https://github.example/api/v3", "http://127.0.0.1:9100"] {
+            let archive = archive_with("owner/name", &format!("api_url = \"{url}\"\n")).unwrap();
+
+            assert!(archive.api.as_str().starts_with(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn archive_keys_are_checked_when_the_config_loads() {
+        let dir = Dir::new();
+        let config_file = archive_file(&dir, "owner/name", "");
+        let env = env_of(&[DB, ("ARCHIVE_IDENTITY", "AGE-SECRET-KEY-PQ-1HUNTER2")]);
+
+        let error = Config::load(&config_file, &env).err().unwrap();
+
+        assert!(
+            matches!(error, ConfigError::ArchiveKeys(KeyError::Identity)),
+            "{error}"
+        );
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains("HUNTER2"), "{shown}");
     }
 }
