@@ -427,7 +427,7 @@ pub async fn pushed_files(
 
 pub async fn save_push(
     db: &DatabaseConnection,
-    commit: &str,
+    commit: Option<&str>,
     saved: &[(String, Vec<u8>)],
     removed: &[String],
     now: OffsetDateTime,
@@ -448,8 +448,8 @@ pub async fn save_push(
     .await?;
     txn.execute_raw(sql(
         "INSERT INTO archive_state (watched_since, last_commit) VALUES ($1, $2)
-         ON CONFLICT (singleton) DO UPDATE SET last_commit = excluded.last_commit",
-        vec![now.into(), commit.into()],
+         ON CONFLICT (singleton) DO UPDATE SET last_commit = COALESCE(excluded.last_commit, archive_state.last_commit)",
+        vec![now.into(), commit.map(str::to_string).into()],
     ))
     .await?;
     txn.commit().await?;

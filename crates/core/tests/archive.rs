@@ -324,13 +324,19 @@ async fn save_push_records_and_forgets_files() {
         ("records/a".to_string(), vec![1_u8]),
         ("files/b".to_string(), vec![2_u8]),
     ];
-    archive::save_push(db, "first", &saved, &[], datetime!(2026-12-15 10:00 UTC))
-        .await
-        .unwrap();
+    archive::save_push(
+        db,
+        Some("first"),
+        &saved,
+        &[],
+        datetime!(2026-12-15 10:00 UTC),
+    )
+    .await
+    .unwrap();
 
     archive::save_push(
         db,
-        "second",
+        Some("second"),
         &[("records/a".to_string(), vec![3_u8])],
         &["files/b".to_string()],
         datetime!(2026-12-16 10:00 UTC),
@@ -346,6 +352,38 @@ async fn save_push_records_and_forgets_files() {
     let state = archive::state(db).await.unwrap().unwrap();
     assert_eq!(state.last_commit.as_deref(), Some("second"));
     assert_eq!(state.watched_since, datetime!(2026-12-15 10:00 UTC));
+}
+
+#[tokio::test]
+async fn save_push_without_a_commit_keeps_the_last_one() {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    let db = fixture.db.connection();
+    let saved = [("records/a".to_string(), vec![1_u8])];
+    archive::save_push(
+        db,
+        Some("first"),
+        &saved,
+        &[],
+        datetime!(2026-12-15 10:00 UTC),
+    )
+    .await
+    .unwrap();
+
+    archive::save_push(
+        db,
+        None,
+        &[],
+        &["records/a".to_string()],
+        datetime!(2026-12-16 10:00 UTC),
+    )
+    .await
+    .unwrap();
+
+    assert!(archive::pushed_files(db).await.unwrap().is_empty());
+    let state = archive::state(db).await.unwrap().unwrap();
+    assert_eq!(state.last_commit.as_deref(), Some("first"));
 }
 
 #[tokio::test]
