@@ -257,6 +257,15 @@ async fn rate_limit_says_how_long_to_wait() {
 }
 
 #[tokio::test]
+async fn wait_asked_for_stays_between_a_second_and_an_hour() {
+    let none = wait_asked(|fake| fake.limit_after(1, 0)).await;
+    let endless = wait_asked(|fake| fake.limit_after(1, u64::MAX)).await;
+
+    assert_eq!(none, Duration::from_secs(1));
+    assert_eq!(endless, Duration::from_secs(60 * 60));
+}
+
+#[tokio::test]
 async fn moved_branch_is_told_apart() {
     let fake = FakeGitHub::start().await;
     let github = client(&fake);

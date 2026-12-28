@@ -16,6 +16,8 @@ use url::Url;
 pub const MUTATION_PAUSE: Duration = Duration::from_secs(1);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 const LEAST_WAIT: Duration = Duration::from_secs(60);
+const SHORTEST_WAIT: Duration = Duration::from_secs(1);
+const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
 const API_VERSION: &str = "2026-03-10";
 const USER_AGENT: &str = "dedodurod";
 const JSON_MEDIA: &str = "application/vnd.github+json";
@@ -296,6 +298,7 @@ async fn refusal(response: Response) -> GitHubError {
         StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
     );
     if may_be_a_limit && let Some(wait) = rate_limit_wait(status, &headers, &message) {
+        let wait = wait.clamp(SHORTEST_WAIT, LONGEST_WAIT);
         return GitHubError::RateLimited { wait };
     }
     let status = status.as_u16();
