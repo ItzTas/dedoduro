@@ -408,15 +408,58 @@ mod tests {
         assert_eq!(format!("{keys:?}"), "Keys(<redacted>)");
     }
 
+    const CHUNK: usize = 64 * 1024;
+    const SEALED_CHUNK: usize = CHUNK + 16;
+    const NONCE: usize = 16;
+
+    fn incompressible(length: usize) -> Vec<u8> {
+        (0..length.div_ceil(32))
+            .flat_map(|block| Sha256::digest(block.to_le_bytes()))
+            .take(length)
+            .collect()
+    }
+
+    fn payload_start(sealed: &[u8]) -> usize {
+        let mac = sealed
+            .windows(5)
+            .position(|window| window == b"\n--- ")
+            .unwrap();
+        let line_end = sealed[mac + 1..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .unwrap();
+        mac + 1 + line_end + 1 + NONCE
+    }
+
+    #[test]
+    fn a_cut_sealed_file_does_not_open() {
+        let keys = keys();
+        let plain = incompressible(3 * CHUNK + 1000);
+        let sealed = keys.seal(&plain).unwrap();
+        let start = payload_start(&sealed);
+        let last = start + 3 * SEALED_CHUNK;
+        assert!(last < sealed.len() && sealed.len() < last + SEALED_CHUNK);
+
+        assert_eq!(keys.open(&sealed).unwrap(), plain);
+        let boundaries = (0..=3).map(|chunk| start + chunk * SEALED_CHUNK);
+        let around_boundaries = boundaries.flat_map(|at| [at - 1, at, at + 1]);
+        let in_header = [0, 1, 22, start / 2, start - NONCE - 1];
+        let in_last_chunk = [last + 100, sealed.len() - 16, sealed.len() - 1];
+        for cut in around_boundaries.chain(in_header).chain(in_last_chunk) {
+            assert!(keys.open(&sealed[..cut]).is_err(), "cut at {cut}");
+        }
+    }
+
     #[test]
     fn a_changed_sealed_file_does_not_open() {
         let keys = keys();
-        let mut sealed = keys.seal(b"the diary").unwrap();
-        if let Some(last) = sealed.last_mut() {
-            *last ^= 1;
-        }
+        let sealed = keys.seal(&incompressible(3 * CHUNK)).unwrap();
 
-        assert!(keys.open(&sealed).is_err());
+        for at in [sealed.len() / 2, sealed.len() - 1] {
+            let mut changed = sealed.clone();
+            changed[at] ^= 1;
+            assert!(keys.open(&changed).is_err(), "changed byte {at}");
+        }
         assert!(keys.open(b"not an age file").is_err());
     }
 }
