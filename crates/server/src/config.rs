@@ -120,8 +120,10 @@ pub enum ConfigError {
     InvalidArchiveTimes,
     #[error("`max_attachment_bytes` in [archive] cannot be above {MAX_FILE_BYTES}")]
     ArchiveAttachmentLimit,
+    #[error("cannot use the archive identity given by {origin}")]
+    ArchiveIdentity { origin: String, source: KeyError },
     #[error("cannot use the keys of [archive]")]
-    ArchiveKeys(#[from] KeyError),
+    ArchiveKeys(#[source] KeyError),
 }
 
 #[derive(Deserialize)]
@@ -248,7 +250,7 @@ fn archive_config(
         "token_file",
         raw.token_file.as_deref(),
     )?;
-    let (identity, _) = secret_text(
+    let (identity, origin) = secret_text(
         env,
         "archive identity",
         "ARCHIVE_IDENTITY",
@@ -258,7 +260,8 @@ fn archive_config(
     let recovery = raw
         .recovery_recipient
         .ok_or(ConfigError::MissingArchiveField("recovery_recipient"))?;
-    let keys = Keys::new(&Secret::new(identity), &recovery)?;
+    let keys = Keys::new(&Secret::new(identity), &recovery)
+        .map_err(|source| archive_key_error(source, origin))?;
     Ok(ArchiveConfig {
         api,
         repository,
@@ -267,6 +270,13 @@ fn archive_config(
         times,
         max_attachment_bytes,
     })
+}
+
+fn archive_key_error(source: KeyError, origin: String) -> ConfigError {
+    if matches!(source, KeyError::Recovery | KeyError::RecoveryIsServer) {
+        return ConfigError::ArchiveKeys(source);
+    }
+    ConfigError::ArchiveIdentity { origin, source }
 }
 
 fn owner_and_name(repository: &str) -> bool {
@@ -1004,15 +1014,43 @@ mod tests {
     fn archive_keys_are_checked_when_the_config_loads() {
         let dir = Dir::new();
         let config_file = archive_file(&dir, "owner/name", "");
-        let env = env_of(&[DB, ("ARCHIVE_IDENTITY", "AGE-SECRET-KEY-PQ-1HUNTER2")]);
+        for identity in ["AGE-SECRET-KEY-PQ-1HUNTER2", "", "HUNTER2\nHUNTER2"] {
+            let pairs = [DB, ("ARCHIVE_IDENTITY", identity)];
 
-        let error = Config::load(&config_file, &env).err().unwrap();
+            let error = Config::load(&config_file, &env_of(&pairs)).err().unwrap();
+
+            let shown = format!("{error} {error:?}");
+            assert!(shown.contains("ARCHIVE_IDENTITY"), "{shown}");
+            assert!(!shown.contains("HUNTER2"), "{shown}");
+        }
+        dir.write("archive-identity", "HUNTER2");
+
+        let error = Config::load(&config_file, &env_of(&[DB])).err().unwrap();
+
+        let shown = format!("{error} {error:?}");
+        assert!(shown.contains("identity_file"), "{shown}");
+        assert!(!shown.contains("HUNTER2"), "{shown}");
+    }
+
+    #[test]
+    fn archive_recovery_recipient_is_checked_when_the_config_loads() {
+        let dir = Dir::new();
+        let token = dir.write("archive-token", "file-token");
+        let identity = dir.write("archive-identity", generate().expose());
+        let config_file = dir.write(
+            "dedodurod.toml",
+            &format!(
+                "public_url = \"https://diary.example\"\n[archive]\nrepository = \"owner/name\"\ntoken_file = \"{}\"\nidentity_file = \"{}\"\nrecovery_recipient = \"age1nothing\"\n",
+                token.display(),
+                identity.display()
+            ),
+        );
+
+        let error = Config::load(&config_file, &env_of(&[DB])).err().unwrap();
 
         assert!(
-            matches!(error, ConfigError::ArchiveKeys(KeyError::Identity)),
+            matches!(error, ConfigError::ArchiveKeys(KeyError::Recovery)),
             "{error}"
         );
-        let shown = format!("{error} {error:?}");
-        assert!(!shown.contains("HUNTER2"), "{shown}");
     }
 }

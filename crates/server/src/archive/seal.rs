@@ -16,9 +16,9 @@ const MAX_PLAIN_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum KeyError {
-    #[error("the identity file holds no identity")]
+    #[error("no identity was found")]
     NoIdentity,
-    #[error("the identity file holds more than one identity")]
+    #[error("more than one identity was found")]
     SeveralIdentities,
     #[error("the identity is not a post-quantum age identity (AGE-SECRET-KEY-PQ-1...)")]
     Identity,
