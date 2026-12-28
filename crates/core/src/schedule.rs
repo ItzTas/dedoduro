@@ -93,6 +93,30 @@ impl TimeZone {
         ))
     }
 
+    pub fn next_of(
+        &self,
+        times: &[time::Time],
+        after: OffsetDateTime,
+    ) -> Result<OffsetDateTime, CoreError> {
+        let today = self.civil(after)?.date();
+        let mut closest = None;
+        for days in -1..=2 {
+            let date = by_days(today, days)?;
+            for time in times {
+                let hour = i8::try_from(time.hour()).map_err(invalid)?;
+                let minute = i8::try_from(time.minute()).map_err(invalid)?;
+                let second = i8::try_from(time.second()).map_err(invalid)?;
+                let stamp = self.instant(date.at(hour, minute, second, 0))?;
+                if stamp > after.unix_timestamp() {
+                    closest = Some(closest.map_or(stamp, |found: i64| found.min(stamp)));
+                }
+            }
+        }
+        let closest = closest
+            .ok_or_else(|| CoreError::InvalidArgument("no time of day was given".to_string()))?;
+        OffsetDateTime::from_unix_timestamp(closest).map_err(invalid)
+    }
+
     fn civil(&self, at: OffsetDateTime) -> Result<DateTime, CoreError> {
         let stamp = Timestamp::from_second(at.unix_timestamp()).map_err(invalid)?;
         Ok(self.0.to_datetime(stamp))
@@ -192,7 +216,7 @@ pub fn next(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::macros::datetime;
+    use time::macros::{datetime, time};
 
     fn zone(name: &str) -> TimeZone {
         TimeZone::get(name).unwrap()
@@ -363,6 +387,32 @@ mod tests {
         );
 
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn next_of_picks_the_closest_time() {
+        let zone = zone("America/Sao_Paulo");
+        let times = [time!(03:00), time!(15:00)];
+
+        let following = zone
+            .next_of(&times, datetime!(2026-12-28 15:00 -3))
+            .unwrap();
+
+        assert_eq!(following, datetime!(2026-12-29 03:00 -3));
+    }
+
+    #[test]
+    fn next_of_survives_a_skipped_hour() {
+        let zone = zone("Europe/Berlin");
+        let times = [time!(02:30)];
+
+        let skipped = zone
+            .next_of(&times, datetime!(2027-03-27 12:00 UTC))
+            .unwrap();
+        let following = zone.next_of(&times, skipped).unwrap();
+
+        assert_eq!(skipped, datetime!(2027-03-28 01:30 UTC));
+        assert_eq!(following, datetime!(2027-03-29 00:30 UTC));
     }
 
     #[test]
