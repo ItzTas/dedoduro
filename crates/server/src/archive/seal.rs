@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 const NAME_KEY_LABEL: &[u8] = b"dedoduro archive names\0";
 const COMPRESSION_LEVEL: i32 = 9;
-const MAX_OPEN_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_PLAIN_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum KeyError {
@@ -36,7 +36,7 @@ pub enum SealError {
     Decrypt(#[from] age::DecryptError),
     #[error("cannot compress or read the archive file")]
     Io(#[from] io::Error),
-    #[error("the archive file is too large to open")]
+    #[error("the archive file is too large")]
     TooLarge,
 }
 
@@ -117,6 +117,13 @@ impl Keys {
     }
 
     pub fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, SealError> {
+        self.seal_up_to(plain, MAX_PLAIN_BYTES)
+    }
+
+    fn seal_up_to(&self, plain: &[u8], limit: u64) -> Result<Vec<u8>, SealError> {
+        if plain.len() as u64 > limit {
+            return Err(SealError::TooLarge);
+        }
         let recipients = [&self.server as &dyn age::Recipient, &self.recovery];
         let encryptor = age::Encryptor::with_recipients(recipients.into_iter())?;
         let encrypted = encryptor.wrap_output(Vec::new())?;
@@ -126,7 +133,7 @@ impl Keys {
     }
 
     pub fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, SealError> {
-        self.open_up_to(sealed, MAX_OPEN_BYTES)
+        self.open_up_to(sealed, MAX_PLAIN_BYTES)
     }
 
     fn open_up_to(&self, sealed: &[u8], limit: u64) -> Result<Vec<u8>, SealError> {
@@ -224,6 +231,17 @@ mod tests {
         assert_eq!(keys.open_up_to(&sealed, 1000).unwrap().len(), 1000);
         assert!(matches!(
             keys.open_up_to(&sealed, 999),
+            Err(SealError::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn sealing_stops_above_the_limit() {
+        let keys = keys();
+
+        assert!(keys.seal_up_to(&[0; 1000], 1000).is_ok());
+        assert!(matches!(
+            keys.seal_up_to(&[0; 1000], 999),
             Err(SealError::TooLarge)
         ));
     }
