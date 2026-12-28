@@ -1,3 +1,5 @@
+pub mod github;
+
 use dedoduro_core::clock::Clock;
 use dedoduro_core::migration::migrate;
 use dedoduro_core::schedule::TimeZone;
