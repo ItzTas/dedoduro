@@ -552,9 +552,9 @@ it into a folder of files, and restoring the diary is still a job for the databa
    ```
 
    `times` are in the server's `time_zone`, and `["03:00"]` is the default.
-   `max_attachment_bytes` defaults to 10 MB and can go up to 50 MB; larger attachments are left
-   out. The environment variables `ARCHIVE_GITHUB_TOKEN` and `ARCHIVE_IDENTITY` win over the two
-   files.
+   `max_attachment_bytes` defaults to 10 MB and can be set up to 35 MB, because GitHub refuses
+   larger uploads through its API. Attachments above the limit are left out. The environment
+   variables `ARCHIVE_GITHUB_TOKEN` and `ARCHIVE_IDENTITY` win over the two files.
 
    For the container, add these lines under `volumes` of `dedodurod` in the compose file:
 

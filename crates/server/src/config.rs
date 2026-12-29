@@ -1,6 +1,5 @@
 use crate::archive::seal::{KeyError, Keys};
 use crate::oauth::secure_or_loopback;
-use dedoduro_core::files::MAX_FILE_BYTES;
 use dedoduro_core::schedule::TimeZone;
 use dedoduro_core::secret::Secret;
 use serde::Deserialize;
@@ -20,6 +19,7 @@ const DEFAULT_QUOTA_BYTES: u64 = 3_000_000_000;
 const DEFAULT_ARCHIVE_API: &str = "https://api.github.com";
 const DEFAULT_ARCHIVE_TIME: &str = "03:00";
 const DEFAULT_MAX_ATTACHMENT_BYTES: u64 = 10_000_000;
+const MAX_ARCHIVE_ATTACHMENT_BYTES: u64 = 35_000_000;
 
 pub struct Config {
     pub bind: SocketAddr,
@@ -119,7 +119,7 @@ pub enum ConfigError {
     InvalidArchiveApiUrl,
     #[error("`times` in [archive] must list at least one HH:MM time, without repeats")]
     InvalidArchiveTimes,
-    #[error("`max_attachment_bytes` in [archive] cannot be above {MAX_FILE_BYTES}")]
+    #[error("`max_attachment_bytes` in [archive] cannot be above {MAX_ARCHIVE_ATTACHMENT_BYTES}")]
     ArchiveAttachmentLimit,
     #[error("cannot use the archive identity given by {origin}")]
     ArchiveIdentity { origin: String, source: KeyError },
@@ -242,7 +242,7 @@ fn archive_config(
     let max_attachment_bytes = raw
         .max_attachment_bytes
         .unwrap_or(DEFAULT_MAX_ATTACHMENT_BYTES);
-    if max_attachment_bytes > MAX_FILE_BYTES {
+    if max_attachment_bytes > MAX_ARCHIVE_ATTACHMENT_BYTES {
         return Err(ConfigError::ArchiveAttachmentLimit);
     }
     let token = secret(
@@ -1005,14 +1005,11 @@ mod tests {
         let limit =
             |bytes: u64| archive_with("owner/name", &format!("max_attachment_bytes = {bytes}\n"));
 
+        assert_eq!(limit(35_000_000).unwrap().max_attachment_bytes, 35_000_000);
+        let error = limit(35_000_001).err().unwrap();
         assert_eq!(
-            limit(MAX_FILE_BYTES).unwrap().max_attachment_bytes,
-            MAX_FILE_BYTES
-        );
-        let error = limit(MAX_FILE_BYTES + 1).err().unwrap();
-        assert!(
-            error.to_string().contains("max_attachment_bytes"),
-            "{error}"
+            error.to_string(),
+            "`max_attachment_bytes` in [archive] cannot be above 35000000"
         );
     }
 
