@@ -16,7 +16,7 @@ pub fn warning(state: Option<&ArchiveState>, now: OffsetDateTime) -> Option<Stri
     }
     let reason = state.last_error.as_deref().unwrap_or("no run finished");
     Some(format!(
-        "archive: nothing pushed to GitHub since {} ({reason})",
+        "archive: no complete run since {} ({reason})",
         in_utc(since)
     ))
 }
@@ -141,7 +141,7 @@ mod tests {
         assert_eq!(warning(Some(&failing()), limit), None);
         assert_eq!(
             warning(Some(&failing()), limit + second).unwrap(),
-            "archive: nothing pushed to GitHub since 2026-12-25 03:00 UTC (cannot talk to GitHub)"
+            "archive: no complete run since 2026-12-25 03:00 UTC (cannot talk to GitHub)"
         );
         let never = ArchiveState {
             succeeded_at: None,
@@ -149,7 +149,7 @@ mod tests {
         };
         assert_eq!(
             warning(Some(&never), limit).unwrap(),
-            "archive: nothing pushed to GitHub since 2026-12-20 03:00 UTC (no run finished)"
+            "archive: no complete run since 2026-12-20 03:00 UTC (no run finished)"
         );
     }
 

@@ -1181,7 +1181,7 @@ async fn panel_warns_after_two_days_without_a_push() {
     let since = server.now();
     run().await;
     let warning = format!(
-        "archive: nothing pushed to GitHub since {} {:02}:{:02} UTC (no run finished)",
+        "archive: no complete run since {} {:02}:{:02} UTC (no run finished)",
         since.date(),
         since.hour(),
         since.minute()
