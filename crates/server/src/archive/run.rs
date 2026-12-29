@@ -1,4 +1,5 @@
 use super::github::{Change, GitHubError, Head};
+use super::markdown;
 use super::seal::SealError;
 use super::{Archive, Pushed, RunError};
 use crate::storage::{Storage, StorageError};
@@ -125,8 +126,13 @@ impl Run<'_> {
             let path = self.archive.keys.records_path(group);
             let subject = records_subject(group);
             self.standing.insert(subject.clone(), path.clone());
-            let text = super::markdown::render(group, &records)?;
-            let hash = self.archive.keys.content_hash(text.as_bytes());
+            let keys = self.archive.keys.clone();
+            let (text, hash) = tokio::task::spawn_blocking(move || {
+                let text = markdown::render(group, &records)?;
+                let hash = keys.content_hash(text.as_bytes());
+                Ok::<_, serde_json::Error>((text, hash))
+            })
+            .await??;
             if !self.wanted(&path, &hash) {
                 self.current.insert(subject);
                 continue;

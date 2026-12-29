@@ -46,7 +46,7 @@ pub enum RunError {
     Seal(#[from] SealError),
     #[error("cannot write a month of the diary as text")]
     Render(#[from] serde_json::Error),
-    #[error("the encryption of an archive file stopped")]
+    #[error("the preparation of an archive file stopped")]
     Task(#[from] JoinError),
     #[error("the records of {month} are too large to encrypt")]
     TooLarge { month: Month },
