@@ -584,7 +584,8 @@ example because the server was off, waits for the next one. When the last good r
 hours old, the project panel ends with a line about it, so you see it in `dedo status` and at the
 start of a session. The server connects to GitHub directly and does not use `HTTP_PROXY` or
 `HTTPS_PROXY`. It does not follow redirects either: after renaming or moving the repository, update
-`repository` in `[archive]`.
+`repository` in `[archive]` and restart the server. A move to another owner also needs a new
+token.
 
 `dedodurod archive status` prints the last successful run, the last commit, since when runs have
 been failing and why, and the next run.
@@ -599,8 +600,15 @@ change in each one.
 ### Deleting
 
 The latest commit follows the diary: a record deleted there leaves the repository's files at the
-next run. Its encrypted text stays in the git history. To remove it for good, point `repository` at
-a new repository, run `archive run`, and delete the old one.
+next run. Its encrypted text stays in the git history. To remove it for good, move to a new
+repository:
+
+1. Create it like the first one, private and with a first commit.
+2. Give the token access to it, or make a new token. The old one covers only the old repository.
+3. Point `repository` at it and restart the server, or its scheduled runs keep pushing to the old
+   one.
+4. Run `archive run`, then delete the old repository. If the run reports skipped attachments, the
+   old repository may hold the only archived copy of them.
 
 A run deletes only files that this database remembers pushing. After the database is lost or
 restored from an older backup, files the server no longer knows about stay in the repository.
@@ -615,7 +623,7 @@ Keep the old key. Files under older commits still open only with the keys they w
 and so does an old copy of an attachment that could not be uploaded again (gone from the bucket, or
 now above the size limit). `archive export` with a new identity reports such a leftover by its path
 as a file it cannot use. If a key leaked, changing it does not protect what is already in the
-history: move to a new repository and delete the old one.
+history: move to a new repository (see Deleting).
 
 ### Read it back
 
@@ -630,9 +638,18 @@ The folder has to be empty or absent, and its parent has to exist. Records go to
 get mode `0700` and files `0600`, and they are not encrypted. `--commit` reads the repository as it
 was at that commit, which is how you get back a record deleted since.
 
-Each file that cannot be used (damaged, moved to another name, or an attachment that no record
-names) is reported with its path in the repository. The others are still written, and the command
-exits with 1. When a month of records is damaged, its attachments are reported too.
+Each file that cannot be used is reported with its path in the repository: one that is damaged or
+under another file's name, an attachment that no record names, and an attachment whose content does
+not match the SHA-256 in its record. The others are still written, and the command exits with 1.
+When a month of records is damaged, its attachments are reported too.
+
+The last line counts what was written. It also counts as missing the attachments that a record
+names and the repository does not hold, such as those above `max_attachment_bytes`. Missing
+attachments alone do not make the command fail.
+
+A GitHub rate limit ends the export. It does not resume, so run it again later into a new folder,
+from the beginning. If the archive does not fit in GitHub's hourly limit, use `git clone` and `age`
+as below.
 
 The command needs the server's identity, because the file names are derived from it. It reads
 `[archive]` from the config and does not connect to the database, although the config still needs
@@ -642,7 +659,7 @@ After a change of identity, commits from before the change need a config with th
 
 ### Without dedoduro
 
-With either key, `git` and age 1.3 or later are enough:
+With either key, `git`, `zstd` and age 1.3 or later are enough:
 
 ```sh
 git clone https://github.com/<owner>/<name>.git
@@ -651,7 +668,8 @@ age -d -i /path/to/recovery.key records/<file>.md.zst.age | zstd -d > month.md
 ```
 
 Attachments open the same way from `files/<file>.zst.age`. Their names say nothing without the
-server's identity, so match them to records by the `size` and `mime` in the Markdown.
+server's identity. To tell which is which, run `sha256sum` on an opened attachment and look for
+that value in the `sha256` fields of the Markdown.
 
 ## Confirming deletes
 
@@ -711,9 +729,9 @@ the placeholders:
 
 Secrets can also come from the environment: `DATABASE_URL`, `S3_ACCESS_KEY_ID`,
 `S3_SECRET_ACCESS_KEY`, `OIDC_CLIENT_SECRET`, `ARCHIVE_GITHUB_TOKEN` and `ARCHIVE_IDENTITY` each
-win over the matching file. For an OIDC
-provider, either set `OIDC_CLIENT_SECRET` or mount the secret file into the container and name it
-in `client_secret_file`; the user with uid 65532 has to be able to read it.
+win over the matching file. For an OIDC provider, either set `OIDC_CLIENT_SECRET` or mount the
+secret file into the container and name it in `client_secret_file`; the user with uid 65532 has to
+be able to read it.
 
 `s3.json.secret` looks like this:
 
