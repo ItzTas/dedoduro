@@ -15,7 +15,7 @@ use dedodurod::archive::{Archive, Pushed, RunError};
 use dedodurod::config::ArchiveConfig;
 use dedodurod::storage::Storage;
 use dedodurod_test_support::github::{FakeGitHub, REPOSITORY, TOKEN};
-use dedodurod_test_support::{server_with_archive, storage_unreachable};
+use dedodurod_test_support::{server_with_archive, storage_unreachable, storage_without_bucket};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -772,6 +772,28 @@ async fn unreachable_bucket_fails_the_run_after_pushing_the_records() {
     assert_eq!(error.to_string(), "the object storage failed");
     assert_eq!(fixture.paths().len(), 1);
     assert_eq!(fixture.saved_paths().await, fixture.paths());
+}
+
+#[tokio::test]
+async fn missing_bucket_is_an_error_and_not_a_skipped_attachment() {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    fixture.file("first", 100, true).await;
+    fixture.file("second", 100, true).await;
+    let archive = fixture.archive();
+
+    let result = fixture
+        .run_with(&archive, Some(&storage_without_bucket()))
+        .await;
+    archive
+        .record(fixture.db.connection(), &result, (fixture.clock)())
+        .await
+        .unwrap();
+
+    assert!(matches!(result, Err(RunError::Storage(_))), "{result:?}");
+    assert_eq!(fixture.paths().len(), 1);
+    assert_eq!(fixture.state().await.succeeded_at, None);
 }
 
 #[tokio::test]

@@ -20,6 +20,13 @@ struct Batch {
     removed: Vec<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bucket {
+    Unchecked,
+    Listed,
+    Failed,
+}
+
 struct Run<'a> {
     archive: &'a Archive,
     db: &'a DatabaseConnection,
@@ -127,7 +134,7 @@ impl Run<'_> {
     }
 
     async fn attachments(&mut self) -> Result<(), RunError> {
-        let mut bucket_failed = false;
+        let mut bucket = Bucket::Unchecked;
         for attachment in archive::attachments(self.db).await? {
             let path = self.archive.keys.file_path(attachment.version);
             let version = Uuid::from(attachment.version);
@@ -146,18 +153,22 @@ impl Run<'_> {
                 self.skip(attachment, "there is no [storage]");
                 continue;
             };
-            if bucket_failed {
+            if bucket == Bucket::Failed {
                 continue;
             }
             let key = object_key(attachment.record, attachment.version);
-            match read(storage, &key).await {
-                Ok(bytes) => self.upload(path, subject, bytes, hash).await?,
-                Err(StorageError::Backend(object_store::Error::NotFound { .. })) => {
-                    self.skip(attachment, "the bucket does not have it");
+            let error = match read(storage, &key).await {
+                Ok(bytes) => {
+                    self.upload(path, subject, bytes, hash).await?;
+                    continue;
                 }
+                Err(error) => error,
+            };
+            match missing_object(storage, &mut bucket, error).await {
+                Ok(()) => self.skip(attachment, "the bucket does not have it"),
                 Err(error) => {
                     tracing::warn!(%error, %version, "cannot read an attachment from the bucket");
-                    bucket_failed = true;
+                    bucket = Bucket::Failed;
                     self.deferred.get_or_insert(error.into());
                 }
             }
@@ -273,6 +284,24 @@ fn records_subject(group: Group) -> String {
         .project
         .map_or_else(|| "none".to_owned(), |project| project.to_string());
     format!("records/{project}/{}", group.month)
+}
+
+async fn missing_object(
+    storage: &Storage,
+    bucket: &mut Bucket,
+    error: StorageError,
+) -> Result<(), StorageError> {
+    if !matches!(
+        error,
+        StorageError::Backend(object_store::Error::NotFound { .. })
+    ) {
+        return Err(error);
+    }
+    if *bucket == Bucket::Unchecked {
+        storage.reachable().await?;
+        *bucket = Bucket::Listed;
+    }
+    Ok(())
 }
 
 async fn read(

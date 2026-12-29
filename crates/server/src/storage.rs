@@ -118,6 +118,11 @@ impl Storage {
         Ok(self.store.get(&Path::from(key)).await?)
     }
 
+    pub async fn reachable(&self) -> Result<(), StorageError> {
+        self.store.list(None).try_next().await?;
+        Ok(())
+    }
+
     pub async fn delete_prefix(&self, prefix: &str) -> Result<(), StorageError> {
         let prefix = Path::from(prefix);
         let listed = self

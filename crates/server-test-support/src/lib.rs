@@ -119,6 +119,14 @@ pub async fn server_with_archive(archive: Arc<Archive>) -> Option<TestServer> {
 pub fn storage_unreachable() -> Storage {
     Storage::over(Arc::new(Unreachable {
         inner: InMemory::new(),
+        bucket_missing: false,
+    }))
+}
+
+pub fn storage_without_bucket() -> Storage {
+    Storage::over(Arc::new(Unreachable {
+        inner: InMemory::new(),
+        bucket_missing: true,
     }))
 }
 
@@ -539,6 +547,7 @@ impl ObjectStore for FailsFirstDelete {
 #[derive(Debug)]
 struct Unreachable {
     inner: InMemory,
+    bucket_missing: bool,
 }
 
 impl fmt::Display for Unreachable {
@@ -566,7 +575,10 @@ impl ObjectStore for Unreachable {
         self.inner.put_multipart_opts(location, options).await
     }
 
-    async fn get_opts(&self, _: &Path, _: GetOptions) -> object_store::Result<GetResult> {
+    async fn get_opts(&self, location: &Path, _: GetOptions) -> object_store::Result<GetResult> {
+        if self.bucket_missing {
+            return Err(no_such_bucket(location));
+        }
         Err(object_store::Error::Generic {
             store: "Unreachable",
             source: "the bucket is unreachable".into(),
@@ -581,7 +593,11 @@ impl ObjectStore for Unreachable {
     }
 
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
-        self.inner.list(prefix)
+        if !self.bucket_missing {
+            return self.inner.list(prefix);
+        }
+        let location = Path::default();
+        stream::once(async move { Err(no_such_bucket(&location)) }).boxed()
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> object_store::Result<ListResult> {
@@ -595,5 +611,12 @@ impl ObjectStore for Unreachable {
         options: CopyOptions,
     ) -> object_store::Result<()> {
         self.inner.copy_opts(from, to, options).await
+    }
+}
+
+fn no_such_bucket(location: &Path) -> object_store::Error {
+    object_store::Error::NotFound {
+        path: location.to_string(),
+        source: "NoSuchBucket".into(),
     }
 }
