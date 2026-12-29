@@ -7,6 +7,7 @@ use dedoduro_core::ids::PendingId;
 use dedoduro_core::migration::migrate;
 use dedodurod::admin::{confirm, create_token, list_tokens, passkey_code, revoke_token};
 use dedodurod::app::AppState;
+use dedodurod::archive::export::{CommitId, Refused};
 use dedodurod::archive::github::MUTATION_PAUSE;
 use dedodurod::archive::seal::generate;
 use dedodurod::archive::{Archive, status};
@@ -57,6 +58,11 @@ enum ArchiveCommand {
     Keygen,
     Run,
     Status,
+    Export {
+        folder: PathBuf,
+        #[arg(long)]
+        commit: Option<CommitId>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -91,6 +97,9 @@ fn main() -> ExitCode {
             ArchiveCommand::Keygen => keygen(),
             ArchiveCommand::Run => run_blocking(archive_now),
             ArchiveCommand::Status => run_blocking(archive_status),
+            ArchiveCommand::Export { folder, commit } => {
+                run_blocking(|| archive_export(folder, commit))
+            }
         },
     };
     match result {
@@ -195,6 +204,25 @@ async fn archive_status() -> anyhow::Result<()> {
     let next = archive.next_time(system_clock()())?;
     println!("{}", status(state.as_ref(), next));
     Ok(())
+}
+
+async fn archive_export(folder: PathBuf, commit: Option<CommitId>) -> anyhow::Result<()> {
+    let config = load_config()?;
+    let archive = configured_archive(config.archive)?;
+    let exported = archive
+        .export(&folder, commit.as_ref(), |Refused { path, reason }| {
+            let causes: Vec<String> = anyhow::Chain::new(reason)
+                .map(ToString::to_string)
+                .collect();
+            eprintln!("{path}: {}", causes.join(": "));
+        })
+        .await?;
+    println!("{exported}");
+    match exported.refused {
+        0 => Ok(()),
+        1 => anyhow::bail!("1 file of the repository was refused"),
+        refused => anyhow::bail!("{refused} files of the repository were refused"),
+    }
 }
 
 async fn serve() -> anyhow::Result<()> {

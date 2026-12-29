@@ -46,6 +46,8 @@ pub enum GitHubError {
     Moved,
     #[error("the repository has too many files to list")]
     TooManyFiles,
+    #[error("the repository has no commit with that id")]
+    UnknownCommit,
     #[error("GitHub answered with status {0}")]
     Status(u16),
     #[error("cannot talk to GitHub")]
@@ -122,7 +124,7 @@ impl GitHub {
 
     pub async fn at(&self, commit: &str) -> Result<Head, GitHubError> {
         let branch = self.default_branch().await?;
-        self.commit_on(branch, commit).await
+        self.commit_on(branch, commit).await.map_err(unknown_commit)
     }
 
     pub async fn files(&self, head: &Head) -> Result<BTreeMap<String, String>, GitHubError> {
@@ -355,6 +357,17 @@ fn empty_repository(error: GitHubError) -> GitHubError {
     }
 }
 
+fn unknown_commit(error: GitHubError) -> GitHubError {
+    match error {
+        GitHubError::Refused { status: 404 } => GitHubError::UnknownCommit,
+        other => other,
+    }
+}
+
+pub(super) fn is_object_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn branch_segments(branch: &str) -> Result<Vec<&str>, GitHubError> {
     let segments: Vec<&str> = branch.split('/').collect();
     if segments
@@ -374,8 +387,7 @@ impl TryFrom<String> for Sha {
     type Error = &'static str;
 
     fn try_from(sha: String) -> Result<Self, Self::Error> {
-        let hex = sha.bytes().all(|byte| byte.is_ascii_hexdigit());
-        if !hex || !matches!(sha.len(), 40 | 64) {
+        if !is_object_id(&sha) {
             return Err("not an object id");
         }
         Ok(Self(sha))

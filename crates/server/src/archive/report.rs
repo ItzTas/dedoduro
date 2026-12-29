@@ -1,4 +1,5 @@
 use super::Pushed;
+use super::export::Exported;
 use dedoduro_core::archive::ArchiveState;
 use dedoduro_core::schedule::TimeZone;
 use std::fmt;
@@ -68,6 +69,18 @@ impl fmt::Display for Pushed {
             counted(self.commits, "commit"),
             self.removed,
             self.skipped
+        )
+    }
+}
+
+impl fmt::Display for Exported {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "wrote {} in {} and {}",
+            counted(self.records, "record"),
+            counted(self.months, "file"),
+            counted(self.attachments, "attachment")
         )
     }
 }
