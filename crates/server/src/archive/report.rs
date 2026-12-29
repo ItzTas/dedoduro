@@ -77,10 +77,11 @@ impl fmt::Display for Exported {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "wrote {} in {} and {}",
+            "wrote {} in {} and {}, {} missing",
             counted(self.records, "record"),
             counted(self.months, "file"),
-            counted(self.attachments, "attachment")
+            counted(self.attachments, "attachment"),
+            counted(self.missing, "attachment")
         )
     }
 }

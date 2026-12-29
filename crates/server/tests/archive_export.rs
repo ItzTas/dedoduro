@@ -64,6 +64,7 @@ fn exported(records: usize, months: usize, attachments: usize, refused: usize) -
         records,
         months,
         attachments,
+        missing: 0,
         refused,
     }
 }
@@ -324,7 +325,7 @@ async fn damaged_file_is_reported_and_the_others_are_written() {
         (months["2026-11"].clone(), damaged_payload),
         (keys.file_path(lost.version), "no record read names it"),
         (torn_path, damaged_payload),
-        (bent_path, "its size is not the one its record gives"),
+        (bent_path, "its content is not the one its record gives"),
         (
             "records/notes.md".to_owned(),
             "the file has no header block",
@@ -413,6 +414,120 @@ async fn failure_of_github_or_of_the_disk_ends_the_export() {
         Err(ExportError::GitHub(GitHubError::Refused { status: 401 }))
     ));
     assert!(tree(&scratch.0).is_empty());
+}
+
+#[tokio::test]
+async fn swapped_attachments_of_the_same_size_are_refused() {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    let first = fixture.file("first", 100, true).await;
+    let second = fixture.file("other", 100, true).await;
+    let third = fixture.file("third", 100, true).await;
+    let archive = fixture.archive();
+    fixture.pushed(&archive).await;
+    let keys = fixture.secrets.keys();
+    let paths = [first.version, second.version].map(|version| keys.file_path(version));
+    let files = fixture.fake.files();
+    fixture.fake.add_file(&paths[0], &files[&paths[1]]);
+    fixture.fake.add_file(&paths[1], &files[&paths[0]]);
+    let scratch = Scratch::new();
+    let folder = scratch.path("diary");
+
+    let outcome = export(&archive, &folder, None).await;
+
+    assert_eq!(outcome.written(), exported(3, 1, 1, 2));
+    let changed = "its content is not the one its record gives";
+    assert_eq!(
+        outcome.refused,
+        paths.map(|path| (path, changed.to_owned())).into()
+    );
+    assert_eq!(
+        files_of(&folder),
+        BTreeSet::from([
+            "no-project/2026-11.md".to_owned(),
+            attachment_file(third.version, "third")
+        ])
+    );
+}
+
+#[tokio::test]
+async fn attachment_the_archive_does_not_hold_is_counted() {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    fixture.file("small", 100, true).await;
+    fixture.file("large", 400, true).await;
+    let renamed = fixture.file("before", 100, true).await;
+    let patch = serde_json::from_value(json!({"name": "after"})).unwrap();
+    fixture
+        .store
+        .edit(&ctx(), renamed.record, renamed.version, patch)
+        .await
+        .unwrap();
+    let archive = archive_with(&fixture.fake, &fixture.secrets, 300);
+    fixture.pushed(&archive).await;
+    let scratch = Scratch::new();
+
+    let outcome = export(&archive, &scratch.path("diary"), None).await;
+
+    assert_eq!(
+        outcome.written(),
+        Exported {
+            missing: 1,
+            ..exported(3, 1, 2, 0)
+        }
+    );
+    assert!(outcome.refused.is_empty(), "{:?}", outcome.refused);
+}
+
+#[tokio::test]
+async fn blob_that_cannot_be_read_ends_the_export() {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    fixture.note("november").await;
+    fixture.file("photo", 100, true).await;
+    fixture.at(LATER);
+    fixture.note("december").await;
+    let archive = fixture.archive();
+    fixture.pushed(&archive).await;
+    fixture.fake.fail_blob_reads_after(1);
+    let scratch = Scratch::new();
+    let folder = scratch.path("diary");
+
+    let outcome = export(&archive, &folder, None).await;
+
+    assert!(matches!(
+        outcome.result,
+        Err(ExportError::GitHub(GitHubError::Status(500)))
+    ));
+    assert!(outcome.refused.is_empty(), "{:?}", outcome.refused);
+    assert_eq!(files_of(&folder).len(), 1);
+}
+
+#[tokio::test]
+async fn file_that_cannot_be_written_ends_the_export() {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    fixture.note("november").await;
+    let archive = fixture.archive();
+    fixture.pushed(&archive).await;
+    fixture.fake.add_file("records/!first", b"not sealed");
+    let scratch = Scratch::new();
+    let folder = scratch.path("diary");
+    let mut reported = 0;
+
+    let result = archive
+        .export(&folder, None, |_| {
+            reported += 1;
+            fs::write(folder.join("no-project"), "in the way").unwrap();
+        })
+        .await;
+
+    assert!(matches!(result, Err(ExportError::Write { .. })));
+    assert_eq!(reported, 1);
 }
 
 #[test]
@@ -506,7 +621,7 @@ async fn command_exports_without_the_database_whatever_the_umask() {
     assert!(output.status.success(), "{stderr}");
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "wrote 3 records in 2 files and 1 attachment\n"
+        "wrote 3 records in 2 files and 1 attachment, 0 attachments missing\n"
     );
     let folder = server.scratch.path("diary");
     assert!(
@@ -532,7 +647,7 @@ async fn command_reports_each_refused_file_and_exits_with_one() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "wrote 1 record in 1 file and 0 attachments\n"
+        "wrote 1 record in 1 file and 0 attachments, 0 attachments missing\n"
     );
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(

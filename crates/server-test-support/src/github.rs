@@ -79,6 +79,7 @@ struct Repository {
     moves_once: bool,
     limit: Option<(usize, Limit)>,
     blob_limit: Option<(usize, Limit)>,
+    read_limit: Option<(usize, Limit)>,
     on_blob: Option<BlobHook>,
 }
 
@@ -170,10 +171,15 @@ impl FakeGitHub {
         self.repository().blob_limit = Some((uploads, Limit::Broken));
     }
 
+    pub fn fail_blob_reads_after(&self, reads: usize) {
+        self.repository().read_limit = Some((reads, Limit::Broken));
+    }
+
     pub fn lift_limit(&self) {
         let mut repository = self.repository();
         repository.limit = None;
         repository.blob_limit = None;
+        repository.read_limit = None;
     }
 
     pub fn reset_branch(&self) {
@@ -361,6 +367,9 @@ impl Repository {
         }
         if method == Method::POST && rest == "blobs" {
             spend(&mut self.blob_limit)?;
+        }
+        if method == Method::GET && rest.starts_with("blobs/") {
+            spend(&mut self.read_limit)?;
         }
         if self.head.is_none() {
             return Err(refuse(StatusCode::CONFLICT, "Git Repository is empty."));

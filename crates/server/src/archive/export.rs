@@ -2,9 +2,12 @@ use super::Archive;
 use super::github::{GitHubError, is_object_id};
 use super::markdown::{self, MarkdownError};
 use super::seal::{Keys, SealError};
-use dedoduro_core::archive::{ArchivedRecord, Group};
+use dedoduro_core::archive::{ArchivedRecord, ArchivedVersion, Group};
+use dedoduro_core::files::{lower_hex, object_key};
 use dedoduro_core::ids::VersionId;
-use serde_json::Value;
+use dedoduro_core::kinds::FileData;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Write};
@@ -43,6 +46,7 @@ pub struct Exported {
     pub records: usize,
     pub months: usize,
     pub attachments: usize,
+    pub missing: usize,
     pub refused: usize,
 }
 
@@ -72,8 +76,8 @@ pub enum Refusal {
     Moved,
     #[error("no record read names it")]
     Unnamed,
-    #[error("its size is not the one its record gives")]
-    Size,
+    #[error("its content is not the one its record gives")]
+    Changed,
 }
 
 #[derive(Debug)]
@@ -85,7 +89,7 @@ pub struct Refused {
 struct Attachment {
     version: VersionId,
     name: String,
-    size: Option<u64>,
+    sha256: String,
 }
 
 struct Month {
@@ -152,6 +156,7 @@ impl Archive {
                 Err(reason) => refuse(&mut exported, path, reason),
             }
         }
+        exported.missing = attachments.len();
         Ok(exported)
     }
 }
@@ -233,20 +238,27 @@ fn write_month(
     write_new(&folder.join(format!("{}.md", group.month)), text.as_bytes())?;
     let attachments = records
         .iter()
+        .filter(|record| record.kind == "file")
         .flat_map(|record| &record.versions)
-        .map(|version| {
-            let attachment = Attachment {
-                version: version.id,
-                name: file_name(version.name.as_deref()).to_owned(),
-                size: version.data.get("size").and_then(Value::as_u64),
-            };
-            (keys.file_path(version.id), attachment)
-        })
+        .filter_map(|version| own_attachment(keys, version))
         .collect();
     Ok(Ok(Month {
         records: records.len(),
         attachments,
     }))
+}
+
+fn own_attachment(keys: &Keys, version: &ArchivedVersion) -> Option<(String, Attachment)> {
+    let data = FileData::deserialize(&version.data).ok()?;
+    if data.key != object_key(version.record_id, version.id) {
+        return None;
+    }
+    let attachment = Attachment {
+        version: version.id,
+        name: file_name(version.name.as_deref()).to_owned(),
+        sha256: data.sha256,
+    };
+    Some((keys.file_path(version.id), attachment))
 }
 
 fn write_attachment(
@@ -259,11 +271,8 @@ fn write_attachment(
         Ok(plain) => plain,
         Err(error) => return Ok(Err(error.into())),
     };
-    if attachment
-        .size
-        .is_some_and(|size| size != plain.len() as u64)
-    {
-        return Ok(Err(Refusal::Size));
+    if lower_hex(Sha256::digest(&plain)) != attachment.sha256 {
+        return Ok(Err(Refusal::Changed));
     }
     let files = root.join("files");
     let folder = files.join(Uuid::from(attachment.version).to_string());
