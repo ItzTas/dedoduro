@@ -3,7 +3,9 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use dedoduro_core::archive::{self, ArchivedRecord, Attachment, Group, Month, PushedFile};
+use dedoduro_core::archive::{
+    self, ArchivedRecord, Attachment, Group, Leftovers, Month, PushedFile,
+};
 use dedoduro_core::clock::Clock;
 use dedoduro_core::files::UploadRequest;
 use dedoduro_core::ids::{RecordId, TokenId, VersionId};
@@ -493,7 +495,11 @@ async fn failure_streak_keeps_its_first_moment_and_success_clears_it() {
     assert_eq!(failing.last_error.as_deref(), Some("refused"));
     assert_eq!(failing.succeeded_at, None);
 
-    archive::succeeded(db, datetime!(2026-12-18 10:00 UTC))
+    let left = Leftovers {
+        skipped_attachments: 2,
+        unknown_files: 3,
+    };
+    archive::succeeded(db, left, datetime!(2026-12-18 10:00 UTC))
         .await
         .unwrap();
 
@@ -504,4 +510,17 @@ async fn failure_streak_keeps_its_first_moment_and_success_clears_it() {
     );
     assert_eq!(recovered.failed_at, None);
     assert_eq!(recovered.last_error, None);
+    assert_eq!(recovered.leftovers, left);
+
+    archive::failed(db, "offline", datetime!(2026-12-19 10:00 UTC))
+        .await
+        .unwrap();
+    assert_eq!(archive::state(db).await.unwrap().unwrap().leftovers, left);
+    archive::succeeded(db, Leftovers::default(), datetime!(2026-12-20 10:00 UTC))
+        .await
+        .unwrap();
+    assert_eq!(
+        archive::state(db).await.unwrap().unwrap().leftovers,
+        Leftovers::default()
+    );
 }

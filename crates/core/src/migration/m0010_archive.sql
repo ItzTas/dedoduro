@@ -12,5 +12,7 @@ CREATE TABLE archive_state (
   succeeded_at timestamptz,
   last_commit text,
   failed_at timestamptz,
-  last_error text
+  last_error text,
+  skipped_attachments bigint NOT NULL DEFAULT 0,
+  unknown_files bigint NOT NULL DEFAULT 0
 );

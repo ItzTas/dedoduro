@@ -593,7 +593,9 @@ month or the attachment's version id. The server tries that file again at every 
 does not count as a good one until the file goes through.
 
 `dedodurod archive status` prints the last successful run, the last commit, since when runs have
-been failing and why, and the next run.
+been failing and why, and the next run. When the last successful run skipped attachments or found
+files unknown to the server, it prints those counts too, so you can see them after a scheduled
+run.
 
 ### What GitHub can see
 

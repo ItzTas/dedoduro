@@ -33,9 +33,13 @@ pub fn status(state: Option<&ArchiveState>, next: OffsetDateTime) -> String {
         let error = state.last_error.as_deref()?;
         Some(format!("failing since: {since} ({error})"))
     });
+    let leftovers = state.map(|state| state.leftovers).unwrap_or_default();
+    let left = |label: &str, count: u64| (count > 0).then(|| format!("{label}: {count}"));
     [
         Some(format!("last success: {success}")),
         Some(format!("last commit: {commit}")),
+        left("skipped attachments", leftovers.skipped_attachments),
+        left("unknown files", leftovers.unknown_files),
         failure,
         Some(format!("next run: {}", in_utc(next))),
     ]
@@ -103,6 +107,7 @@ impl fmt::Display for Exported {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dedoduro_core::archive::Leftovers;
     use time::macros::datetime;
 
     const WATCHED: OffsetDateTime = datetime!(2026-12-20 03:00 UTC);
@@ -115,6 +120,7 @@ mod tests {
             last_commit: Some("0a1b".to_owned()),
             failed_at: None,
             last_error: None,
+            leftovers: Leftovers::default(),
         }
     }
 
@@ -158,6 +164,34 @@ mod tests {
         assert_eq!(
             status(Some(&failing()), next),
             "last success: 2026-12-25 03:00 UTC\nlast commit: 0a1b\nfailing since: 2026-12-26 03:00 UTC (cannot talk to GitHub)\nnext run: 2026-12-29 03:00 UTC"
+        );
+    }
+
+    #[test]
+    fn status_counts_what_the_last_good_run_left() {
+        let next = datetime!(2026-12-29 03:00 UTC);
+        let left = |skipped_attachments, unknown_files| {
+            let state = ArchiveState {
+                leftovers: Leftovers {
+                    skipped_attachments,
+                    unknown_files,
+                },
+                ..state()
+            };
+            status(Some(&state), next)
+        };
+        let before = "last success: 2026-12-25 03:00 UTC\nlast commit: 0a1b\n";
+        let after = "next run: 2026-12-29 03:00 UTC";
+
+        assert_eq!(left(0, 0), format!("{before}{after}"));
+        assert_eq!(
+            left(2, 0),
+            format!("{before}skipped attachments: 2\n{after}")
+        );
+        assert_eq!(left(0, 1), format!("{before}unknown files: 1\n{after}"));
+        assert_eq!(
+            left(2, 1),
+            format!("{before}skipped attachments: 2\nunknown files: 1\n{after}")
         );
     }
 

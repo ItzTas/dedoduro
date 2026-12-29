@@ -1,6 +1,6 @@
 mod diary;
 
-use dedoduro_core::archive::{self, ArchiveState, Group};
+use dedoduro_core::archive::{self, ArchiveState, Group, Leftovers};
 use dedoduro_core::files::{lower_hex, object_key};
 use dedoduro_core::ids::{RecordId, VersionId};
 use dedoduro_core::model::VersionPatch;
@@ -307,6 +307,30 @@ async fn files_the_server_does_not_know_are_counted_and_kept() {
     );
     assert_eq!(second, left);
     assert_eq!(fixture.paths(), paths);
+}
+
+#[tokio::test]
+async fn state_keeps_what_the_last_good_run_left() {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    fixture.file("large", 2000, true).await;
+    fixture.fake.add_file("files/other.zst.age", b"other");
+    let archive = archive_with(&fixture.fake, &fixture.secrets, 1000);
+
+    let result = fixture.run(&archive).await;
+    archive
+        .record(fixture.db.connection(), &result, (fixture.clock)())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fixture.state().await.leftovers,
+        Leftovers {
+            skipped_attachments: 1,
+            unknown_files: 1,
+        }
+    );
 }
 
 #[tokio::test]

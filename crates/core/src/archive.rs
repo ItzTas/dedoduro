@@ -194,6 +194,13 @@ pub struct ArchiveState {
     pub last_commit: Option<String>,
     pub failed_at: Option<OffsetDateTime>,
     pub last_error: Option<String>,
+    pub leftovers: Leftovers,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Leftovers {
+    pub skipped_attachments: u64,
+    pub unknown_files: u64,
 }
 
 pub async fn try_lock(txn: &DatabaseTransaction) -> Result<bool, CoreError> {
@@ -495,14 +502,26 @@ pub async fn save_push(
     Ok(())
 }
 
-pub async fn succeeded(db: &impl ConnectionTrait, now: OffsetDateTime) -> Result<(), CoreError> {
+pub async fn succeeded(
+    db: &impl ConnectionTrait,
+    leftovers: Leftovers,
+    now: OffsetDateTime,
+) -> Result<(), CoreError> {
     db.execute_raw(sql(
-        "INSERT INTO archive_state (watched_since, succeeded_at) VALUES ($1, $1)
-         ON CONFLICT (singleton) DO UPDATE SET succeeded_at = excluded.succeeded_at, failed_at = NULL, last_error = NULL",
-        vec![now.into()],
+        "INSERT INTO archive_state (watched_since, succeeded_at, skipped_attachments, unknown_files) VALUES ($1, $1, $2, $3)
+         ON CONFLICT (singleton) DO UPDATE SET succeeded_at = excluded.succeeded_at, skipped_attachments = excluded.skipped_attachments, unknown_files = excluded.unknown_files, failed_at = NULL, last_error = NULL",
+        vec![
+            now.into(),
+            count(leftovers.skipped_attachments)?.into(),
+            count(leftovers.unknown_files)?.into(),
+        ],
     ))
     .await?;
     Ok(())
+}
+
+fn count(value: u64) -> Result<i64, DbErr> {
+    i64::try_from(value).map_err(|error| DbErr::Type(error.to_string()))
 }
 
 pub async fn failed(
@@ -528,10 +547,14 @@ pub async fn watch(db: &impl ConnectionTrait, now: OffsetDateTime) -> Result<(),
     Ok(())
 }
 
+fn counted(value: i64) -> Result<u64, DbErr> {
+    u64::try_from(value).map_err(|error| DbErr::Type(error.to_string()))
+}
+
 pub async fn state(db: &impl ConnectionTrait) -> Result<Option<ArchiveState>, CoreError> {
     let row = db
         .query_one_raw(sql(
-            "SELECT watched_since, succeeded_at, last_commit, failed_at, last_error FROM archive_state",
+            "SELECT watched_since, succeeded_at, last_commit, failed_at, last_error, skipped_attachments, unknown_files FROM archive_state",
             vec![],
         ))
         .await?;
@@ -544,6 +567,10 @@ pub async fn state(db: &impl ConnectionTrait) -> Result<Option<ArchiveState>, Co
         last_commit: row.try_get_by_index(2)?,
         failed_at: row.try_get_by_index(3)?,
         last_error: row.try_get_by_index(4)?,
+        leftovers: Leftovers {
+            skipped_attachments: counted(row.try_get_by_index(5)?)?,
+            unknown_files: counted(row.try_get_by_index(6)?)?,
+        },
     }))
 }
 

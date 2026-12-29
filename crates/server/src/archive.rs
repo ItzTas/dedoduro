@@ -11,7 +11,7 @@ pub use schedule::spawn;
 
 use crate::config::ArchiveConfig;
 use crate::storage::{Storage, StorageError};
-use dedoduro_core::archive::{self, Month};
+use dedoduro_core::archive::{self, Leftovers, Month};
 use dedoduro_core::clock::Clock;
 use dedoduro_core::error::CoreError;
 use dedoduro_core::ids::VersionId;
@@ -145,7 +145,18 @@ impl Archive {
         now: OffsetDateTime,
     ) -> Result<(), CoreError> {
         match result {
-            Ok(Pushed { wait: None, .. }) => archive::succeeded(db, now).await,
+            Ok(Pushed {
+                wait: None,
+                skipped,
+                unknown,
+                ..
+            }) => {
+                let leftovers = Leftovers {
+                    skipped_attachments: *skipped as u64,
+                    unknown_files: *unknown as u64,
+                };
+                archive::succeeded(db, leftovers, now).await
+            }
             Ok(_) | Err(RunError::Busy) => Ok(()),
             Err(error) => archive::failed(db, &error.to_string(), now).await,
         }
