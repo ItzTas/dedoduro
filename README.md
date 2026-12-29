@@ -625,6 +625,23 @@ and that the database has no note of. It prints the number as "files unknown to 
 server writes it to its log. Files that something else put in those two folders are counted too.
 Remove them by hand in a clone, or move to a new repository as above.
 
+### After restoring the database
+
+A run makes the latest commit follow the database it runs on. After you restore an older backup,
+the next run writes the older months over the newer ones in the repository. The newer text stays in
+the git history, and you can save it first:
+
+1. Keep the archive off on the server: leave it stopped, or remove `[archive]` from its config
+   before it starts on the restored database.
+2. Note the id of the last commit, from `git log` or the repository's page. `archive status` knows
+   only what the restored database knows.
+3. Export that commit with `dedodurod archive export <folder> --commit <full commit id>`. The export
+   does not need the database, so it can run on your computer (see Read it back).
+4. Turn the archive on again.
+
+Give each diary a repository of its own. Two databases that push to one repository with the same
+identity write over each other's "no project" months.
+
 ### Changing a key
 
 Put the new identity or the new `recovery_recipient` in place, restart the server and run
