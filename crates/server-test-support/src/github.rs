@@ -171,6 +171,12 @@ impl FakeGitHub {
         repository.blob_limit = None;
     }
 
+    pub fn reset_branch(&self) {
+        let mut repository = self.repository();
+        let head = repository.head.clone().unwrap();
+        repository.head = repository.commits[&head].parent.clone();
+    }
+
     pub fn move_ref_once(&self) {
         self.repository().moves_once = true;
     }

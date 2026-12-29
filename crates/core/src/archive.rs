@@ -180,6 +180,14 @@ pub struct Attachment {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushedFile {
+    pub path: String,
+    pub subject: String,
+    pub content_hash: Vec<u8>,
+    pub blob: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveState {
     pub watched_since: OffsetDateTime,
     pub succeeded_at: Option<OffsetDateTime>,
@@ -426,13 +434,22 @@ pub async fn attachments(db: &impl ConnectionTrait) -> Result<Vec<Attachment>, C
 
 pub async fn pushed_files(
     db: &impl ConnectionTrait,
-) -> Result<HashMap<String, Vec<u8>>, CoreError> {
+) -> Result<HashMap<String, PushedFile>, CoreError> {
     let rows = db
-        .query_all_raw(sql("SELECT path, content_hash FROM archive_files", vec![]))
+        .query_all_raw(sql(
+            "SELECT path, subject, content_hash, blob FROM archive_files",
+            vec![],
+        ))
         .await?;
     let mut files = HashMap::with_capacity(rows.len());
     for row in rows {
-        files.insert(row.try_get_by_index(0)?, row.try_get_by_index(1)?);
+        let file = PushedFile {
+            path: row.try_get_by_index(0)?,
+            subject: row.try_get_by_index(1)?,
+            content_hash: row.try_get_by_index(2)?,
+            blob: row.try_get_by_index(3)?,
+        };
+        files.insert(file.path.clone(), file);
     }
     Ok(files)
 }
@@ -440,17 +457,27 @@ pub async fn pushed_files(
 pub async fn save_push(
     db: &DatabaseConnection,
     commit: Option<&str>,
-    saved: &[(String, Vec<u8>)],
+    saved: &[PushedFile],
     removed: &[String],
     now: OffsetDateTime,
 ) -> Result<(), CoreError> {
-    let (paths, hashes): (Vec<String>, Vec<Vec<u8>>) = saved.iter().cloned().unzip();
+    let paths: Vec<String> = saved.iter().map(|file| file.path.clone()).collect();
+    let subjects: Vec<String> = saved.iter().map(|file| file.subject.clone()).collect();
+    let hashes: Vec<Vec<u8>> = saved.iter().map(|file| file.content_hash.clone()).collect();
+    let blobs: Vec<String> = saved.iter().map(|file| file.blob.clone()).collect();
     let txn = db.begin().await?;
     txn.execute_raw(sql(
-        "INSERT INTO archive_files (path, content_hash, pushed_at)
-         SELECT path, content_hash, $3 FROM unnest($1::text[], $2::bytea[]) AS saved (path, content_hash)
-         ON CONFLICT (path) DO UPDATE SET content_hash = excluded.content_hash, pushed_at = excluded.pushed_at",
-        vec![paths.into(), hashes.into(), now.into()],
+        "INSERT INTO archive_files (path, subject, content_hash, blob, pushed_at)
+         SELECT path, subject, content_hash, blob, $5
+         FROM unnest($1::text[], $2::text[], $3::bytea[], $4::text[]) AS saved (path, subject, content_hash, blob)
+         ON CONFLICT (path) DO UPDATE SET subject = excluded.subject, content_hash = excluded.content_hash, blob = excluded.blob, pushed_at = excluded.pushed_at",
+        vec![
+            paths.into(),
+            subjects.into(),
+            hashes.into(),
+            blobs.into(),
+            now.into(),
+        ],
     ))
     .await?;
     txn.execute_raw(sql(

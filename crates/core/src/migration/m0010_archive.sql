@@ -1,6 +1,8 @@
 CREATE TABLE archive_files (
   path text PRIMARY KEY,
+  subject text NOT NULL,
   content_hash bytea NOT NULL,
+  blob text NOT NULL,
   pushed_at timestamptz NOT NULL
 );
 

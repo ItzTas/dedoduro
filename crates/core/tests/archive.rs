@@ -3,7 +3,7 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use dedoduro_core::archive::{self, ArchivedRecord, Attachment, Group, Month};
+use dedoduro_core::archive::{self, ArchivedRecord, Attachment, Group, Month, PushedFile};
 use dedoduro_core::clock::Clock;
 use dedoduro_core::files::UploadRequest;
 use dedoduro_core::ids::{RecordId, TokenId, VersionId};
@@ -388,16 +388,22 @@ async fn equal_timestamps_are_ordered_by_id() {
     assert_eq!(events, ["first", "second"]);
 }
 
+fn file(path: &str, version: u8) -> PushedFile {
+    PushedFile {
+        path: path.to_string(),
+        subject: format!("subject of {path}"),
+        content_hash: vec![version],
+        blob: format!("blob {version}"),
+    }
+}
+
 #[tokio::test]
 async fn save_push_records_and_forgets_files() {
     let Some(fixture) = setup().await else {
         return;
     };
     let db = fixture.db.connection();
-    let saved = [
-        ("records/a".to_string(), vec![1_u8]),
-        ("files/b".to_string(), vec![2_u8]),
-    ];
+    let saved = [file("records/a", 1), file("files/b", 2)];
     archive::save_push(
         db,
         Some("first"),
@@ -411,7 +417,7 @@ async fn save_push_records_and_forgets_files() {
     archive::save_push(
         db,
         Some("second"),
-        &[("records/a".to_string(), vec![3_u8])],
+        &[file("records/a", 3)],
         &["files/b".to_string()],
         datetime!(2026-12-16 10:00 UTC),
     )
@@ -421,7 +427,7 @@ async fn save_push_records_and_forgets_files() {
     let pushed = archive::pushed_files(db).await.unwrap();
     assert_eq!(
         pushed.into_iter().collect::<Vec<_>>(),
-        vec![("records/a".to_string(), vec![3_u8])]
+        vec![("records/a".to_string(), file("records/a", 3))]
     );
     let state = archive::state(db).await.unwrap().unwrap();
     assert_eq!(state.last_commit.as_deref(), Some("second"));
@@ -434,7 +440,7 @@ async fn save_push_without_a_commit_keeps_the_last_one() {
         return;
     };
     let db = fixture.db.connection();
-    let saved = [("records/a".to_string(), vec![1_u8])];
+    let saved = [file("records/a", 1)];
     archive::save_push(
         db,
         Some("first"),

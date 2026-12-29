@@ -2,7 +2,7 @@ use super::github::{Change, GitHubError, Head};
 use super::seal::SealError;
 use super::{Archive, Pushed, RunError};
 use crate::storage::{Storage, StorageError};
-use dedoduro_core::archive::{self, Attachment};
+use dedoduro_core::archive::{self, Attachment, Group, PushedFile};
 use dedoduro_core::clock::Clock;
 use dedoduro_core::files::object_key;
 use sea_orm::DatabaseConnection;
@@ -16,7 +16,7 @@ const COMMIT_FILES: usize = 100;
 #[derive(Default)]
 struct Batch {
     changes: Vec<Change>,
-    saved: Vec<(String, Vec<u8>)>,
+    saved: Vec<PushedFile>,
     removed: Vec<String>,
 }
 
@@ -28,7 +28,7 @@ struct Run<'a> {
     clock: &'a Clock,
     head: Head,
     tree: BTreeMap<String, String>,
-    saved: HashMap<String, Vec<u8>>,
+    saved: HashMap<String, PushedFile>,
     standing: HashSet<String>,
     batch: Batch,
     pushed: Pushed,
@@ -110,7 +110,8 @@ impl Run<'_> {
             if !self.wanted(&path, &hash) {
                 continue;
             }
-            match self.upload(path, text.into_bytes(), hash).await {
+            let subject = records_subject(group);
+            match self.upload(path, subject, text.into_bytes(), hash).await {
                 Err(RunError::Seal(SealError::TooLarge)) => {
                     tracing::warn!(month = %group.month, "a month is too large to encrypt");
                     self.deferred
@@ -145,7 +146,10 @@ impl Run<'_> {
             }
             let key = object_key(attachment.record, attachment.version);
             match read(storage, &key).await {
-                Ok(bytes) => self.upload(path, bytes, hash).await?,
+                Ok(bytes) => {
+                    let subject = format!("files/{version}");
+                    self.upload(path, subject, bytes, hash).await?;
+                }
                 Err(StorageError::Backend(object_store::Error::NotFound { .. })) => {
                     self.skip(attachment, "the bucket does not have it");
                 }
@@ -181,7 +185,9 @@ impl Run<'_> {
     }
 
     fn wanted(&self, path: &str, hash: &[u8]) -> bool {
-        !self.tree.contains_key(path) || self.saved.get(path).is_none_or(|saved| saved != hash)
+        self.saved.get(path).is_none_or(|saved| {
+            saved.content_hash != hash || self.tree.get(path) != Some(&saved.blob)
+        })
     }
 
     fn skip(&mut self, attachment: Attachment, reason: &str) {
@@ -192,6 +198,7 @@ impl Run<'_> {
     async fn upload(
         &mut self,
         path: String,
+        subject: String,
         plain: impl AsRef<[u8]> + Send + 'static,
         hash: Vec<u8>,
     ) -> Result<(), RunError> {
@@ -209,9 +216,14 @@ impl Run<'_> {
         self.uploaded = true;
         self.batch.changes.push(Change {
             path: path.clone(),
-            blob: Some(blob),
+            blob: Some(blob.clone()),
         });
-        self.batch.saved.push((path, hash));
+        self.batch.saved.push(PushedFile {
+            path,
+            subject,
+            content_hash: hash,
+            blob,
+        });
         self.commit_when_full().await
     }
 
@@ -245,6 +257,13 @@ impl Run<'_> {
         archive::save_push(self.db, commit, &batch.saved, &batch.removed, now).await?;
         Ok(())
     }
+}
+
+fn records_subject(group: Group) -> String {
+    let project = group
+        .project
+        .map_or_else(|| "none".to_owned(), |project| project.to_string());
+    format!("records/{project}/{}", group.month)
 }
 
 async fn read(

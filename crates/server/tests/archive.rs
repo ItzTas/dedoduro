@@ -540,6 +540,50 @@ async fn another_repository_gets_everything() {
 }
 
 #[tokio::test]
+async fn returning_to_a_repository_brings_it_up_to_date() {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    let note = fixture.note("moving").await;
+    let archive = fixture.archive();
+    fixture.pushed(&archive).await;
+    edit(&fixture.store, note, "written for the other repository").await;
+    let other = FakeGitHub::start().await;
+    fixture
+        .pushed(&archive_with(&other, &fixture.secrets, LIMIT))
+        .await;
+
+    let result = fixture.pushed(&archive).await;
+
+    assert_eq!(result, pushed(1, 0, 1, 0));
+    let keys = fixture.secrets.keys();
+    for group in fixture.record_paths(&keys).await.into_values() {
+        fixture.assert_month_at_head(&keys, group).await;
+    }
+}
+
+#[tokio::test]
+async fn branch_reset_to_an_older_commit_is_brought_up_to_date() {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    let note = fixture.note("moving").await;
+    let archive = fixture.archive();
+    fixture.pushed(&archive).await;
+    edit(&fixture.store, note, "written before the reset").await;
+    fixture.pushed(&archive).await;
+    fixture.fake.reset_branch();
+
+    let result = fixture.pushed(&archive).await;
+
+    assert_eq!(result, pushed(1, 0, 1, 0));
+    let keys = fixture.secrets.keys();
+    for group in fixture.record_paths(&keys).await.into_values() {
+        fixture.assert_month_at_head(&keys, group).await;
+    }
+}
+
+#[tokio::test]
 async fn changed_recovery_key_pushes_everything_again() {
     let Some(fixture) = setup().await else {
         return;
