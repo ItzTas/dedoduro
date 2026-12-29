@@ -1,7 +1,7 @@
 use super::github::{Change, GitHubError, Head};
 use super::markdown;
 use super::seal::SealError;
-use super::{Archive, Pushed, RunError};
+use super::{Archive, Pushed, RunError, causes};
 use crate::storage::{Storage, StorageError};
 use dedoduro_core::archive::{self, Attachment, Group, PushedFile};
 use dedoduro_core::clock::Clock;
@@ -106,7 +106,10 @@ impl Run<'_> {
             return error;
         }
         if let Err(again) = self.commit().await {
-            tracing::warn!(error = %again, "cannot commit what was uploaded before the failure");
+            tracing::warn!(
+                error = %causes(&again, self.storage),
+                "cannot commit what was uploaded before the failure"
+            );
         }
         error
     }
@@ -194,7 +197,11 @@ impl Run<'_> {
             match missing_object(storage, &mut bucket, error).await {
                 Ok(()) => self.skip(attachment, "the bucket does not have it"),
                 Err(error) => {
-                    tracing::warn!(%error, %version, "cannot read an attachment from the bucket");
+                    tracing::warn!(
+                        error = %causes(&error, Some(storage)),
+                        %version,
+                        "cannot read an attachment from the bucket"
+                    );
                     bucket = Bucket::Failed;
                     self.deferred.get_or_insert(error.into());
                 }

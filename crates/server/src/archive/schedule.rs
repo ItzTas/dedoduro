@@ -1,4 +1,4 @@
-use super::{Archive, Pushed, RunError};
+use super::{Archive, Pushed, RunError, causes};
 use crate::storage::Storage;
 use dedoduro_core::archive;
 use dedoduro_core::clock::Clock;
@@ -109,7 +109,7 @@ pub fn spawn(
             () = stop.cancelled() => {}
             result = follow(&archive, &database, storage.as_ref(), &clock) => {
                 if let Err(error) = result {
-                    tracing::error!(%error, "cannot schedule the archive");
+                    tracing::error!(error = %causes(&error, None), "cannot schedule the archive");
                 }
             }
         }
@@ -123,7 +123,7 @@ async fn follow(
     clock: &Clock,
 ) -> Result<(), CoreError> {
     if let Err(error) = archive::watch(database, clock()).await {
-        tracing::error!(%error, "cannot start watching the archive");
+        tracing::error!(error = %causes(&error, None), "cannot start watching the archive");
     }
     let mut slot = Slot::new(|after| archive.next_time(after), clock())?;
     let mut looks = tokio::time::interval(LOOK_EVERY);
@@ -137,10 +137,12 @@ async fn follow(
                 let result = archive.run(database, storage, due, clock).await;
                 match &result {
                     Ok(pushed) => tracing::info!(?pushed, "archived the diary"),
-                    Err(error) => tracing::error!(%error, "cannot archive the diary"),
+                    Err(error) => {
+                        tracing::error!(error = %causes(error, storage), "cannot archive the diary");
+                    }
                 }
                 if let Err(error) = archive.record(database, &result, clock()).await {
-                    tracing::warn!(%error, "cannot record the archive run");
+                    tracing::warn!(error = %causes(&error, None), "cannot record the archive run");
                 }
                 slot.finished(Outcome::from(&result), clock())?;
             }

@@ -3,6 +3,7 @@ use axum::body::Bytes;
 use dedoduro_core::clock::Clock;
 use dedoduro_core::error::CoreError;
 use dedoduro_core::files::{self, UPLOAD_STALE};
+use dedoduro_core::secret::Secret;
 use futures_util::{Stream, StreamExt, TryStreamExt};
 use object_store::aws::AmazonS3Builder;
 use object_store::memory::InMemory;
@@ -35,6 +36,7 @@ pub enum StorageError {
 pub struct Storage {
     store: Arc<dyn ObjectStore>,
     quota: u64,
+    credentials: Arc<[Secret]>,
 }
 
 impl Storage {
@@ -51,6 +53,9 @@ impl Storage {
         Ok(Self {
             store: Arc::new(store),
             quota: config.quota_bytes,
+            credentials: [&config.access_key_id, &config.secret_access_key]
+                .map(|secret| Secret::new(secret.expose().to_owned()))
+                .into(),
         })
     }
 
@@ -62,6 +67,7 @@ impl Storage {
         Self {
             store,
             quota: u64::MAX,
+            credentials: Arc::new([]),
         }
     }
 
@@ -71,6 +77,12 @@ impl Storage {
 
     pub fn quota(&self) -> u64 {
         self.quota
+    }
+
+    pub fn without_keys(&self, text: String) -> String {
+        self.credentials
+            .iter()
+            .fold(text, |text, key| text.replace(key.expose(), "[REDACTED]"))
     }
 
     pub async fn keys(&self) -> Result<Vec<String>, StorageError> {

@@ -14,8 +14,10 @@ use dedodurod_test_support::{server_with_archive, storage_unreachable, storage_w
 use diary::*;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 use time::macros::datetime;
 
@@ -52,6 +54,37 @@ impl Fixture {
             archive::records(self.db.connection(), group).await.unwrap()
         );
     }
+}
+
+thread_local! {
+    static LOGGED: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+struct ThreadLog;
+
+impl Write for ThreadLog {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        LOGGED.with_borrow_mut(|logged| logged.extend_from_slice(bytes));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn capture_logs() {
+    static SUBSCRIBER: Once = Once::new();
+    SUBSCRIBER.call_once(|| {
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(|| ThreadLog)
+            .init();
+    });
+}
+
+fn logged() -> String {
+    LOGGED.with_borrow(|logged| String::from_utf8_lossy(logged).into_owned())
 }
 
 const REFUSED_ABOVE: usize = 12_000;
@@ -793,6 +826,27 @@ async fn unreachable_bucket_fails_the_run_after_pushing_the_records() {
     assert_eq!(error.to_string(), "the object storage failed");
     assert_eq!(fixture.paths().len(), 1);
     assert_eq!(fixture.saved_paths().await, fixture.paths());
+}
+
+#[tokio::test]
+async fn unreachable_bucket_is_logged_with_its_cause() {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    fixture.file("first", 100, true).await;
+    capture_logs();
+
+    let result = fixture
+        .run_with(&fixture.archive(), Some(&storage_unreachable()))
+        .await;
+
+    assert!(result.is_err(), "{result:?}");
+    let logged = logged();
+    let line = logged
+        .lines()
+        .find(|line| line.contains("cannot read an attachment from the bucket"))
+        .unwrap();
+    assert!(line.contains("the object storage failed: "), "{line}");
 }
 
 #[tokio::test]

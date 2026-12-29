@@ -19,6 +19,8 @@ use dedoduro_core::schedule::TimeZone;
 use github::{GitHub, GitHubError};
 use sea_orm::{DatabaseConnection, DbErr, TransactionTrait};
 use seal::{Keys, MAX_PLAIN_BYTES, SealError};
+use std::error::Error;
+use std::iter;
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
@@ -100,7 +102,7 @@ impl Archive {
         }
         let result = run::push(self, db, storage, due, clock).await;
         if let Err(error) = lock.rollback().await {
-            tracing::warn!(%error, "cannot release the archive lock");
+            tracing::warn!(error = %causes(&error, None), "cannot release the archive lock");
         }
         result
     }
@@ -117,7 +119,7 @@ impl Archive {
         loop {
             let result = self.run(db, storage, due, clock).await;
             if let Err(error) = self.record(db, &result, clock()).await {
-                tracing::warn!(%error, "cannot record the archive run");
+                tracing::warn!(error = %causes(&error, None), "cannot record the archive run");
             }
             let pause = match result {
                 Ok(pushed) => {
@@ -167,6 +169,79 @@ impl Archive {
     }
 }
 
+fn causes(error: &(dyn Error + 'static), storage: Option<&Storage>) -> String {
+    let text = iter::successors(Some(error), |&error| error.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ");
+    match storage {
+        Some(storage) => storage.without_keys(text),
+        None => text,
+    }
+}
+
 fn database(error: DbErr) -> RunError {
     RunError::Database(error.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::archive::github::GitHubError;
+    use crate::config::StorageConfig;
+    use axum::Router;
+    use axum::http::StatusCode;
+    use dedoduro_core::secret::Secret;
+    use tokio::net::TcpListener;
+
+    const ACCESS_KEY: &str = "diary-access-key";
+    const SECRET_KEY: &str = "diary-secret-key";
+
+    async fn storage_that_echoes_its_keys() -> Storage {
+        let body = format!("<Error><Key>{ACCESS_KEY}</Key><Secret>{SECRET_KEY}</Secret></Error>");
+        let app = Router::new().fallback(move || async move { (StatusCode::FORBIDDEN, body) });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        Storage::s3(&StorageConfig {
+            endpoint: format!("http://{address}").parse().unwrap(),
+            bucket: "diary".to_owned(),
+            region: "us-east-1".to_owned(),
+            access_key_id: Secret::new(ACCESS_KEY.to_owned()),
+            secret_access_key: Secret::new(SECRET_KEY.to_owned()),
+            quota_bytes: u64::MAX,
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_logged_error_carries_its_causes() {
+        let unreachable = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get("http://127.0.0.1:1")
+            .send()
+            .await
+            .unwrap_err();
+        let error = RunError::GitHub(GitHubError::from(unreachable));
+
+        let logged = causes(&error, None);
+
+        assert!(logged.starts_with("cannot talk to GitHub: "), "{logged}");
+        assert!(logged.contains("Connection refused"), "{logged}");
+    }
+
+    #[tokio::test]
+    async fn a_logged_storage_error_does_not_carry_the_keys() {
+        let storage = storage_that_echoes_its_keys().await;
+        let error = RunError::Storage(storage.reachable().await.unwrap_err());
+
+        let logged = causes(&error, Some(&storage));
+
+        assert!(logged.contains("403"), "{logged}");
+        assert!(logged.contains("[REDACTED]"), "{logged}");
+        assert!(!logged.contains(ACCESS_KEY), "{logged}");
+        assert!(!logged.contains(SECRET_KEY), "{logged}");
+    }
 }
