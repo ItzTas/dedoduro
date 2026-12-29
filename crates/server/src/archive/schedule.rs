@@ -63,6 +63,9 @@ where
     }
 
     fn next(&mut self, now: OffsetDateTime) -> Result<Step, CoreError> {
+        if self.at == self.due && (self.next_time)(now)? < self.due {
+            self.advance(now)?;
+        }
         if now < self.at {
             return Ok(Step::Wait);
         }
@@ -213,6 +216,19 @@ mod tests {
         slot.finished(Outcome::Done, after(DUE, 3600)).unwrap();
         assert_eq!(slot.next(after(DUE, 3601)).unwrap(), Step::Wait);
         assert_eq!(slot.next(TOMORROW).unwrap(), Step::Run(TOMORROW));
+    }
+
+    #[test]
+    fn clock_that_goes_back_brings_the_next_time_closer() {
+        let mut slot = Slot::new(
+            |after| TimeZone::default().next_of(&[time!(03:00)], after),
+            datetime!(2027-03-01 12:00 UTC),
+        )
+        .unwrap();
+
+        assert_eq!(slot.next(BEFORE).unwrap(), Step::Wait);
+
+        assert_eq!(slot.next(DUE).unwrap(), Step::Run(DUE));
     }
 
     #[test]
