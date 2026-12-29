@@ -29,7 +29,8 @@ struct Run<'a> {
     head: Head,
     tree: BTreeMap<String, String>,
     saved: HashMap<String, PushedFile>,
-    standing: HashSet<String>,
+    standing: HashMap<String, String>,
+    current: HashSet<String>,
     batch: Batch,
     pushed: Pushed,
     uploaded: bool,
@@ -55,7 +56,8 @@ pub(super) async fn push(
         head,
         tree,
         saved: archive::pushed_files(db).await?,
-        standing: HashSet::new(),
+        standing: HashMap::new(),
+        current: HashSet::new(),
         batch: Batch::default(),
         pushed: Pushed::default(),
         uploaded: false,
@@ -104,13 +106,14 @@ impl Run<'_> {
                 continue;
             }
             let path = self.archive.keys.records_path(group);
-            self.standing.insert(path.clone());
+            let subject = records_subject(group);
+            self.standing.insert(subject.clone(), path.clone());
             let text = super::markdown::render(group, &records)?;
             let hash = self.archive.keys.content_hash(text.as_bytes());
             if !self.wanted(&path, &hash) {
+                self.current.insert(subject);
                 continue;
             }
-            let subject = records_subject(group);
             match self.upload(path, subject, text.into_bytes(), hash).await {
                 Err(RunError::Seal(SealError::TooLarge)) => {
                     tracing::warn!(month = %group.month, "a month is too large to encrypt");
@@ -127,10 +130,12 @@ impl Run<'_> {
         let mut bucket_failed = false;
         for attachment in archive::attachments(self.db).await? {
             let path = self.archive.keys.file_path(attachment.version);
-            self.standing.insert(path.clone());
             let version = Uuid::from(attachment.version);
+            let subject = format!("files/{version}");
+            self.standing.insert(subject.clone(), path.clone());
             let hash = self.archive.keys.content_hash(version.as_bytes());
             if !self.wanted(&path, &hash) {
+                self.current.insert(subject);
                 continue;
             }
             if attachment.bytes > self.archive.max_attachment_bytes {
@@ -146,10 +151,7 @@ impl Run<'_> {
             }
             let key = object_key(attachment.record, attachment.version);
             match read(storage, &key).await {
-                Ok(bytes) => {
-                    let subject = format!("files/{version}");
-                    self.upload(path, subject, bytes, hash).await?;
-                }
+                Ok(bytes) => self.upload(path, subject, bytes, hash).await?,
                 Err(StorageError::Backend(object_store::Error::NotFound { .. })) => {
                     self.skip(attachment, "the bucket does not have it");
                 }
@@ -166,9 +168,9 @@ impl Run<'_> {
     async fn removals(&mut self) -> Result<(), RunError> {
         let mut removed: Vec<String> = self
             .saved
-            .keys()
-            .filter(|path| !self.standing.contains(*path))
-            .cloned()
+            .values()
+            .filter(|file| self.replaced_or_gone(file))
+            .map(|file| file.path.clone())
             .collect();
         removed.sort();
         for path in removed {
@@ -188,6 +190,12 @@ impl Run<'_> {
         self.saved.get(path).is_none_or(|saved| {
             saved.content_hash != hash || self.tree.get(path) != Some(&saved.blob)
         })
+    }
+
+    fn replaced_or_gone(&self, file: &PushedFile) -> bool {
+        self.standing
+            .get(&file.subject)
+            .is_none_or(|path| *path != file.path && self.current.contains(&file.subject))
     }
 
     fn skip(&mut self, attachment: Attachment, reason: &str) {
@@ -214,6 +222,7 @@ impl Run<'_> {
             }
         };
         self.uploaded = true;
+        self.current.insert(subject.clone());
         self.batch.changes.push(Change {
             path: path.clone(),
             blob: Some(blob.clone()),

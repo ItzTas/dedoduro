@@ -629,6 +629,110 @@ async fn changed_identity_replaces_every_file() {
     assert_eq!(fixture.saved_paths().await, after);
 }
 
+#[derive(Clone, Copy)]
+enum Obstacle {
+    UnreachableBucket,
+    MonthTooLarge,
+    AttachmentAboveTheLimit,
+    ObjectMissing,
+    NoStorage,
+}
+
+async fn identity_change_keeps_the_old_copy(obstacle: Obstacle) {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    fixture.note("kept").await;
+    let file = fixture.file("photo", 100, true).await;
+    let old = fixture.secrets.keys();
+    fixture.pushed(&fixture.archive()).await;
+    let months = fixture.record_paths(&old).await;
+    let old_file = match obstacle {
+        Obstacle::MonthTooLarge => months.keys().next().unwrap().clone(),
+        _ => old.file_path(file.version),
+    };
+    let changed = secrets();
+    let key = object_key(file.record, file.version);
+    let limit = match obstacle {
+        Obstacle::AttachmentAboveTheLimit => 10,
+        _ => LIMIT,
+    };
+    let mut archive = archive_with(&fixture.fake, &changed, limit);
+    if let Obstacle::MonthTooLarge = obstacle {
+        archive = archive.with_seal_limit(150);
+    }
+    let unreachable = storage_unreachable();
+    let storage = match obstacle {
+        Obstacle::UnreachableBucket => Some(&unreachable),
+        Obstacle::NoStorage => None,
+        _ => Some(&fixture.storage),
+    };
+    if let Obstacle::ObjectMissing = obstacle {
+        fixture.storage.delete_prefix(&key).await.unwrap();
+    }
+
+    let blocked = fixture.run_with(&archive, storage).await;
+
+    match obstacle {
+        Obstacle::UnreachableBucket => {
+            assert!(matches!(blocked, Err(RunError::Storage(_))), "{blocked:?}");
+        }
+        Obstacle::MonthTooLarge => {
+            assert!(
+                matches!(blocked, Err(RunError::TooLarge { .. })),
+                "{blocked:?}"
+            );
+        }
+        _ => assert_eq!(blocked.unwrap().skipped, 1),
+    }
+    assert!(fixture.paths().contains(&old_file), "the old copy is gone");
+    assert!(fixture.saved_paths().await.contains(&old_file));
+    assert_eq!(fixture.paths().len(), 2);
+
+    if let Obstacle::ObjectMissing = obstacle {
+        fixture
+            .storage
+            .put_bytes(&key, contents("photo", 100).into())
+            .await
+            .unwrap();
+    }
+    let result = fixture
+        .pushed(&archive_with(&fixture.fake, &changed, LIMIT))
+        .await;
+
+    assert_eq!(result, pushed(1, 1, 1, 0));
+    let keys = changed.keys();
+    let mut expected: BTreeSet<String> = fixture.record_paths(&keys).await.into_keys().collect();
+    expected.insert(keys.file_path(file.version));
+    assert_eq!(fixture.paths(), expected);
+    assert_eq!(fixture.saved_paths().await, expected);
+}
+
+#[tokio::test]
+async fn identity_change_with_an_unreachable_bucket_keeps_the_old_attachment() {
+    identity_change_keeps_the_old_copy(Obstacle::UnreachableBucket).await;
+}
+
+#[tokio::test]
+async fn identity_change_with_a_month_too_large_keeps_the_old_month() {
+    identity_change_keeps_the_old_copy(Obstacle::MonthTooLarge).await;
+}
+
+#[tokio::test]
+async fn identity_change_with_an_attachment_above_the_limit_keeps_the_old_one() {
+    identity_change_keeps_the_old_copy(Obstacle::AttachmentAboveTheLimit).await;
+}
+
+#[tokio::test]
+async fn identity_change_with_a_missing_object_keeps_the_old_attachment() {
+    identity_change_keeps_the_old_copy(Obstacle::ObjectMissing).await;
+}
+
+#[tokio::test]
+async fn identity_change_without_storage_keeps_the_old_attachment() {
+    identity_change_keeps_the_old_copy(Obstacle::NoStorage).await;
+}
+
 #[tokio::test]
 async fn large_missing_and_storageless_attachments_are_skipped() {
     let Some(fixture) = setup().await else {
