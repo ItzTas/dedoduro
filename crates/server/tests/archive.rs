@@ -69,6 +69,7 @@ fn pushed(files: usize, removed: usize, commits: usize, skipped: usize) -> Pushe
         removed,
         commits,
         skipped,
+        unknown: 0,
         wait: None,
     }
 }
@@ -264,9 +265,48 @@ async fn empty_diary_deletes_nothing_it_did_not_push() {
 
     let result = fixture.pushed(&fixture.archive()).await;
 
-    assert_eq!(result, Pushed::default());
+    assert_eq!(
+        result,
+        Pushed {
+            unknown: 2,
+            ..Pushed::default()
+        }
+    );
     assert_eq!(fixture.fake.files(), before);
     assert!(fixture.fake.commits().is_empty());
+}
+
+#[tokio::test]
+async fn files_the_server_does_not_know_are_counted_and_kept() {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    fixture.note("kept").await;
+    let file = fixture.file("photo", 100, true).await;
+    let archive = fixture.archive();
+    fixture.pushed(&archive).await;
+    fixture.sql("DELETE FROM archive_files".to_owned()).await;
+    fixture.delete(file.record).await;
+    fixture.fake.add_file("README.md", b"the diary's archive");
+    fixture.fake.add_file("records/other.md.zst.age", b"other");
+    let paths = fixture.paths();
+
+    let first = fixture.pushed(&archive).await;
+    let second = fixture.pushed(&archive).await;
+
+    let left = Pushed {
+        unknown: 2,
+        ..Pushed::default()
+    };
+    assert_eq!(
+        first,
+        Pushed {
+            unknown: 2,
+            ..pushed(1, 0, 1, 0)
+        }
+    );
+    assert_eq!(second, left);
+    assert_eq!(fixture.paths(), paths);
 }
 
 #[tokio::test]

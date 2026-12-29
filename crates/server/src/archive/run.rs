@@ -115,7 +115,9 @@ impl Run<'_> {
         self.months().await?;
         self.attachments().await?;
         self.removals().await?;
-        self.commit().await
+        self.commit().await?;
+        self.count_unknown();
+        Ok(())
     }
 
     async fn months(&mut self) -> Result<(), RunError> {
@@ -241,6 +243,21 @@ impl Run<'_> {
             self.commit_when_full().await?;
         }
         Ok(())
+    }
+
+    fn count_unknown(&mut self) {
+        let standing: HashSet<&String> = self.standing.values().collect();
+        self.pushed.unknown = self
+            .tree
+            .keys()
+            .filter(|path| !standing.contains(path) && !self.saved.contains_key(*path))
+            .count();
+        if self.pushed.unknown > 0 {
+            tracing::warn!(
+                files = self.pushed.unknown,
+                "the repository holds files that the server does not know"
+            );
+        }
     }
 
     fn wanted(&self, path: &str, hash: &[u8]) -> bool {

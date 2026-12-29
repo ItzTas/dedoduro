@@ -31,6 +31,7 @@ pub struct Pushed {
     pub removed: usize,
     pub commits: usize,
     pub skipped: usize,
+    pub unknown: usize,
     pub wait: Option<Duration>,
 }
 
@@ -124,6 +125,7 @@ impl Archive {
                     total.removed += pushed.removed;
                     total.commits += pushed.commits;
                     total.skipped = pushed.skipped;
+                    total.unknown = pushed.unknown;
                     let Some(pause) = pushed.wait else {
                         return Ok(total);
                     };

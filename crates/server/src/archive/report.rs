@@ -57,8 +57,8 @@ fn counted(count: usize, noun: &str) -> String {
     format!("{count} {noun}{plural}")
 }
 
-impl fmt::Display for Pushed {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Pushed {
+    fn write_changes(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.files == 0 && self.removed == 0 && self.skipped == 0 {
             return formatter.write_str("nothing changed");
         }
@@ -69,6 +69,20 @@ impl fmt::Display for Pushed {
             counted(self.commits, "commit"),
             self.removed,
             self.skipped
+        )
+    }
+}
+
+impl fmt::Display for Pushed {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_changes(formatter)?;
+        if self.unknown == 0 {
+            return Ok(());
+        }
+        write!(
+            formatter,
+            ", {} unknown to the server",
+            counted(self.unknown, "file")
         )
     }
 }
@@ -149,25 +163,34 @@ mod tests {
 
     #[test]
     fn a_run_is_summed_up_in_one_line() {
-        let pushed = |files, removed, commits, skipped| {
+        let pushed = |files, removed, commits, skipped, unknown| {
             Pushed {
                 files,
                 removed,
                 commits,
                 skipped,
+                unknown,
                 wait: None,
             }
             .to_string()
         };
 
-        assert_eq!(pushed(0, 0, 0, 0), "nothing changed");
+        assert_eq!(pushed(0, 0, 0, 0, 0), "nothing changed");
         assert_eq!(
-            pushed(12, 0, 1, 0),
+            pushed(0, 0, 0, 0, 2),
+            "nothing changed, 2 files unknown to the server"
+        );
+        assert_eq!(
+            pushed(12, 0, 1, 0, 0),
             "pushed 12 files in 1 commit, removed 0, skipped 0"
         );
         assert_eq!(
-            pushed(1, 2, 2, 3),
+            pushed(1, 2, 2, 3, 0),
             "pushed 1 file in 2 commits, removed 2, skipped 3"
+        );
+        assert_eq!(
+            pushed(1, 0, 1, 0, 1),
+            "pushed 1 file in 1 commit, removed 0, skipped 0, 1 file unknown to the server"
         );
     }
 }

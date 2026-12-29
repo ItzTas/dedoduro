@@ -615,8 +615,13 @@ repository:
 4. Run `archive run`, then delete the old repository. If the run reports skipped attachments, the
    old repository may hold the only archived copy of them.
 
-A run deletes only files that this database remembers pushing. After the database is lost or
-restored from an older backup, files the server no longer knows about stay in the repository.
+A run deletes only files that this database remembers pushing. A file can end up outside that
+memory: a run stops after its commit and before the database records it, and the record is deleted
+later, or the database is lost or restored from an older backup. Such files stay in the repository.
+`archive run` counts them, as files under `records/` and `files/` that match nothing in the diary
+and that the database has no note of. It prints the number as "files unknown to the server", and the
+server writes it to its log. Files that something else put in those two folders are counted too.
+Remove them by hand in a clone, or move to a new repository as above.
 
 ### Changing a key
 
