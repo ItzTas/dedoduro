@@ -133,7 +133,7 @@ async fn add_file_directly_is_refused() {
         "kind": "file",
         "project": "none",
         "title": "report.txt",
-        "data": {"key": "a/b", "mime": "text/plain", "size": 3}
+        "data": {"key": "a/b", "mime": "text/plain", "size": 3, "sha256": "0a"}
     }));
 
     let refused = store.add(&ctx(), input).await.unwrap_err();
@@ -153,7 +153,7 @@ async fn edit_file_data_is_refused_but_rename_works() {
             &ctx(),
             id,
             version,
-            patch(json!({"data": {"key": "a/b", "mime": "text/plain", "size": 1}})),
+            patch(json!({"data": {"key": "a/b", "mime": "text/plain", "size": 1, "sha256": "0a"}})),
         )
         .await
         .unwrap_err();

@@ -7,6 +7,7 @@ use dedodurod_test_support::{
 };
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -126,6 +127,13 @@ impl Harness {
     }
 }
 
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 fn file(name: &str, mime: &str) -> Value {
     json!({"project": "none", "name": name, "mime": mime})
 }
@@ -162,7 +170,12 @@ async fn request_then_put_creates_file_record() {
     assert_eq!(record["kind"], "file");
     assert_eq!(
         record["version"]["data"],
-        json!({"key": format!("{id}/{version}"), "mime": "application/octet-stream", "size": 2048})
+        json!({
+            "key": format!("{id}/{version}"),
+            "mime": "application/octet-stream",
+            "size": 2048,
+            "sha256": sha256(&bytes_of(2048)),
+        })
     );
     assert_eq!(
         harness.storage.keys().await.unwrap(),
@@ -293,6 +306,31 @@ async fn empty_body_is_a_valid_file() {
 
     assert_eq!(sent["size"], 0);
     assert_eq!(harness.storage.keys().await.unwrap().len(), 1);
+    let record = harness.record(sent["id"].as_str().unwrap(), None).await;
+    assert_eq!(
+        record["version"]["data"]["sha256"],
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+}
+
+#[tokio::test]
+async fn binary_sent_in_chunks_keeps_the_digest_of_every_byte() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let target = harness
+        .target(file("big.bin", "application/octet-stream"))
+        .await;
+    let body: Vec<u8> = (0..3_000_000_u32)
+        .flat_map(|index| index.to_le_bytes())
+        .collect();
+
+    let answer = put_chunked(&harness.server, &target, &body).await;
+
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let sent: Value = serde_json::from_str(&answer.body).unwrap();
+    let record = harness.record(sent["id"].as_str().unwrap(), None).await;
+    assert_eq!(record["version"]["data"]["sha256"], sha256(&body));
 }
 
 #[tokio::test]
@@ -401,6 +439,11 @@ async fn text_attachment_is_redacted_before_storing() {
     assert!(stored.contains("[REDACTED:github-pat]"), "{stored}");
     assert!(!stored.contains(SAMPLE_PAT));
     assert_eq!(sent["size"], stored.len());
+    let record = harness.record(sent["id"].as_str().unwrap(), None).await;
+    assert_eq!(
+        record["version"]["data"]["sha256"],
+        sha256(stored.as_bytes())
+    );
 }
 
 #[tokio::test]

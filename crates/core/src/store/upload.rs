@@ -234,6 +234,7 @@ impl Store {
         &self,
         claim: UploadClaim,
         size: u64,
+        sha256: String,
         quota: u64,
         redacted: Vec<&'static str>,
     ) -> Result<Written, CoreError> {
@@ -254,6 +255,7 @@ impl Store {
             key: claim.key(),
             mime: claim.mime.clone(),
             size,
+            sha256,
         })
         .map_err(|error| DbErr::Json(error.to_string()))?;
         if claim.existing {

@@ -1,6 +1,6 @@
 use dedoduro_core::archive::{self, Group};
 use dedoduro_core::clock::Clock;
-use dedoduro_core::files::{UploadRequest, object_key};
+use dedoduro_core::files::{UploadRequest, lower_hex, object_key};
 use dedoduro_core::ids::{RecordId, TokenId, VersionId};
 use dedoduro_core::migration::migrate;
 use dedoduro_core::model::{Author, CallContext, NewRecord, ProjectArg};
@@ -16,6 +16,7 @@ use dedodurod::storage::Storage;
 use dedodurod_test_support::github::{FakeGitHub, REPOSITORY, TOKEN};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -162,7 +163,13 @@ impl Fixture {
             .unwrap();
         let written = self
             .store
-            .finish_upload(claim, size as u64, u64::MAX, Vec::new())
+            .finish_upload(
+                claim,
+                size as u64,
+                lower_hex(Sha256::digest(contents(name, size))),
+                u64::MAX,
+                Vec::new(),
+            )
             .await
             .unwrap();
         if in_bucket {

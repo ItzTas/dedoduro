@@ -252,7 +252,7 @@ async fn upload(fixture: &Fixture, request: UploadRequest, size: u64) -> (Record
         .unwrap();
     let written = fixture
         .store
-        .finish_upload(claim, size, 1000, Vec::new())
+        .finish_upload(claim, size, "0a".to_owned(), 1000, Vec::new())
         .await
         .unwrap();
     (written.id, written.version)

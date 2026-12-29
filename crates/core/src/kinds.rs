@@ -122,6 +122,7 @@ pub struct FileData {
     pub key: String,
     pub mime: String,
     pub size: u64,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,7 +248,7 @@ fn builtin_fields(name: &str) -> Option<&'static str> {
         ),
         (
             "file",
-            "key (storage key), mime (media type), size (bytes); all set by an upload, never by a caller",
+            "key (storage key), mime (media type), size (bytes), sha256 (lowercase hex of the stored bytes); all set by an upload, never by a caller",
         ),
         (
             "test_run",
@@ -636,7 +637,7 @@ mod tests {
 
     #[test]
     fn file_is_available() {
-        let data = json!({"key": "a/b", "mime": "text/plain", "size": 12});
+        let data = json!({"key": "a/b", "mime": "text/plain", "size": 12, "sha256": "0a"});
 
         let checked = check(&builtin("file"), &data, NOW).unwrap();
 
@@ -645,7 +646,8 @@ mod tests {
 
     #[test]
     fn file_data_rejects_unknown_field() {
-        let data = json!({"key": "a/b", "mime": "text/plain", "size": 12, "name": "x"});
+        let data =
+            json!({"key": "a/b", "mime": "text/plain", "size": 12, "sha256": "0a", "name": "x"});
 
         let refused = check(&builtin("file"), &data, NOW).unwrap_err();
 

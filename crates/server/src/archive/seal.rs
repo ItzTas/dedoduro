@@ -1,5 +1,6 @@
 use age::secrecy::ExposeSecret;
 use dedoduro_core::archive::Group;
+use dedoduro_core::files::lower_hex;
 use dedoduro_core::ids::VersionId;
 use dedoduro_core::secret::Secret;
 use hmac::{Hmac, KeyInit, Mac};
@@ -101,11 +102,7 @@ impl Keys {
         for part in parts {
             mac.update(part);
         }
-        mac.finalize()
-            .into_bytes()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        lower_hex(mac.finalize().into_bytes())
     }
 
     pub fn content_hash(&self, plain: &[u8]) -> Vec<u8> {

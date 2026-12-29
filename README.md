@@ -323,8 +323,8 @@ after the backup is `current` again in the restored database, so mark it `obsole
 ## Attachments
 
 An attachment is a `file` record. Its bytes live in an S3-compatible store (SeaweedFS in the
-compose files), and the record keeps the key, MIME type and size. Attachments need a `[storage]`
-section in the server config; without it, `request_upload` answers 503.
+compose files), and the record keeps the key, MIME type, size and SHA-256. Attachments need a
+`[storage]` section in the server config; without it, `request_upload` answers 503.
 
 ```toml
 [storage]

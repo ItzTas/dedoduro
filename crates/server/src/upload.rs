@@ -8,10 +8,11 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::put;
 use dedoduro_core::error::CoreError;
-use dedoduro_core::files::{self, MAX_FILE_BYTES, UploadClaim};
+use dedoduro_core::files::{self, MAX_FILE_BYTES, UploadClaim, lower_hex};
 use dedoduro_core::ids::UploadId;
 use futures_util::{StreamExt, stream};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 const NOT_UTF8: &str = "not redacted: not utf-8";
 
@@ -68,6 +69,7 @@ impl IntoResponse for UploadError {
 
 struct Stored {
     size: u64,
+    sha256: String,
     redacted: Vec<&'static str>,
     note: Option<&'static str>,
 }
@@ -139,6 +141,7 @@ async fn receive(
         .finish_upload(
             claim.clone(),
             stored.size,
+            stored.sha256.clone(),
             storage.quota(),
             stored.redacted.clone(),
         )
@@ -169,9 +172,11 @@ async fn store_text(
         Err(invalid) => (invalid.into_bytes(), Vec::new(), Some(NOT_UTF8)),
     };
     let size = bytes.len() as u64;
+    let sha256 = lower_hex(Sha256::digest(&bytes));
     storage.put_bytes(key, Bytes::from(bytes)).await?;
     Ok(Stored {
         size,
+        sha256,
         redacted,
         note,
     })
@@ -188,16 +193,25 @@ async fn store_binary(storage: &Storage, key: &str, body: Body) -> Result<Stored
                 storage.put_bytes(key, Bytes::new()).await?;
                 return Ok(Stored {
                     size: 0,
+                    sha256: lower_hex(Sha256::digest([])),
                     redacted: Vec::new(),
                     note: None,
                 });
             }
         }
     };
-    let whole = stream::once(async { Ok(first) }).chain(chunks);
+    let mut hasher = Sha256::new();
+    let whole = stream::once(async { Ok(first) })
+        .chain(chunks)
+        .inspect(|chunk| {
+            if let Ok(chunk) = chunk {
+                hasher.update(chunk);
+            }
+        });
     let size = storage.put_stream(key, whole, MAX_FILE_BYTES).await?;
     Ok(Stored {
         size,
+        sha256: lower_hex(hasher.finalize()),
         redacted: Vec::new(),
         note: None,
     })

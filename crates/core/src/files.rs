@@ -90,6 +90,14 @@ impl UploadClaim {
     }
 }
 
+pub fn lower_hex(bytes: impl AsRef<[u8]>) -> String {
+    bytes
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 pub fn object_key(record: RecordId, version: VersionId) -> String {
     format!("{record}/{version}")
 }
