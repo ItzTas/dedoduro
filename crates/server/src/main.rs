@@ -1,19 +1,23 @@
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use dedoduro_core::archive;
 use dedoduro_core::clock::system_clock;
 use dedoduro_core::database::connect;
 use dedoduro_core::ids::PendingId;
 use dedoduro_core::migration::migrate;
 use dedodurod::admin::{confirm, create_token, list_tokens, passkey_code, revoke_token};
 use dedodurod::app::AppState;
+use dedodurod::archive::github::MUTATION_PAUSE;
 use dedodurod::archive::seal::generate;
-use dedodurod::config::Config;
+use dedodurod::archive::{Archive, status};
+use dedodurod::config::{ArchiveConfig, Config, StorageConfig};
 use dedodurod::logging::log_filter;
 use dedodurod::serve::serve_then_drain;
 use dedodurod::storage::Storage;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 use time::format_description::well_known::Rfc3339;
 
@@ -51,6 +55,8 @@ enum Command {
 #[derive(Subcommand)]
 enum ArchiveCommand {
     Keygen,
+    Run,
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -81,9 +87,11 @@ fn main() -> ExitCode {
             command: PasskeyCommand::Code,
         } => run_blocking(code),
         Command::Confirm { id } => run_blocking(|| approve(id)),
-        Command::Archive {
-            command: ArchiveCommand::Keygen,
-        } => keygen(),
+        Command::Archive { command } => match command {
+            ArchiveCommand::Keygen => keygen(),
+            ArchiveCommand::Run => run_blocking(archive_now),
+            ArchiveCommand::Status => run_blocking(archive_status),
+        },
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -150,6 +158,43 @@ async fn approve(id: PendingId) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn configured_archive(config: Option<ArchiveConfig>) -> anyhow::Result<Archive> {
+    let config = config.context("the config has no [archive] section")?;
+    Archive::new(config, MUTATION_PAUSE).context("cannot set up the archive")
+}
+
+fn object_storage(config: Option<&StorageConfig>) -> anyhow::Result<Option<Storage>> {
+    config
+        .map(Storage::s3)
+        .transpose()
+        .context("cannot set up the object storage")
+}
+
+async fn archive_now() -> anyhow::Result<()> {
+    let config = load_config()?;
+    let archive = configured_archive(config.archive)?;
+    let storage = object_storage(config.storage.as_ref())?;
+    let database = connect(&config.database_url).await?;
+    let pushed = archive
+        .run_to_end(&database, storage.as_ref(), &system_clock(), async |wait| {
+            println!("GitHub asked to wait {} seconds", wait.as_secs());
+            tokio::time::sleep(wait).await;
+        })
+        .await?;
+    println!("{pushed}");
+    Ok(())
+}
+
+async fn archive_status() -> anyhow::Result<()> {
+    let config = load_config()?;
+    let archive = configured_archive(config.archive)?;
+    let database = connect(&config.database_url).await?;
+    let state = archive::state(&database).await?;
+    let next = archive.next_time(system_clock()())?;
+    println!("{}", status(state.as_ref(), next));
+    Ok(())
+}
+
 async fn serve() -> anyhow::Result<()> {
     let config = load_config()?;
     let database = connect(&config.database_url).await?;
@@ -160,15 +205,16 @@ async fn serve() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("cannot bind {}", config.bind))?;
     tracing::info!(bind = %config.bind, "listening");
-    let storage = config
-        .storage
-        .as_ref()
-        .map(Storage::s3)
-        .transpose()
-        .context("cannot set up the object storage")?;
+    let storage = object_storage(config.storage.as_ref())?;
+    let archive = config
+        .archive
+        .map(|archive| configured_archive(Some(archive)))
+        .transpose()?
+        .map(Arc::new);
     let state = AppState::new(system_clock(), database, config.public_url)
         .with_time_zone(config.time_zone)
         .with_storage(storage)
+        .with_archive(archive)
         .with_oidc(config.oidc);
     serve_then_drain(listener, state, shutdown_signal(), DRAIN_TIME)
         .await

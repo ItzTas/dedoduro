@@ -1,3 +1,151 @@
 pub mod github;
 pub mod markdown;
+mod report;
+mod run;
+mod schedule;
 pub mod seal;
+
+pub use report::{status, warning};
+pub use schedule::spawn;
+
+use crate::config::ArchiveConfig;
+use crate::storage::{Storage, StorageError};
+use dedoduro_core::archive::{self, Month};
+use dedoduro_core::clock::Clock;
+use dedoduro_core::error::CoreError;
+use dedoduro_core::schedule::TimeZone;
+use github::{GitHub, GitHubError};
+use sea_orm::{DatabaseConnection, DbErr, TransactionTrait};
+use seal::{Keys, MAX_PLAIN_BYTES, SealError};
+use std::sync::Arc;
+use std::time::Duration;
+use thiserror::Error;
+use time::{OffsetDateTime, Time};
+use tokio::task::JoinError;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pushed {
+    pub files: usize,
+    pub removed: usize,
+    pub commits: usize,
+    pub skipped: usize,
+    pub wait: Option<Duration>,
+}
+
+#[derive(Debug, Error)]
+pub enum RunError {
+    #[error("another archive run is going on")]
+    Busy,
+    #[error(transparent)]
+    GitHub(#[from] GitHubError),
+    #[error("cannot read or save the diary for the archive")]
+    Database(#[from] CoreError),
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+    #[error(transparent)]
+    Seal(#[from] SealError),
+    #[error("cannot write a month of the diary as text")]
+    Render(#[from] serde_json::Error),
+    #[error("the encryption of an archive file stopped")]
+    Task(#[from] JoinError),
+    #[error("the records of {month} are too large to encrypt")]
+    TooLarge { month: Month },
+}
+
+pub struct Archive {
+    github: GitHub,
+    keys: Arc<Keys>,
+    times: Vec<Time>,
+    time_zone: TimeZone,
+    max_attachment_bytes: u64,
+    seal_limit: u64,
+}
+
+impl Archive {
+    pub fn new(config: ArchiveConfig, pause: Duration) -> anyhow::Result<Archive> {
+        let github = GitHub::new(config.api, config.repository, config.token, pause)?;
+        Ok(Archive {
+            github,
+            keys: Arc::new(config.keys),
+            times: config.times,
+            time_zone: config.time_zone,
+            max_attachment_bytes: config.max_attachment_bytes,
+            seal_limit: MAX_PLAIN_BYTES,
+        })
+    }
+
+    pub fn with_seal_limit(self, seal_limit: u64) -> Self {
+        Self { seal_limit, ..self }
+    }
+
+    pub async fn run(
+        &self,
+        db: &DatabaseConnection,
+        storage: Option<&Storage>,
+        due: OffsetDateTime,
+        clock: &Clock,
+    ) -> Result<Pushed, RunError> {
+        let lock = db.begin().await.map_err(database)?;
+        if !archive::try_lock(&lock).await? {
+            return Err(RunError::Busy);
+        }
+        let result = run::push(self, db, storage, due, clock).await;
+        if let Err(error) = lock.rollback().await {
+            tracing::warn!(%error, "cannot release the archive lock");
+        }
+        result
+    }
+
+    pub async fn run_to_end(
+        &self,
+        db: &DatabaseConnection,
+        storage: Option<&Storage>,
+        clock: &Clock,
+        mut wait: impl AsyncFnMut(Duration),
+    ) -> Result<Pushed, RunError> {
+        let due = clock();
+        let mut total = Pushed::default();
+        loop {
+            let result = self.run(db, storage, due, clock).await;
+            if let Err(error) = self.record(db, &result, clock()).await {
+                tracing::warn!(%error, "cannot record the archive run");
+            }
+            let pause = match result {
+                Ok(pushed) => {
+                    total.files += pushed.files;
+                    total.removed += pushed.removed;
+                    total.commits += pushed.commits;
+                    total.skipped = pushed.skipped;
+                    let Some(pause) = pushed.wait else {
+                        return Ok(total);
+                    };
+                    pause
+                }
+                Err(RunError::GitHub(GitHubError::RateLimited { wait })) => wait,
+                Err(error) => return Err(error),
+            };
+            wait(pause).await;
+        }
+    }
+
+    pub async fn record(
+        &self,
+        db: &DatabaseConnection,
+        result: &Result<Pushed, RunError>,
+        now: OffsetDateTime,
+    ) -> Result<(), CoreError> {
+        match result {
+            Ok(Pushed { wait: None, .. }) => archive::succeeded(db, now).await,
+            Ok(_) | Err(RunError::Busy) => Ok(()),
+            Err(error) => archive::failed(db, &error.to_string(), now).await,
+        }
+    }
+
+    pub fn next_time(&self, after: OffsetDateTime) -> Result<OffsetDateTime, CoreError> {
+        self.time_zone.next_of(&self.times, after)
+    }
+}
+
+fn database(error: DbErr) -> RunError {
+    RunError::Database(error.into())
+}

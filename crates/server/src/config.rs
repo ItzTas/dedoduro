@@ -38,6 +38,7 @@ pub struct ArchiveConfig {
     pub token: Secret,
     pub keys: Keys,
     pub times: Vec<Time>,
+    pub time_zone: TimeZone,
     pub max_attachment_bytes: u64,
 }
 
@@ -205,7 +206,7 @@ impl Config {
             .transpose()?;
         let archive = raw
             .archive
-            .map(|raw| archive_config(raw, env))
+            .map(|raw| archive_config(raw, env, time_zone.clone()))
             .transpose()?;
         Ok(Config {
             bind,
@@ -222,6 +223,7 @@ impl Config {
 fn archive_config(
     raw: RawArchive,
     env: &dyn Fn(&str) -> Option<String>,
+    time_zone: TimeZone,
 ) -> Result<ArchiveConfig, ConfigError> {
     let repository = raw
         .repository
@@ -268,6 +270,7 @@ fn archive_config(
         token,
         keys,
         times,
+        time_zone,
         max_attachment_bytes,
     })
 }
@@ -873,6 +876,28 @@ mod tests {
         let shown = format!("{archive:?}");
         assert!(!shown.contains("file-token"), "{shown}");
         assert!(!shown.contains("AGE-SECRET-KEY"), "{shown}");
+    }
+
+    #[test]
+    fn archive_times_are_in_the_configured_zone() {
+        let dir = Dir::new();
+        let config_file = archive_file(&dir, "owner/name", "");
+        let text = fs::read_to_string(&config_file).unwrap();
+        fs::write(
+            &config_file,
+            format!("time_zone = \"America/Sao_Paulo\"\n{text}"),
+        )
+        .unwrap();
+
+        let archive = Config::load(&config_file, &env_of(&[DB]))
+            .unwrap()
+            .archive
+            .unwrap();
+
+        assert_eq!(
+            archive.time_zone,
+            TimeZone::get("America/Sao_Paulo").unwrap()
+        );
     }
 
     #[test]

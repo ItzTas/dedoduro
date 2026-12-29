@@ -4,8 +4,8 @@ use crate::ids::{RecordId, VersionId};
 use crate::model::{Author, Reference, Tag};
 use crate::store::{author_of, sql};
 use sea_orm::{
-    AccessMode, ConnectionTrait, DatabaseConnection, DbErr, EntityTrait, FromQueryResult,
-    IsolationLevel, Statement, TransactionTrait,
+    AccessMode, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait,
+    FromQueryResult, IsolationLevel, Statement, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,6 +15,7 @@ use std::str::FromStr;
 use time::{Date, OffsetDateTime, PrimitiveDateTime};
 use uuid::Uuid;
 
+const RUN_LOCK: i64 = 0x6465_646f_6172_6368;
 const IN_GROUP: &str =
     "r.project IS NOT DISTINCT FROM $1 AND r.created_at >= $2 AND r.created_at < $3";
 
@@ -185,6 +186,17 @@ pub struct ArchiveState {
     pub last_commit: Option<String>,
     pub failed_at: Option<OffsetDateTime>,
     pub last_error: Option<String>,
+}
+
+pub async fn try_lock(txn: &DatabaseTransaction) -> Result<bool, CoreError> {
+    let row = txn
+        .query_one_raw(sql(
+            "SELECT pg_try_advisory_xact_lock($1)",
+            vec![RUN_LOCK.into()],
+        ))
+        .await?
+        .ok_or_else(|| DbErr::Custom("the lock query returned no row".into()))?;
+    Ok(row.try_get_by_index(0)?)
 }
 
 pub async fn groups(db: &impl ConnectionTrait) -> Result<Vec<Group>, CoreError> {

@@ -1,11 +1,13 @@
 use super::error::{ApiError, ApiJson, ApiPath, ApiQuery};
 use super::{Level, Panelled};
 use crate::app::AppState;
+use crate::archive::warning;
 use crate::auth::Principal;
 use crate::mcp::params::Hook;
 use crate::ops::caller;
 use axum::extract::State;
 use axum::{Extension, Json};
+use dedoduro_core::archive;
 use dedoduro_core::error::{CoreError, candidate_list};
 use dedoduro_core::ids::RecordId;
 use dedoduro_core::kinds::Who;
@@ -109,10 +111,25 @@ async fn panel_for(
         Place::Unclear(reason) => Ok((None, reason.clone())),
         Place::Project(id) => {
             let panel = state.store.panel(*id, session).await?;
-            let text = render(&panel, level);
+            let text = with_archive_warning(state, render(&panel, level), level).await?;
             Ok((Some(panel.project), text))
         }
     }
+}
+
+async fn with_archive_warning(
+    state: &AppState,
+    text: String,
+    level: PanelLevel,
+) -> Result<String, ApiError> {
+    if level == PanelLevel::Off || state.archive.is_none() {
+        return Ok(text);
+    }
+    let found = archive::state(&state.database).await?;
+    let Some(warning) = warning(found.as_ref(), (state.clock)()) else {
+        return Ok(text);
+    };
+    Ok(format!("{}\n{warning}", text.trim_end()))
 }
 
 pub(super) async fn start(

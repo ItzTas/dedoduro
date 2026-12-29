@@ -7,6 +7,7 @@ use dedoduro_core::secret::Secret;
 use dedoduro_test_support::TestDb;
 use dedodurod::admin;
 use dedodurod::app::{AppState, router};
+use dedodurod::archive::Archive;
 use dedodurod::config::OidcConfig;
 use dedodurod::serve::serve_then_drain;
 use dedodurod::storage::Storage;
@@ -109,6 +110,16 @@ pub async fn server_with_oidc(oidc: OidcConfig) -> Option<TestServer> {
 
 pub async fn server_with_oidc_at(public_url: &str, oidc: OidcConfig) -> Option<TestServer> {
     start(public_url, |state| state.with_oidc(Some(oidc))).await
+}
+
+pub async fn server_with_archive(archive: Arc<Archive>) -> Option<TestServer> {
+    start(PUBLIC_URL, |state| state.with_archive(Some(archive))).await
+}
+
+pub fn storage_unreachable() -> Storage {
+    Storage::over(Arc::new(Unreachable {
+        inner: InMemory::new(),
+    }))
 }
 
 pub fn storage_failing_first_delete() -> Storage {
@@ -505,6 +516,68 @@ impl ObjectStore for FailsFirstDelete {
             })
         })
         .boxed()
+    }
+
+    fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+        self.inner.list(prefix)
+    }
+
+    async fn list_with_delimiter(&self, prefix: Option<&Path>) -> object_store::Result<ListResult> {
+        self.inner.list_with_delimiter(prefix).await
+    }
+
+    async fn copy_opts(
+        &self,
+        from: &Path,
+        to: &Path,
+        options: CopyOptions,
+    ) -> object_store::Result<()> {
+        self.inner.copy_opts(from, to, options).await
+    }
+}
+
+#[derive(Debug)]
+struct Unreachable {
+    inner: InMemory,
+}
+
+impl fmt::Display for Unreachable {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "Unreachable({})", self.inner)
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for Unreachable {
+    async fn put_opts(
+        &self,
+        location: &Path,
+        payload: PutPayload,
+        options: PutOptions,
+    ) -> object_store::Result<PutResult> {
+        self.inner.put_opts(location, payload, options).await
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &Path,
+        options: PutMultipartOptions,
+    ) -> object_store::Result<Box<dyn MultipartUpload>> {
+        self.inner.put_multipart_opts(location, options).await
+    }
+
+    async fn get_opts(&self, _: &Path, _: GetOptions) -> object_store::Result<GetResult> {
+        Err(object_store::Error::Generic {
+            store: "Unreachable",
+            source: "the bucket is unreachable".into(),
+        })
+    }
+
+    fn delete_stream(
+        &self,
+        locations: BoxStream<'static, object_store::Result<Path>>,
+    ) -> BoxStream<'static, object_store::Result<Path>> {
+        self.inner.delete_stream(locations)
     }
 
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, object_store::Result<ObjectMeta>> {

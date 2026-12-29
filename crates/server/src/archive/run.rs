@@ -1,0 +1,255 @@
+use super::github::{Change, GitHubError, Head};
+use super::seal::SealError;
+use super::{Archive, Pushed, RunError};
+use crate::storage::{Storage, StorageError};
+use dedoduro_core::archive::{self, Attachment};
+use dedoduro_core::clock::Clock;
+use dedoduro_core::files::object_key;
+use sea_orm::DatabaseConnection;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::mem;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+const COMMIT_FILES: usize = 100;
+
+#[derive(Default)]
+struct Batch {
+    changes: Vec<Change>,
+    saved: Vec<(String, Vec<u8>)>,
+    removed: Vec<String>,
+}
+
+struct Run<'a> {
+    archive: &'a Archive,
+    db: &'a DatabaseConnection,
+    storage: Option<&'a Storage>,
+    due: OffsetDateTime,
+    clock: &'a Clock,
+    head: Head,
+    tree: BTreeMap<String, String>,
+    saved: HashMap<String, Vec<u8>>,
+    standing: HashSet<String>,
+    batch: Batch,
+    pushed: Pushed,
+    uploaded: bool,
+    upload_limited: bool,
+    deferred: Option<RunError>,
+}
+
+pub(super) async fn push(
+    archive: &Archive,
+    db: &DatabaseConnection,
+    storage: Option<&Storage>,
+    due: OffsetDateTime,
+    clock: &Clock,
+) -> Result<Pushed, RunError> {
+    let head = archive.github.head().await?;
+    let tree = archive.github.files(&head).await?;
+    let run = Run {
+        archive,
+        db,
+        storage,
+        due,
+        clock,
+        head,
+        tree,
+        saved: archive::pushed_files(db).await?,
+        standing: HashSet::new(),
+        batch: Batch::default(),
+        pushed: Pushed::default(),
+        uploaded: false,
+        upload_limited: false,
+        deferred: None,
+    };
+    run.finish().await
+}
+
+impl Run<'_> {
+    async fn finish(mut self) -> Result<Pushed, RunError> {
+        let Err(error) = self.everything().await else {
+            return self.deferred.map_or(Ok(self.pushed), Err);
+        };
+        let RunError::GitHub(GitHubError::RateLimited { wait }) = error else {
+            return Err(error);
+        };
+        if !self.uploaded {
+            return Err(error);
+        }
+        self.pushed.wait = Some(wait);
+        if !self.upload_limited {
+            return Ok(self.pushed);
+        }
+        match self.commit().await {
+            Ok(()) => {}
+            Err(RunError::GitHub(GitHubError::RateLimited { wait: again })) => {
+                self.pushed.wait = Some(wait.max(again));
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(self.pushed)
+    }
+
+    async fn everything(&mut self) -> Result<(), RunError> {
+        self.months().await?;
+        self.attachments().await?;
+        self.removals().await?;
+        self.commit().await
+    }
+
+    async fn months(&mut self) -> Result<(), RunError> {
+        for group in archive::groups(self.db).await? {
+            let records = archive::records(self.db, group).await?;
+            if records.is_empty() {
+                continue;
+            }
+            let path = self.archive.keys.records_path(group);
+            self.standing.insert(path.clone());
+            let text = super::markdown::render(group, &records)?;
+            let hash = self.archive.keys.content_hash(text.as_bytes());
+            if !self.wanted(&path, &hash) {
+                continue;
+            }
+            match self.upload(path, text.into_bytes(), hash).await {
+                Err(RunError::Seal(SealError::TooLarge)) => {
+                    tracing::warn!(month = %group.month, "a month is too large to encrypt");
+                    self.deferred
+                        .get_or_insert(RunError::TooLarge { month: group.month });
+                }
+                other => other?,
+            }
+        }
+        Ok(())
+    }
+
+    async fn attachments(&mut self) -> Result<(), RunError> {
+        let mut bucket_failed = false;
+        for attachment in archive::attachments(self.db).await? {
+            let path = self.archive.keys.file_path(attachment.version);
+            self.standing.insert(path.clone());
+            let version = Uuid::from(attachment.version);
+            let hash = self.archive.keys.content_hash(version.as_bytes());
+            if !self.wanted(&path, &hash) {
+                continue;
+            }
+            if attachment.bytes > self.archive.max_attachment_bytes {
+                self.skip(attachment, "it is above max_attachment_bytes");
+                continue;
+            }
+            let Some(storage) = self.storage else {
+                self.skip(attachment, "there is no [storage]");
+                continue;
+            };
+            if bucket_failed {
+                continue;
+            }
+            let key = object_key(attachment.record, attachment.version);
+            match read(storage, &key).await {
+                Ok(bytes) => self.upload(path, bytes, hash).await?,
+                Err(StorageError::Backend(object_store::Error::NotFound { .. })) => {
+                    self.skip(attachment, "the bucket does not have it");
+                }
+                Err(error) => {
+                    tracing::warn!(%error, %version, "cannot read an attachment from the bucket");
+                    bucket_failed = true;
+                    self.deferred.get_or_insert(error.into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn removals(&mut self) -> Result<(), RunError> {
+        let mut removed: Vec<String> = self
+            .saved
+            .keys()
+            .filter(|path| !self.standing.contains(*path))
+            .cloned()
+            .collect();
+        removed.sort();
+        for path in removed {
+            if self.tree.contains_key(&path) {
+                self.batch.changes.push(Change {
+                    path: path.clone(),
+                    blob: None,
+                });
+            }
+            self.batch.removed.push(path);
+            self.commit_when_full().await?;
+        }
+        Ok(())
+    }
+
+    fn wanted(&self, path: &str, hash: &[u8]) -> bool {
+        !self.tree.contains_key(path) || self.saved.get(path).is_none_or(|saved| saved != hash)
+    }
+
+    fn skip(&mut self, attachment: Attachment, reason: &str) {
+        tracing::warn!(version = %attachment.version, reason, "an attachment is left out of the archive");
+        self.pushed.skipped += 1;
+    }
+
+    async fn upload(
+        &mut self,
+        path: String,
+        plain: impl AsRef<[u8]> + Send + 'static,
+        hash: Vec<u8>,
+    ) -> Result<(), RunError> {
+        let keys = self.archive.keys.clone();
+        let limit = self.archive.seal_limit;
+        let sealed =
+            tokio::task::spawn_blocking(move || keys.seal_up_to(plain.as_ref(), limit)).await??;
+        let blob = match self.archive.github.put(&sealed).await {
+            Ok(blob) => blob,
+            Err(error) => {
+                self.upload_limited = matches!(error, GitHubError::RateLimited { .. });
+                return Err(error.into());
+            }
+        };
+        self.uploaded = true;
+        self.batch.changes.push(Change {
+            path: path.clone(),
+            blob: Some(blob),
+        });
+        self.batch.saved.push((path, hash));
+        self.commit_when_full().await
+    }
+
+    async fn commit_when_full(&mut self) -> Result<(), RunError> {
+        if self.batch.changes.len() < COMMIT_FILES {
+            return Ok(());
+        }
+        self.commit().await
+    }
+
+    async fn commit(&mut self) -> Result<(), RunError> {
+        let batch = mem::take(&mut self.batch);
+        if batch.changes.is_empty() && batch.removed.is_empty() {
+            return Ok(());
+        }
+        let mut commit = None;
+        if !batch.changes.is_empty() {
+            self.head = self
+                .archive
+                .github
+                .commit(&self.head, &batch.changes, self.due)
+                .await?;
+            let deleted = batch.changes.iter().filter(|change| change.blob.is_none());
+            let deleted = deleted.count();
+            self.pushed.removed += deleted;
+            self.pushed.files += batch.changes.len() - deleted;
+            self.pushed.commits += 1;
+            commit = Some(self.head.commit.as_str());
+        }
+        let now = (self.clock)();
+        archive::save_push(self.db, commit, &batch.saved, &batch.removed, now).await?;
+        Ok(())
+    }
+}
+
+async fn read(
+    storage: &Storage,
+    key: &str,
+) -> Result<impl AsRef<[u8]> + Send + use<> + 'static, StorageError> {
+    Ok(storage.get(key).await?.bytes().await?)
+}

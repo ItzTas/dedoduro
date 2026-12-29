@@ -1,4 +1,5 @@
 use crate::app::{AppState, router};
+use crate::archive;
 use crate::storage::spawn_background;
 use std::future::{Future, IntoFuture};
 use std::time::Duration;
@@ -16,6 +17,15 @@ pub async fn serve_then_drain(
         spawn_background(
             state.database.clone(),
             storage,
+            state.clock.clone(),
+            shutdown.clone(),
+        );
+    }
+    if let Some(archive) = state.archive.clone() {
+        archive::spawn(
+            archive,
+            state.database.clone(),
+            state.storage.clone(),
             state.clock.clone(),
             shutdown.clone(),
         );

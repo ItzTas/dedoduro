@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 const NAME_KEY_LABEL: &[u8] = b"dedoduro archive names\0";
 const COMPRESSION_LEVEL: i32 = 9;
-const MAX_PLAIN_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_PLAIN_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum KeyError {
@@ -120,7 +120,7 @@ impl Keys {
         self.seal_up_to(plain, MAX_PLAIN_BYTES)
     }
 
-    fn seal_up_to(&self, plain: &[u8], limit: u64) -> Result<Vec<u8>, SealError> {
+    pub fn seal_up_to(&self, plain: &[u8], limit: u64) -> Result<Vec<u8>, SealError> {
         if plain.len() as u64 > limit {
             return Err(SealError::TooLarge);
         }

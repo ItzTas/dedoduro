@@ -1,5 +1,6 @@
 use crate::admin::{TokenInfo, list_tokens};
 use crate::api::{self, ApiError, no_route, wrong_method};
+use crate::archive::Archive;
 use crate::auth::protect;
 use crate::config::OidcConfig;
 use crate::confirm;
@@ -35,6 +36,7 @@ pub struct AppState {
     pub(crate) passkeys: Arc<Passkeys>,
     pub(crate) ops: Ops,
     pub(crate) storage: Option<Storage>,
+    pub(crate) archive: Option<Arc<Archive>>,
     pub(crate) oauth: Option<Arc<OAuth>>,
     pub(crate) shutdown: CancellationToken,
 }
@@ -52,6 +54,7 @@ impl AppState {
             database,
             public_url,
             storage: None,
+            archive: None,
             oauth,
             shutdown: CancellationToken::new(),
         }
@@ -68,6 +71,10 @@ impl AppState {
 
     pub fn with_storage(self, storage: Option<Storage>) -> Self {
         Self { storage, ..self }
+    }
+
+    pub fn with_archive(self, archive: Option<Arc<Archive>>) -> Self {
+        Self { archive, ..self }
     }
 
     pub fn with_client_documents(self, documents: Arc<dyn ClientDocuments>) -> Self {
