@@ -499,6 +499,160 @@ server. The agent marks the reminder `done` once it has dealt with it.
 The inbox fills only while the `dedo notify` timer runs. The prompt hook stays silent in a
 session whose start could not reach the server or ran logged out.
 
+## Archive on GitHub
+
+The server can keep a copy of the diary in a private GitHub repository, encrypted with
+[age](https://age-encryption.org). It holds every record, grouped by project and UTC month, as a
+Markdown file with all the fields, versions, tags, refs, links and history, plus the attachments up
+to `max_attachment_bytes`. Every file is compressed with zstd and then encrypted to two keys: the
+server's own and a recovery key that you keep.
+
+It does not replace the restic backup of the database and the attachment store. The archive holds
+records only, so custom statuses, type rules and kinds are not in it, and an archived status name
+comes without its category. Nothing loads an archive back into a database. `archive export` writes
+it into a folder of files, and restoring the diary is still a job for the database backup.
+
+### Set it up
+
+1. Make the two keys, one for the server and one for recovery:
+
+   ```sh
+   umask 077
+   dedodurod archive keygen > server.key
+   dedodurod archive keygen > recovery.key
+   ```
+
+   Without a local `dedodurod`, replace the command with
+   `docker run --rm ghcr.io/itztas/dedoduro:latest archive keygen`. Save both files in a password
+   manager before the first run, because a lost key cannot be made again. The `age1pq1...` text on
+   the `# public key:` line of `recovery.key` goes into the config below (it is about 2000
+   characters long). Then delete `recovery.key` from disk. The server never needs it.
+
+2. Create a private repository that has a first commit. The server does not push to an empty or
+   a public one.
+
+   ```sh
+   gh repo create <name> --private --add-readme
+   ```
+
+3. Create a fine-grained personal access token for that repository only, with "Contents: Read and
+   write". When the token expires the pushes stop, and the project panel says so after 48 hours.
+
+4. Add the section to the server config, and put the token and the contents of `server.key` in the
+   two files it names:
+
+   ```toml
+   [archive]
+   repository = "<owner>/<name>"
+   token_file = "/run/secrets/archive_token"
+   identity_file = "/run/secrets/archive_identity"
+   recovery_recipient = "age1pq1..."
+   times = ["03:00"]
+   max_attachment_bytes = 10000000
+   ```
+
+   `times` are in the server's `time_zone`, and `["03:00"]` is the default.
+   `max_attachment_bytes` defaults to 10 MB and can go up to 50 MB; larger attachments are left
+   out. The environment variables `ARCHIVE_GITHUB_TOKEN` and `ARCHIVE_IDENTITY` win over the two
+   files.
+
+   For the container, add these lines under `volumes` of `dedodurod` in the compose file:
+
+   ```yaml
+         - ./archive_token.secret:/run/secrets/archive_token:ro
+         - ./archive_identity.secret:/run/secrets/archive_identity:ro
+   ```
+
+   `deploy/compose.example.yaml` leaves them out because Docker creates a folder in place of a
+   mounted file that does not exist. Like the other mounted files, both have to be readable by uid
+   65532 (`chown 65532:65532` and `chmod 0440`).
+
+5. Restart the server so that it reads the config, then do the first push:
+
+   ```sh
+   docker compose up -d dedodurod
+   docker compose exec dedodurod dedodurod archive run
+   ```
+
+   Outside a container, run `dedodurod archive run` with the server's config. GitHub limits how
+   fast files can be uploaded, so the first push takes about an hour for every 500 files. The
+   command waits when GitHub asks it to and then goes on.
+
+From then on the server pushes at each of the `times`, and only what changed. A run that fails is
+tried again up to three times, ten minutes apart. A time missed by more than ten minutes, for
+example because the server was off, waits for the next one. When the last good run is more than 48
+hours old, the project panel ends with a line about it, so you see it in `dedo status` and at the
+start of a session. The server connects to GitHub directly and does not use `HTTP_PROXY` or
+`HTTPS_PROXY`. It does not follow redirects either: after renaming or moving the repository, update
+`repository` in `[archive]`.
+
+`dedodurod archive status` prints the last successful run, the last commit, since when runs have
+been failing and why, and the next run.
+
+### What GitHub can see
+
+Record text, titles, project names and attachment names are only inside the encrypted files. The
+files themselves have opaque names, and every commit is called `sync`. GitHub still sees how many
+files there are under `records/` and `files/`, their sizes, when the commits happen and which files
+change in each one.
+
+### Deleting
+
+The latest commit follows the diary: a record deleted there leaves the repository's files at the
+next run. Its encrypted text stays in the git history. To remove it for good, point `repository` at
+a new repository, run `archive run`, and delete the old one.
+
+A run deletes only files that this database remembers pushing. After the database is lost or
+restored from an older backup, files the server no longer knows about stay in the repository.
+
+### Changing a key
+
+Put the new identity or the new `recovery_recipient` in place, restart the server and run
+`archive run`. Every file is encrypted and uploaded again, and a new server identity also renames
+all of them.
+
+Keep the old key. Files under older commits still open only with the keys they were written for,
+and so does an old copy of an attachment that could not be uploaded again (gone from the bucket, or
+now above the size limit). `archive export` with a new identity reports such a leftover by its path
+as a file it cannot use. If a key leaked, changing it does not protect what is already in the
+history: move to a new repository and delete the old one.
+
+### Read it back
+
+```sh
+dedodurod archive export <folder>
+dedodurod archive export <folder> --commit <full commit id>
+```
+
+The folder has to be empty or absent, and its parent has to exist. Records go to
+`<folder>/<project uuid or "no-project">/<YYYY-MM>.md` and attachments to
+`<folder>/files/<version uuid>/<name>`. A name that cannot be a file name becomes `file`. Folders
+get mode `0700` and files `0600`, and they are not encrypted. `--commit` reads the repository as it
+was at that commit, which is how you get back a record deleted since.
+
+Each file that cannot be used (damaged, moved to another name, or an attachment that no record
+names) is reported with its path in the repository. The others are still written, and the command
+exits with 1. When a month of records is damaged, its attachments are reported too.
+
+The command needs the server's identity, because the file names are derived from it. It reads
+`[archive]` from the config and does not connect to the database, although the config still needs
+`public_url` and a database URL. A token with "Contents: Read-only" is enough. The container's
+filesystem is read-only, so the simplest way is to run it on your own computer with such a config.
+After a change of identity, commits from before the change need a config with the old one.
+
+### Without dedoduro
+
+With either key, `git` and age 1.3 or later are enough:
+
+```sh
+git clone https://github.com/<owner>/<name>.git
+cd <name>
+age -d -i /path/to/recovery.key records/<file>.md.zst.age | zstd -d > month.md
+```
+
+Attachments open the same way from `files/<file>.zst.age`. Their names say nothing without the
+server's identity, so match them to records by the `size` and `mime` in the Markdown.
+
 ## Confirming deletes
 
 Deleting a record, unfreezing one and revoking a token all need your confirmation. The agent's
@@ -556,7 +710,8 @@ the placeholders:
 - `s3_secret_key.secret`: `<secret access key>`, the same value as in `s3.json.secret`.
 
 Secrets can also come from the environment: `DATABASE_URL`, `S3_ACCESS_KEY_ID`,
-`S3_SECRET_ACCESS_KEY` and `OIDC_CLIENT_SECRET` each win over the matching file. For an OIDC
+`S3_SECRET_ACCESS_KEY`, `OIDC_CLIENT_SECRET`, `ARCHIVE_GITHUB_TOKEN` and `ARCHIVE_IDENTITY` each
+win over the matching file. For an OIDC
 provider, either set `OIDC_CLIENT_SECRET` or mount the secret file into the container and name it
 in `client_secret_file`; the user with uid 65532 has to be able to read it.
 
