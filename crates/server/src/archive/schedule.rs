@@ -63,7 +63,7 @@ where
     }
 
     fn next(&mut self, now: OffsetDateTime) -> Result<Step, CoreError> {
-        if self.at == self.due && (self.next_time)(now)? < self.due {
+        if (self.next_time)(now)? < self.due {
             self.advance(now)?;
         }
         if now < self.at {
@@ -229,6 +229,38 @@ mod tests {
         assert_eq!(slot.next(BEFORE).unwrap(), Step::Wait);
 
         assert_eq!(slot.next(DUE).unwrap(), Step::Run(DUE));
+    }
+
+    fn goes_back_while_pending(pending: Outcome) {
+        const AHEAD: OffsetDateTime = datetime!(2027-03-02 03:00 UTC);
+        let mut slot = Slot::new(
+            |after| TimeZone::default().next_of(&[time!(03:00)], after),
+            datetime!(2027-03-01 12:00 UTC),
+        )
+        .unwrap();
+        assert_eq!(slot.next(AHEAD).unwrap(), Step::Run(AHEAD));
+        slot.finished(Outcome::Failed, AHEAD).unwrap();
+        slot.finished(pending, after(AHEAD, 600)).unwrap();
+
+        assert_eq!(slot.next(BEFORE).unwrap(), Step::Wait);
+
+        let mut now = DUE;
+        for _ in 0..3 {
+            assert_eq!(slot.next(now).unwrap(), Step::Run(DUE));
+            slot.finished(Outcome::Failed, now).unwrap();
+            now = after(now, 600);
+        }
+        assert_eq!(slot.next(now).unwrap(), Step::Run(DUE));
+    }
+
+    #[test]
+    fn clock_that_goes_back_with_a_retry_pending_runs_at_the_next_time() {
+        goes_back_while_pending(Outcome::Failed);
+    }
+
+    #[test]
+    fn clock_that_goes_back_with_a_wait_pending_runs_at_the_next_time() {
+        goes_back_while_pending(Outcome::GoOnAfter(Duration::from_secs(3600)));
     }
 
     #[test]
