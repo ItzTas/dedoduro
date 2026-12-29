@@ -9,6 +9,7 @@ use dedoduro_core::schedule::TimeZone;
 use dedoduro_core::secret::Secret;
 use dedoduro_core::store::{Store, StoreConfig};
 use dedoduro_test_support::TestDb;
+use dedodurod::archive::github::GitHubError;
 use dedodurod::archive::markdown;
 use dedodurod::archive::seal::{Keys, generate};
 use dedodurod::archive::{Archive, Pushed, RunError};
@@ -1127,4 +1128,47 @@ async fn panel_warns_after_two_days_without_a_push() {
     assert_eq!(panel("off").await, "");
     run().await;
     assert!(!panel("full").await.contains("archive:"));
+}
+
+#[tokio::test]
+async fn forgotten_path_leaves_the_state_without_a_deletion() {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    fixture
+        .sql("INSERT INTO archive_files (path, subject, content_hash, blob, pushed_at) VALUES ('records/gone.md.zst.age', 'records/none/2020-01', '\\x00', 'none', now())".to_owned())
+        .await;
+    fixture.fake.limit_after(0, 60);
+
+    let result = fixture.pushed(&fixture.archive()).await;
+
+    assert_eq!(result, Pushed::default());
+    assert!(fixture.saved_paths().await.is_empty());
+    assert!(fixture.fake.commits().is_empty());
+}
+
+#[tokio::test]
+async fn branch_that_moves_during_a_run_loses_nothing() {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    let note = fixture.note("moving").await;
+    let archive = fixture.archive();
+    fixture.pushed(&archive).await;
+    let files = fixture.fake.files();
+    edit(&fixture.store, note, "written before the branch moved").await;
+    fixture.fake.move_ref_once();
+
+    let error = fixture.run(&archive).await.unwrap_err();
+
+    assert!(
+        matches!(error, RunError::GitHub(GitHubError::Moved)),
+        "{error:?}"
+    );
+    assert_eq!(fixture.fake.files(), files);
+    assert_eq!(fixture.pushed(&archive).await, pushed(1, 0, 1, 0));
+    let keys = fixture.secrets.keys();
+    for group in fixture.record_paths(&keys).await.into_values() {
+        fixture.assert_month_at_head(&keys, group).await;
+    }
 }
