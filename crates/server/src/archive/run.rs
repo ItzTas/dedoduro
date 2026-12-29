@@ -239,14 +239,17 @@ impl Run<'_> {
     ) -> Result<(), RunError> {
         let keys = self.archive.keys.clone();
         let limit = self.archive.seal_limit;
-        let sealed =
-            tokio::task::spawn_blocking(move || keys.seal_up_to(plain.as_ref(), limit)).await??;
+        let sealing =
+            tokio::task::spawn_blocking(move || keys.seal_up_to(plain.as_ref(), limit)).await;
+        let sealed = match sealing {
+            Ok(Ok(sealed)) => sealed,
+            Ok(Err(SealError::TooLarge)) => return Err(SealError::TooLarge.into()),
+            Ok(Err(error)) => return Err(self.failed_upload(error)),
+            Err(error) => return Err(self.failed_upload(error)),
+        };
         let blob = match self.archive.github.put(&sealed).await {
             Ok(blob) => blob,
-            Err(error) => {
-                self.upload_failed = true;
-                return Err(error.into());
-            }
+            Err(error) => return Err(self.failed_upload(error)),
         };
         self.uploaded = true;
         self.current.insert(subject.clone());
@@ -261,6 +264,11 @@ impl Run<'_> {
             blob,
         });
         self.commit_when_full().await
+    }
+
+    fn failed_upload(&mut self, error: impl Into<RunError>) -> RunError {
+        self.upload_failed = true;
+        error.into()
     }
 
     async fn commit_when_full(&mut self) -> Result<(), RunError> {
