@@ -122,7 +122,9 @@ where
         .enable_all()
         .build()
         .context("cannot build the async runtime")?;
-    runtime.block_on(task())
+    let result = runtime.block_on(task());
+    runtime.shutdown_background();
+    result
 }
 
 fn load_config() -> anyhow::Result<Config> {
