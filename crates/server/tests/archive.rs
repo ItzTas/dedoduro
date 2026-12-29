@@ -1,7 +1,7 @@
 mod diary;
 
 use dedoduro_core::archive::{self, ArchiveState, Group};
-use dedoduro_core::files::object_key;
+use dedoduro_core::files::{lower_hex, object_key};
 use dedoduro_core::ids::{RecordId, VersionId};
 use dedoduro_core::model::VersionPatch;
 use dedoduro_core::store::Store;
@@ -13,6 +13,7 @@ use dedodurod_test_support::github::FakeGitHub;
 use dedodurod_test_support::{server_with_archive, storage_unreachable, storage_without_bucket};
 use diary::*;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -51,6 +52,15 @@ impl Fixture {
             archive::records(self.db.connection(), group).await.unwrap()
         );
     }
+}
+
+const REFUSED_ABOVE: usize = 12_000;
+const NOISE_BYTES: usize = 20_000;
+
+fn noise() -> Vec<u8> {
+    (0..NOISE_BYTES.div_ceil(32))
+        .flat_map(|block| Sha256::digest(block.to_le_bytes()))
+        .collect()
 }
 
 fn pushed(files: usize, removed: usize, commits: usize, skipped: usize) -> Pushed {
@@ -416,19 +426,25 @@ enum Obstacle {
     AttachmentAboveTheLimit,
     ObjectMissing,
     NoStorage,
+    MonthRefused,
+    AttachmentRefused,
+    AttachmentTooLargeToSeal,
 }
 
 async fn identity_change_keeps_the_old_copy(obstacle: Obstacle) {
     let Some(fixture) = setup().await else {
         return;
     };
-    fixture.note("kept").await;
+    let kept = fixture.note("kept").await;
+    if let Obstacle::MonthRefused = obstacle {
+        edit(&fixture.store, kept, &lower_hex(noise())).await;
+    }
     let file = fixture.file("photo", 100, true).await;
     let old = fixture.secrets.keys();
     fixture.pushed(&fixture.archive()).await;
     let months = fixture.record_paths(&old).await;
     let old_file = match obstacle {
-        Obstacle::MonthTooLarge => months.keys().next().unwrap().clone(),
+        Obstacle::MonthTooLarge | Obstacle::MonthRefused => months.keys().next().unwrap().clone(),
         _ => old.file_path(file.version),
     };
     let changed = secrets();
@@ -438,8 +454,22 @@ async fn identity_change_keeps_the_old_copy(obstacle: Obstacle) {
         _ => LIMIT,
     };
     let mut archive = archive_with(&fixture.fake, &changed, limit);
-    if let Obstacle::MonthTooLarge = obstacle {
-        archive = archive.with_seal_limit(150);
+    match obstacle {
+        Obstacle::MonthTooLarge => archive = archive.with_seal_limit(150),
+        Obstacle::AttachmentTooLargeToSeal => archive = archive.with_seal_limit(10_000),
+        Obstacle::MonthRefused => fixture.fake.refuse_blobs_above(REFUSED_ABOVE, 413),
+        Obstacle::AttachmentRefused => fixture.fake.refuse_blobs_above(REFUSED_ABOVE, 422),
+        _ => {}
+    }
+    if matches!(
+        obstacle,
+        Obstacle::AttachmentRefused | Obstacle::AttachmentTooLargeToSeal
+    ) {
+        fixture
+            .storage
+            .put_bytes(&key, noise().into())
+            .await
+            .unwrap();
     }
     let unreachable = storage_unreachable();
     let storage = match obstacle {
@@ -463,6 +493,21 @@ async fn identity_change_keeps_the_old_copy(obstacle: Obstacle) {
                 "{blocked:?}"
             );
         }
+        Obstacle::MonthRefused => {
+            let error = blocked.unwrap_err().to_string();
+            assert!(error.starts_with("GitHub refused the file"), "{error}");
+        }
+        Obstacle::AttachmentRefused => assert_eq!(
+            blocked.unwrap_err().to_string(),
+            format!(
+                "GitHub refused the file of attachment {} (422)",
+                file.version
+            )
+        ),
+        Obstacle::AttachmentTooLargeToSeal => assert_eq!(
+            blocked.unwrap_err().to_string(),
+            format!("attachment {} is too large to encrypt", file.version)
+        ),
         _ => assert_eq!(blocked.unwrap().skipped, 1),
     }
     assert!(fixture.paths().contains(&old_file), "the old copy is gone");
@@ -476,6 +521,7 @@ async fn identity_change_keeps_the_old_copy(obstacle: Obstacle) {
             .await
             .unwrap();
     }
+    fixture.fake.lift_limit();
     let result = fixture
         .pushed(&archive_with(&fixture.fake, &changed, LIMIT))
         .await;
@@ -511,6 +557,137 @@ async fn identity_change_with_a_missing_object_keeps_the_old_attachment() {
 #[tokio::test]
 async fn identity_change_without_storage_keeps_the_old_attachment() {
     identity_change_keeps_the_old_copy(Obstacle::NoStorage).await;
+}
+
+#[tokio::test]
+async fn identity_change_with_a_refused_month_keeps_the_old_one() {
+    identity_change_keeps_the_old_copy(Obstacle::MonthRefused).await;
+}
+
+#[tokio::test]
+async fn identity_change_with_a_refused_attachment_keeps_the_old_one() {
+    identity_change_keeps_the_old_copy(Obstacle::AttachmentRefused).await;
+}
+
+#[tokio::test]
+async fn identity_change_with_an_attachment_too_large_to_seal_keeps_the_old_one() {
+    identity_change_keeps_the_old_copy(Obstacle::AttachmentTooLargeToSeal).await;
+}
+
+#[derive(Clone, Copy)]
+enum Stuck {
+    Month,
+    Attachment,
+    AttachmentTooLargeToSeal,
+}
+
+async fn stuck_file_does_not_stop_the_rest(stuck: Stuck) {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    let (doomed, _) = fixture.note("doomed").await;
+    let keys = fixture.secrets.keys();
+    let doomed_path = fixture
+        .record_paths(&keys)
+        .await
+        .into_keys()
+        .next()
+        .unwrap();
+    let mut archive = fixture.archive();
+    if let Stuck::AttachmentTooLargeToSeal = stuck {
+        archive = archive.with_seal_limit(10_000);
+    }
+    fixture.pushed(&archive).await;
+    fixture.delete(doomed).await;
+    fixture.at(LATER);
+    let big = fixture.file("big", 100, false).await;
+    let content = match stuck {
+        Stuck::Month => contents("big", 100),
+        _ => noise(),
+    };
+    let key = object_key(big.record, big.version);
+    fixture
+        .storage
+        .put_bytes(&key, content.into())
+        .await
+        .unwrap();
+    let small = fixture.file("small", 100, true).await;
+    let mut expected: BTreeSet<String> = fixture.record_paths(&keys).await.into_keys().collect();
+    expected.extend([keys.file_path(big.version), keys.file_path(small.version)]);
+    let (refused_path, message) = match stuck {
+        Stuck::Month => {
+            fixture.at(datetime!(2027-01-05 10:00 UTC));
+            add(
+                &fixture.store,
+                json!({"kind": "note", "project": "none", "title": "huge", "body": lower_hex(noise())}),
+            )
+            .await;
+            let path = fixture
+                .record_paths(&keys)
+                .await
+                .into_keys()
+                .find(|path| !expected.contains(path))
+                .unwrap();
+            fixture.at(datetime!(2027-02-05 10:00 UTC));
+            fixture.note("after").await;
+            expected.extend(fixture.record_paths(&keys).await.into_keys());
+            (
+                path,
+                "GitHub refused the file of the records of 2027-01 (413)".to_owned(),
+            )
+        }
+        Stuck::Attachment => (
+            keys.file_path(big.version),
+            format!(
+                "GitHub refused the file of attachment {} (422)",
+                big.version
+            ),
+        ),
+        Stuck::AttachmentTooLargeToSeal => (
+            keys.file_path(big.version),
+            format!("attachment {} is too large to encrypt", big.version),
+        ),
+    };
+    expected.remove(&refused_path);
+    let status = match stuck {
+        Stuck::Month => 413,
+        _ => 422,
+    };
+    fixture.fake.refuse_blobs_above(REFUSED_ABOVE, status);
+
+    let first = fixture.run(&archive).await;
+
+    assert_eq!(first.unwrap_err().to_string(), message);
+    assert!(!expected.contains(&doomed_path));
+    assert_eq!(fixture.paths(), expected);
+    assert_eq!(fixture.saved_paths().await, expected);
+    assert_eq!(fixture.fake.commits().len(), 2);
+
+    let attempts = match stuck {
+        Stuck::AttachmentTooLargeToSeal => 0,
+        _ => 1,
+    };
+    fixture.fake.limit_blobs_after(attempts, 60);
+    let second = fixture.run(&archive).await;
+
+    assert_eq!(second.unwrap_err().to_string(), message);
+    assert_eq!(fixture.paths(), expected);
+    assert_eq!(fixture.fake.commits().len(), 2);
+}
+
+#[tokio::test]
+async fn month_github_refuses_does_not_stop_the_rest() {
+    stuck_file_does_not_stop_the_rest(Stuck::Month).await;
+}
+
+#[tokio::test]
+async fn attachment_github_refuses_does_not_stop_the_rest() {
+    stuck_file_does_not_stop_the_rest(Stuck::Attachment).await;
+}
+
+#[tokio::test]
+async fn attachment_too_large_to_seal_does_not_stop_the_rest() {
+    stuck_file_does_not_stop_the_rest(Stuck::AttachmentTooLargeToSeal).await;
 }
 
 #[tokio::test]

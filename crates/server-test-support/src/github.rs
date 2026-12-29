@@ -80,6 +80,7 @@ struct Repository {
     limit: Option<(usize, Limit)>,
     blob_limit: Option<(usize, Limit)>,
     read_limit: Option<(usize, Limit)>,
+    refused_blobs: Option<(usize, StatusCode)>,
     on_blob: Option<BlobHook>,
 }
 
@@ -175,11 +176,17 @@ impl FakeGitHub {
         self.repository().read_limit = Some((reads, Limit::Broken));
     }
 
+    pub fn refuse_blobs_above(&self, bytes: usize, status: u16) {
+        let status = StatusCode::from_u16(status).unwrap();
+        self.repository().refused_blobs = Some((bytes, status));
+    }
+
     pub fn lift_limit(&self) {
         let mut repository = self.repository();
         repository.limit = None;
         repository.blob_limit = None;
         repository.read_limit = None;
+        repository.refused_blobs = None;
     }
 
     pub fn reset_branch(&self) {
@@ -460,6 +467,11 @@ impl Repository {
             "utf-8" => content.as_bytes().to_vec(),
             _ => return Err(invalid("unknown encoding")),
         };
+        if let Some((bytes, status)) = self.refused_blobs
+            && content.len() > bytes
+        {
+            return Err(refuse(status, "Sorry, your input was too large to process"));
+        }
         Ok(created(&self.store_blob(content)))
     }
 

@@ -14,6 +14,7 @@ use crate::storage::{Storage, StorageError};
 use dedoduro_core::archive::{self, Month};
 use dedoduro_core::clock::Clock;
 use dedoduro_core::error::CoreError;
+use dedoduro_core::ids::VersionId;
 use dedoduro_core::schedule::TimeZone;
 use github::{GitHub, GitHubError};
 use sea_orm::{DatabaseConnection, DbErr, TransactionTrait};
@@ -51,6 +52,12 @@ pub enum RunError {
     Task(#[from] JoinError),
     #[error("the records of {month} are too large to encrypt")]
     TooLarge { month: Month },
+    #[error("attachment {version} is too large to encrypt")]
+    AttachmentTooLarge { version: VersionId },
+    #[error("GitHub refused the file of the records of {month} ({status})")]
+    MonthRefused { month: Month, status: u16 },
+    #[error("GitHub refused the file of attachment {version} ({status})")]
+    AttachmentRefused { version: VersionId, status: u16 },
 }
 
 pub struct Archive {

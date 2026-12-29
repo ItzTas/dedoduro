@@ -6,6 +6,7 @@ use crate::storage::{Storage, StorageError};
 use dedoduro_core::archive::{self, Attachment, Group, PushedFile};
 use dedoduro_core::clock::Clock;
 use dedoduro_core::files::object_key;
+use dedoduro_core::ids::VersionId;
 use sea_orm::DatabaseConnection;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem;
@@ -143,6 +144,13 @@ impl Run<'_> {
                     self.deferred
                         .get_or_insert(RunError::TooLarge { month: group.month });
                 }
+                Err(RunError::GitHub(GitHubError::FileRefused { status })) => {
+                    tracing::warn!(month = %group.month, status, "GitHub refused the file of a month");
+                    self.deferred.get_or_insert(RunError::MonthRefused {
+                        month: group.month,
+                        status,
+                    });
+                }
                 other => other?,
             }
         }
@@ -175,7 +183,8 @@ impl Run<'_> {
             let key = object_key(attachment.record, attachment.version);
             let error = match read(storage, &key).await {
                 Ok(bytes) => {
-                    self.upload(path, subject, bytes, hash).await?;
+                    let sent = self.upload(path, subject, bytes, hash).await;
+                    self.defer_refused(attachment.version, sent)?;
                     continue;
                 }
                 Err(error) => error,
@@ -188,6 +197,27 @@ impl Run<'_> {
                     self.deferred.get_or_insert(error.into());
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn defer_refused(
+        &mut self,
+        version: VersionId,
+        sent: Result<(), RunError>,
+    ) -> Result<(), RunError> {
+        match sent {
+            Err(RunError::Seal(SealError::TooLarge)) => {
+                tracing::warn!(%version, "an attachment is too large to encrypt");
+                self.deferred
+                    .get_or_insert(RunError::AttachmentTooLarge { version });
+            }
+            Err(RunError::GitHub(GitHubError::FileRefused { status })) => {
+                tracing::warn!(%version, status, "GitHub refused the file of an attachment");
+                self.deferred
+                    .get_or_insert(RunError::AttachmentRefused { version, status });
+            }
+            other => other?,
         }
         Ok(())
     }
@@ -249,6 +279,7 @@ impl Run<'_> {
         };
         let blob = match self.archive.github.put(&sealed).await {
             Ok(blob) => blob,
+            Err(error @ GitHubError::FileRefused { .. }) => return Err(error.into()),
             Err(error) => return Err(self.failed_upload(error)),
         };
         self.uploaded = true;

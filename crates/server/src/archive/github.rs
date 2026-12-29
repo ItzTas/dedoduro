@@ -50,6 +50,8 @@ pub enum GitHubError {
     UnknownCommit,
     #[error("GitHub answered with status {0}")]
     Status(u16),
+    #[error("GitHub refused the file ({status})")]
+    FileRefused { status: u16 },
     #[error("cannot talk to GitHub")]
     Http(#[source] reqwest::Error),
     #[error("cannot read GitHub's answer")]
@@ -149,7 +151,10 @@ impl GitHub {
             content: STANDARD.encode(content),
             encoding: "base64",
         };
-        let created: Object = self.write(Method::POST, &["git", "blobs"], &blob).await?;
+        let created: Object = self
+            .write(Method::POST, &["git", "blobs"], &blob)
+            .await
+            .map_err(refused_file)?;
         Ok(created.sha.0)
     }
 
@@ -353,6 +358,13 @@ fn number(headers: &HeaderMap, name: &str) -> Option<u64> {
 fn empty_repository(error: GitHubError) -> GitHubError {
     match error {
         GitHubError::Status(409) => GitHubError::Empty,
+        other => other,
+    }
+}
+
+fn refused_file(error: GitHubError) -> GitHubError {
+    match error {
+        GitHubError::Status(status @ (413 | 422)) => GitHubError::FileRefused { status },
         other => other,
     }
 }
