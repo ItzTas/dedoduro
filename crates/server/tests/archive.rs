@@ -855,6 +855,47 @@ async fn rate_limited_run_commits_what_it_has_and_says_when_to_go_on() {
     assert_eq!(fixture.paths().len(), 4);
 }
 
+async fn five_months(fixture: &Fixture) {
+    for month in 0..5 {
+        fixture.at(START + time::Duration::days(31 * month));
+        fixture.note("monthly").await;
+    }
+}
+
+#[tokio::test]
+async fn failed_upload_commits_what_was_uploaded_before_it() {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    five_months(&fixture).await;
+    let archive = fixture.archive();
+    fixture.fake.fail_blobs_after(2);
+
+    let error = fixture.run(&archive).await.unwrap_err();
+
+    assert_eq!(error.to_string(), "GitHub answered with status 500");
+    assert_eq!(fixture.paths().len(), 2);
+    assert_eq!(fixture.saved_paths().await, fixture.paths());
+    fixture.fake.lift_limit();
+    assert_eq!(fixture.pushed(&archive).await, pushed(3, 0, 1, 0));
+}
+
+#[tokio::test]
+async fn failed_commit_after_a_failed_upload_keeps_the_first_error() {
+    let Some(fixture) = setup().await else {
+        return;
+    };
+    five_months(&fixture).await;
+    fixture.fake.limit_after(3, 90);
+    fixture.fake.fail_blobs_after(2);
+
+    let error = fixture.run(&fixture.archive()).await.unwrap_err();
+
+    assert_eq!(error.to_string(), "GitHub answered with status 500");
+    assert!(fixture.fake.commits().is_empty());
+    assert!(fixture.saved_paths().await.is_empty());
+}
+
 #[tokio::test]
 async fn run_limited_before_any_upload_is_an_error() {
     let Some(fixture) = setup().await else {

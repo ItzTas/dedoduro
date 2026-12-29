@@ -41,7 +41,7 @@ struct Run<'a> {
     batch: Batch,
     pushed: Pushed,
     uploaded: bool,
-    upload_limited: bool,
+    upload_failed: bool,
     deferred: Option<RunError>,
 }
 
@@ -68,7 +68,7 @@ pub(super) async fn push(
         batch: Batch::default(),
         pushed: Pushed::default(),
         uploaded: false,
-        upload_limited: false,
+        upload_failed: false,
         deferred: None,
     };
     run.finish().await
@@ -79,14 +79,14 @@ impl Run<'_> {
         let Err(error) = self.everything().await else {
             return self.deferred.map_or(Ok(self.pushed), Err);
         };
-        let RunError::GitHub(GitHubError::RateLimited { wait }) = error else {
-            return Err(error);
-        };
         if !self.uploaded {
             return Err(error);
         }
+        let RunError::GitHub(GitHubError::RateLimited { wait }) = error else {
+            return Err(self.commit_before(error).await);
+        };
         self.pushed.wait = Some(wait);
-        if !self.upload_limited {
+        if !self.upload_failed {
             return Ok(self.pushed);
         }
         match self.commit().await {
@@ -97,6 +97,16 @@ impl Run<'_> {
             Err(error) => return Err(error),
         }
         Ok(self.pushed)
+    }
+
+    async fn commit_before(&mut self, error: RunError) -> RunError {
+        if !self.upload_failed {
+            return error;
+        }
+        if let Err(again) = self.commit().await {
+            tracing::warn!(error = %again, "cannot commit what was uploaded before the failure");
+        }
+        error
     }
 
     async fn everything(&mut self) -> Result<(), RunError> {
@@ -228,7 +238,7 @@ impl Run<'_> {
         let blob = match self.archive.github.put(&sealed).await {
             Ok(blob) => blob,
             Err(error) => {
-                self.upload_limited = matches!(error, GitHubError::RateLimited { .. });
+                self.upload_failed = true;
                 return Err(error.into());
             }
         };

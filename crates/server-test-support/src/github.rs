@@ -62,6 +62,7 @@ enum Limit {
     RetryAfter(u64),
     Exhausted(u64),
     Secondary,
+    Broken,
 }
 
 #[derive(Default)]
@@ -163,6 +164,10 @@ impl FakeGitHub {
 
     pub fn limit_blobs_after(&self, uploads: usize, retry_after: u64) {
         self.repository().blob_limit = Some((uploads, Limit::RetryAfter(retry_after)));
+    }
+
+    pub fn fail_blobs_after(&self, uploads: usize) {
+        self.repository().blob_limit = Some((uploads, Limit::Broken));
     }
 
     pub fn lift_limit(&self) {
@@ -295,6 +300,7 @@ fn folders(files: &Files) -> BTreeMap<&str, Files> {
 fn limited(limit: Limit) -> Response {
     let mut response = match limit {
         Limit::Exhausted(_) => refuse(StatusCode::FORBIDDEN, "API rate limit exceeded"),
+        Limit::Broken => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "Server Error"),
         Limit::RetryAfter(_) | Limit::Secondary => refuse(
             StatusCode::FORBIDDEN,
             "You have exceeded a secondary rate limit.",
@@ -311,7 +317,7 @@ fn limited(limit: Limit) -> Response {
             headers.insert(HeaderName::from_static("x-ratelimit-remaining"), 0.into());
             headers.insert(HeaderName::from_static("x-ratelimit-reset"), reset.into());
         }
-        Limit::Secondary => {}
+        Limit::Secondary | Limit::Broken => {}
     }
     response
 }
