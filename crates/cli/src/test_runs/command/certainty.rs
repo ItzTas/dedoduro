@@ -1,6 +1,6 @@
 use super::Certainty;
-use super::runners::{Run, unwrapped};
-use super::shell::{List, Stage, Word, mentions};
+use super::runners::Run;
+use super::shell::{List, Stage, builtin_words, mentions};
 
 pub(super) fn certainty(lists: &[List], runs: &[Run]) -> Certainty {
     let unprovable = Certainty {
@@ -21,11 +21,11 @@ pub(super) fn certainty(lists: &[List], runs: &[Run]) -> Certainty {
 }
 
 fn takes_over_the_exit(stage: &Stage) -> bool {
-    let names = ["exit", "exec", "trap"];
+    let names = ["exit", "exec", "trap", "eval"];
     match stage {
         Stage::Compound { text, .. } => mentions(text, &names),
-        Stage::Simple { words, .. } => unwrapped(words)
-            .and_then(<[Word]>::first)
+        Stage::Simple { words, .. } => builtin_words(words)
+            .first()
             .is_some_and(|word| names.contains(&word.text.as_str())),
     }
 }
@@ -73,17 +73,21 @@ fn proves_failure(lists: &[List], runs: &[Run]) -> bool {
 }
 
 fn stops_at_the_first_error(stage: &Stage) -> bool {
-    let Stage::Simple { words, .. } = stage else {
-        return false;
-    };
-    let Some((first, rest)) = words.split_first() else {
-        return false;
-    };
-    first.text == "set"
-        && rest.iter().any(|word| {
-            let flags = word.text.starts_with('-') && !word.text.starts_with("--");
-            (flags && word.text.contains(['e', 'u']))
-                || matches!(word.text.as_str(), "errexit" | "nounset")
+    match stage {
+        Stage::Compound { subshell, text } => {
+            !subshell && sets_errexit(text.split([' ', '\n', ';']))
+        }
+        Stage::Simple { words, .. } => {
+            sets_errexit(builtin_words(words).iter().map(|word| word.text.as_str()))
+        }
+    }
+}
+
+fn sets_errexit<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
+    words.any(|word| word == "set")
+        && words.any(|word| {
+            let flags = word.starts_with('-') && !word.starts_with("--");
+            (flags && word.contains(['e', 'u'])) || matches!(word, "errexit" | "nounset")
         })
 }
 
@@ -91,9 +95,7 @@ fn is_harmless(stage: &Stage) -> bool {
     let Stage::Simple { words, .. } = stage else {
         return false;
     };
-    let names = [
-        "cd", "export", "set", "source", ".", "mkdir", "true", "echo",
-    ];
+    let names = ["cd", "export", "set", "true", "echo"];
     words
         .first()
         .is_some_and(|word| names.contains(&word.text.as_str()))

@@ -1,14 +1,34 @@
 use super::Output;
 use super::shell::{Stage, program};
 
-pub(super) fn output(later: &[Stage]) -> Output {
+pub(super) fn output(stages: &[Stage]) -> Output {
+    let Some((test, later)) = stages.split_first() else {
+        return Output::Filtered;
+    };
+    if diverted(test) {
+        return Output::Filtered;
+    }
     later.iter().map(passed_on).max().unwrap_or(Output::Whole)
+}
+
+fn diverted(test: &Stage) -> bool {
+    matches!(
+        test,
+        Stage::Simple {
+            hides_stdout: true,
+            ..
+        } | Stage::Simple {
+            hides_stderr: true,
+            ..
+        }
+    )
 }
 
 fn passed_on(stage: &Stage) -> Output {
     let Stage::Simple {
         words,
-        hides_output: false,
+        hides_stdout: false,
+        ..
     } = stage
     else {
         return Output::Filtered;

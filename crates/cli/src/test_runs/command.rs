@@ -63,7 +63,7 @@ pub fn find(line: &str, extra: &[String]) -> Option<Found> {
         certainty: certainty(&lists, &runs),
         output: runs
             .iter()
-            .map(|run| output(&lists[run.list].steps[run.step].stages[1..]))
+            .map(|run| output(&lists[run.list].steps[run.step].stages))
             .max()?,
         tests: runs.len(),
         arguments: words()
@@ -432,10 +432,19 @@ mod tests {
             ("git pull; cargo test", true, true),
             ("git pull\ncargo test", true, true),
             (
-                "cd a && export A=1 && set -x && source env && . ./env && mkdir -p o && true && echo x && cargo test",
+                "cd a && export A=1 && set -x && true && echo x && cargo test",
                 true,
                 true,
             ),
+            ("mkdir out && cargo test", true, false),
+            ("source venv/bin/activate && pytest", true, false),
+            (". ./env && cargo test", true, false),
+            ("command set -e; make; cargo test", true, false),
+            ("builtin set -e; make; cargo test", true, false),
+            ("{ set -e; }; make; cargo test", true, false),
+            ("builtin exit 0; cargo test", false, false),
+            ("command exit 0; cargo test", false, false),
+            ("eval \"exit 0\"; cargo test", false, false),
             ("A=$(make) && cargo test", true, false),
             ("echo x | grep y && cargo test", true, false),
             ("set -e; cargo test", true, true),
@@ -460,7 +469,24 @@ mod tests {
     fn output_follows_the_later_stages() {
         let cases = [
             ("cargo test", Output::Whole),
-            ("cargo test > out.txt", Output::Whole),
+            ("cargo test > out.txt", Output::Filtered),
+            (
+                "cargo test > out.txt 2>&1; grep ok out.txt",
+                Output::Filtered,
+            ),
+            ("cargo test > >(tail -3); echo done", Output::Filtered),
+            ("cargo test 2>/dev/null | tail -3", Output::Filtered),
+            ("cargo test &> log", Output::Filtered),
+            ("cargo test >> log", Output::Filtered),
+            ("cargo test >& log", Output::Filtered),
+            ("cargo test 2> errors", Output::Filtered),
+            ("cargo test >/dev/null", Output::Filtered),
+            ("cargo test 3>log >&3", Output::Filtered),
+            ("cargo test && npm test > log", Output::Filtered),
+            ("cargo test 2>&1", Output::Whole),
+            ("cargo test >&2", Output::Whole),
+            ("cargo test < input", Output::Whole),
+            ("cargo test |& tail -3", Output::End),
             ("cargo test 2>&1 | cat", Output::Whole),
             ("cargo test | tee out.log", Output::Whole),
             ("cargo test | tail", Output::End),

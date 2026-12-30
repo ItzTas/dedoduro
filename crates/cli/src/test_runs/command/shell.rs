@@ -18,7 +18,8 @@ pub(super) struct Step {
 pub(super) enum Stage {
     Simple {
         words: Vec<Word>,
-        hides_output: bool,
+        hides_stdout: bool,
+        hides_stderr: bool,
     },
     Compound {
         subshell: bool,
@@ -91,7 +92,11 @@ fn stage(command: &ast::Command) -> Stage {
             .filter(|(index, word)| *index == 0 || !is_assignment(&word.text))
             .map(|(_, word)| word)
             .collect(),
-        hides_output: prefix.chain(suffix).any(redirects_stdout_to_a_file),
+        hides_stdout: prefix
+            .clone()
+            .chain(suffix.clone())
+            .any(|item| sends_away(item, 1)),
+        hides_stderr: prefix.chain(suffix).any(|item| sends_away(item, 2)),
     }
 }
 
@@ -116,21 +121,28 @@ fn is_assignment(text: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-fn redirects_stdout_to_a_file(item: &CommandPrefixOrSuffixItem) -> bool {
+fn sends_away(item: &CommandPrefixOrSuffixItem, stream: i32) -> bool {
     let CommandPrefixOrSuffixItem::IoRedirect(redirect) = item else {
         return false;
     };
     match redirect {
         IoRedirect::OutputAndError(..) => true,
-        IoRedirect::File(descriptor, kind, IoFileRedirectTarget::Filename(_)) => {
-            matches!(descriptor, None | Some(1))
-                && matches!(
+        IoRedirect::File(descriptor, kind, target) => {
+            descriptor.unwrap_or(1) == stream
+                && !matches!(
                     kind,
-                    IoFileRedirectKind::Write
-                        | IoFileRedirectKind::Append
-                        | IoFileRedirectKind::Clobber
+                    IoFileRedirectKind::Read | IoFileRedirectKind::DuplicateInput
                 )
+                && !stays_in_the_output(target)
         }
+        _ => false,
+    }
+}
+
+fn stays_in_the_output(target: &IoFileRedirectTarget) -> bool {
+    match target {
+        IoFileRedirectTarget::Fd(descriptor) => matches!(descriptor, 1 | 2),
+        IoFileRedirectTarget::Duplicate(word) => matches!(word.value.as_str(), "1" | "2"),
         _ => false,
     }
 }
@@ -141,6 +153,20 @@ pub(super) fn program(word: &Word) -> &str {
 
 pub(super) fn file_name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, name)| name)
+}
+
+pub(super) fn builtin_words(words: &[Word]) -> &[Word] {
+    let Some((first, rest)) = words.split_first() else {
+        return words;
+    };
+    if !["command", "builtin", "time"].contains(&first.text.as_str()) {
+        return words;
+    }
+    let options = rest
+        .iter()
+        .take_while(|word| word.text.starts_with('-'))
+        .count();
+    builtin_words(&rest[options..])
 }
 
 pub(super) fn mentions(text: &str, names: &[&str]) -> bool {
