@@ -70,7 +70,6 @@ fn split(entry: &str) -> Vec<Word> {
     let words = entry.split_whitespace().map(|word| Word {
         raw: word.to_owned(),
         text: word.to_owned(),
-        assigns: false,
     });
     let mut words: Vec<Word> = words.collect();
     let kept = unwrapped(&words).map_or(0, <[Word]>::len);
@@ -88,7 +87,7 @@ fn is_test(words: &[Word], extra: &[Vec<Word>]) -> bool {
     }
     let positional: Vec<&str> = rest
         .iter()
-        .filter(|word| !word.assigns)
+        .filter(|word| !word.is_assignment())
         .map(|word| word.text.as_str())
         .collect();
     is_runner(name, &positional)

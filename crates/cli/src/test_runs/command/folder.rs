@@ -127,7 +127,7 @@ fn assigns_elsewhere(step: &Step) -> bool {
         };
         let dropped = words
             .iter()
-            .filter(|word| word.assigns)
+            .filter(|word| word.is_assignment())
             .map(|word| &word.text);
         assigned
             .iter()

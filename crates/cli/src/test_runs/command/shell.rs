@@ -32,7 +32,12 @@ pub(super) enum Stage {
 pub(super) struct Word {
     pub(super) raw: String,
     pub(super) text: String,
-    pub(super) assigns: bool,
+}
+
+impl Word {
+    pub(super) fn is_assignment(&self) -> bool {
+        !self.text.starts_with('-') && self.text.contains('=')
+    }
 }
 
 pub(super) fn read(line: &str) -> Option<Vec<List>> {
@@ -82,20 +87,16 @@ fn stage(command: &ast::Command) -> Stage {
         | CommandPrefixOrSuffixItem::AssignmentWord(_, word) => Some(word),
         _ => None,
     });
-    let words = simple.word_or_name.iter().chain(arguments).enumerate();
+    let words = simple.word_or_name.iter().chain(arguments);
     let assigned = prefix.clone().filter_map(|item| match item {
         CommandPrefixOrSuffixItem::AssignmentWord(_, word) => Some(unquoted(&word.value)),
         _ => None,
     });
     Stage::Simple {
         words: words
-            .map(|(index, word)| {
-                let text = unquoted(&word.value);
-                Word {
-                    raw: word.value.clone(),
-                    assigns: index > 0 && carries_an_assignment(&text),
-                    text,
-                }
+            .map(|word| Word {
+                raw: word.value.clone(),
+                text: unquoted(&word.value),
             })
             .collect(),
         assigned: assigned.collect(),
@@ -108,51 +109,13 @@ fn stage(command: &ast::Command) -> Stage {
     }
 }
 
-fn unquoted(raw: &str) -> String {
+pub(super) fn unquoted(raw: &str) -> String {
     let dollar_quoted = raw.starts_with("$'") || raw.starts_with("$\"");
     unquote_str(
         raw.strip_prefix('$')
             .filter(|_| dollar_quoted)
             .unwrap_or(raw),
     )
-}
-
-fn carries_an_assignment(text: &str) -> bool {
-    is_assignment(text) || option_value(text).is_some_and(is_assignment)
-}
-
-fn option_value(text: &str) -> Option<&str> {
-    let option = text.strip_prefix('-')?;
-    let value = option.split_once('=').map(|(_, value)| value);
-    let mut flags = option.chars();
-    let flag = flags.next().filter(|flag| *flag != '-');
-    let glued = flags.as_str();
-    let names_a_variable = glued.split_once('=').is_some_and(|(name, _)| {
-        flag == Some('e')
-            || name
-                .chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-    });
-    if flag.is_some() && names_a_variable && is_assignment(glued) {
-        return Some(glued);
-    }
-    value
-}
-
-fn is_assignment(text: &str) -> bool {
-    let Some((target, value)) = text.split_once('=') else {
-        return false;
-    };
-    let name = ["::", ":", "+", "?", "!"]
-        .iter()
-        .find_map(|operator| target.strip_suffix(operator))
-        .unwrap_or(target)
-        .trim_end();
-    !value.starts_with('=')
-        && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
 fn sends_away(item: &CommandPrefixOrSuffixItem, stream: i32) -> bool {

@@ -5,13 +5,12 @@ mod redaction;
 mod runners;
 mod shell;
 
-use brush_parser::unquote_str;
 use certainty::certainty;
 use folder::folder;
 use output::output;
 use redaction::without_substitutions;
 use runners::runs;
-use shell::{Word, file_name, read};
+use shell::{Word, file_name, read, unquoted};
 
 const COMMAND_LIMIT: usize = 300;
 
@@ -55,11 +54,7 @@ pub fn find(line: &str, extra: &[String]) -> Option<Found> {
     if runs.is_empty() || runs.iter().any(|run| lists[run.list].background) {
         return None;
     }
-    let words = || {
-        runs.iter()
-            .flat_map(|run| run.words)
-            .filter(|word| !word.assigns)
-    };
+    let words = runs.iter().flat_map(|run| run.words);
     let commands: Vec<String> = runs.iter().map(|run| written(run.words)).collect();
     Some(Found {
         command: cut(commands.join(" && ")),
@@ -70,9 +65,7 @@ pub fn find(line: &str, extra: &[String]) -> Option<Found> {
             .map(|run| output(&lists[run.list].steps[run.step].stages))
             .max()?,
         tests: runs.len(),
-        arguments: words()
-            .map(|word| unquote_str(&without_substitutions(&word.raw)))
-            .collect(),
+        arguments: words.map(|word| word.text.clone()).collect(),
     })
 }
 
@@ -88,12 +81,16 @@ fn imports_a_report(line: &str) -> bool {
 }
 
 fn written(words: &[Word]) -> String {
-    let shown: Vec<String> = words
-        .iter()
-        .filter(|word| !word.assigns)
-        .map(|word| without_substitutions(&word.raw))
-        .collect();
+    let shown: Vec<String> = words.iter().map(|word| shown(&word.raw)).collect();
     shown.join(" ")
+}
+
+fn shown(raw: &str) -> String {
+    let masked = without_substitutions(raw);
+    match unquoted(&masked).split_once('=') {
+        Some((name, _)) => format!("{name}=…"),
+        None => masked,
+    }
 }
 
 fn cut(command: String) -> String {
@@ -109,7 +106,15 @@ mod tests {
     use super::*;
 
     fn found(line: &str) -> Found {
-        find(line, &[]).unwrap_or_else(|| panic!("no test run in {line:?}"))
+        let found = find(line, &[]).unwrap_or_else(|| panic!("no test run in {line:?}"));
+        assert_no_value(&found.command);
+        found
+    }
+
+    fn assert_no_value(command: &str) {
+        for (at, _) in command.match_indices('=') {
+            assert!(command[at + 1..].starts_with('…'), "{command:?}");
+        }
     }
 
     fn assert_commands(cases: &[(&str, &str)]) {
@@ -313,7 +318,7 @@ mod tests {
             ("npm test -w web", "npm test -w web"),
             ("jest -w 4", "jest -w 4"),
             ("pytest -n 4 -k x -q -m slow", "pytest -n 4 -k x -q -m slow"),
-            ("go test -count=1 -v ./...", "go test -count=1 -v ./..."),
+            ("go test -count=1 -v ./...", "go test -count=… -v ./..."),
             ("make test -j4 -s", "make test -j4 -s"),
             ("cargo test -q", "cargo test -q"),
         ]);
@@ -330,81 +335,95 @@ mod tests {
             ("DATABASE_URL=postgres://u:p@h/d pytest", "pytest"),
             ("cargo test &> out.log", "cargo test"),
             ("cargo test <<< input", "cargo test"),
-            ("make test TOKEN=abc", "make test"),
             ("export TOKEN=abc && cargo test", "cargo test"),
             ("TOKEN=abc; cargo test", "cargo test"),
-            ("make test \"TOKEN=abc\"", "make test"),
-            ("make test 'DB_URL=postgres://u:p@h/d'", "make test"),
-            ("make test TOKEN:=abc", "make test"),
-            ("make test TOKEN::=abc", "make test"),
-            ("make test TOKEN?=abc", "make test"),
-            ("make test TOKEN+=abc", "make test"),
-            ("make test $'TOKEN=abc'", "make test"),
-            (
-                "pytest --cov=src -k 'a == b'",
-                "pytest --cov=src -k 'a == b'",
-            ),
         ]);
-        assert_eq!(
-            found("make test 'DB_URL=postgres://u:p@h/d'").arguments,
-            ["make", "test"]
-        );
-        assert_eq!(
-            found("TOKEN=abc make test KEY=def > out.txt").arguments,
-            ["make", "test"]
-        );
     }
 
     #[test]
-    fn assignments_given_to_an_option_or_spelled_loosely_are_left_out() {
-        let cases = [
-            ("dotnet test --environment=TOKEN=abc", "dotnet test"),
-            ("dotnet test -eTOKEN=abc", "dotnet test"),
-            ("dotnet test -ehttp_proxy=abc", "dotnet test"),
-            ("pytest --env=TOKEN=abc", "pytest"),
-            ("make test \"TOKEN = abc\"", "make test"),
-            ("make test my-token=abc", "make test"),
-            ("make test my.token=abc", "make test"),
-            ("make test TOKEN!=abc", "make test"),
-            ("pytest ${TOKEN:=abc}", "pytest ${TOKEN}"),
-            ("pytest \"${TOKEN=abc}\"", "pytest \"${TOKEN}\""),
-            ("pytest ${A:-${TOKEN:=abc}}", "pytest $(…)"),
-            ("pytest --junitxml=r.xml", "pytest --junitxml=r.xml"),
-            ("pytest -k \"a==b\"", "pytest -k \"a==b\""),
-            ("pytest ${A:-b}", "pytest ${A:-b}"),
+    fn whatever_follows_an_equals_sign_is_hidden() {
+        assert_commands(&[
+            ("make test TOKEN=abc", "make test TOKEN=…"),
+            ("make test \"TOKEN=abc\"", "make test TOKEN=…"),
+            ("make V=abc test", "make V=… test"),
             (
-                "go test -count=1 -run=TestX -coverprofile=c.out",
-                "go test -count=1 -run=TestX -coverprofile=c.out",
+                "make test 'DB_URL=postgres://u:p@h/d'",
+                "make test DB_URL=…",
             ),
-            ("mvn test -Dtest=FooTest", "mvn test -Dtest=FooTest"),
-        ];
-        for (line, command) in cases {
-            let found = found(line);
-            assert_eq!(found.command, command, "{line:?}");
-            assert!(!found.arguments.join(" ").contains("abc"), "{line:?}");
-        }
+            ("make test TOKEN:=abc", "make test TOKEN:=…"),
+            ("make test TOKEN::=abc", "make test TOKEN::=…"),
+            ("make test TOKEN?=abc", "make test TOKEN?=…"),
+            ("make test TOKEN+=abc", "make test TOKEN+=…"),
+            ("make test TOKEN!=abc", "make test TOKEN!=…"),
+            ("make test TOKEN==abc", "make test TOKEN=…"),
+            ("make test \"PASSWORD==s3cret\"", "make test PASSWORD=…"),
+            ("make test $'TOKEN=abc'", "make test TOKEN=…"),
+            ("make test \"TOKEN = abc\"", "make test TOKEN =…"),
+            ("make test my-token=abc", "make test my-token=…"),
+            ("make test my.token=abc", "make test my.token=…"),
+            ("make test TOKEN=", "make test TOKEN=…"),
+            ("dotnet test -eTOKEN=abc", "dotnet test -eTOKEN=…"),
+            ("dotnet test -ehttp_proxy=abc", "dotnet test -ehttp_proxy=…"),
+            (
+                "dotnet test --environment=TOKEN=abc",
+                "dotnet test --environment=…",
+            ),
+            (
+                "dotnet test --environment=TOKEN==abc",
+                "dotnet test --environment=…",
+            ),
+            ("dotnet test -p:ApiKey=abc", "dotnet test -p:ApiKey=…"),
+            ("pytest --env=TOKEN=abc", "pytest --env=…"),
+            ("mvn test -Dsonar.token=abc", "mvn test -Dsonar.token=…"),
+            ("mvn test -Ddb.password=abc", "mvn test -Ddb.password=…"),
+            (
+                "gradle test -PsigningPassword=abc",
+                "gradle test -PsigningPassword=…",
+            ),
+            ("pytest -k \"a==b\"", "pytest -k a=…"),
+            (
+                "cargo test --config build.jobs=2",
+                "cargo test --config build.jobs=…",
+            ),
+            ("go test -run=TestX ./...", "go test -run=… ./..."),
+            ("pytest --cov=src -k 'a == abc'", "pytest --cov=… -k a =…"),
+            ("pytest \"--env=$(cat token)\"", "pytest --env=…"),
+        ]);
+        assert_eq!(
+            found("pytest --junitxml=out/r.xml").arguments,
+            ["pytest", "--junitxml=out/r.xml"]
+        );
+        assert_eq!(
+            found("TOKEN=abc make test KEY=def > out.txt").arguments,
+            ["make", "test", "KEY=def"]
+        );
     }
 
     #[test]
     fn expansions_stay_unexpanded() {
         assert_commands(&[
             ("cargo test \"$NAME\"", "cargo test \"$NAME\""),
-            ("pytest $(ls tests) ${A:-b}", "pytest $(…) ${A:-b}"),
+            (
+                "cargo test ${NAME} \"${A[0]}\"",
+                "cargo test ${NAME} \"${A[0]}\"",
+            ),
+            ("pytest $(ls tests) $1", "pytest $(…) $1"),
             ("pytest $(TOKEN=abc ./list.sh)", "pytest $(…)"),
             ("pytest \"$(TOKEN=abc ./list.sh)\"", "pytest \"$(…)\""),
             ("pytest `TOKEN=abc ./list.sh`", "pytest $(…)"),
             ("pytest \"`TOKEN=abc ./list.sh`\"", "pytest \"$(…)\""),
             ("pytest é$(TOKEN=abc x)/é$(y)z", "pytest é$(…)/é$(…)z"),
             ("pytest \"é $(TOKEN=abc x) é\"", "pytest \"é $(…) é\""),
-            ("pytest ${A:-$(TOKEN=abc x)}", "pytest $(…)"),
+            ("pytest ${A:-b}", "pytest ${A}"),
+            ("pytest ${TOKEN:=abc}", "pytest ${TOKEN}"),
+            ("pytest \"${TOKEN=abc}\"", "pytest \"${TOKEN}\""),
+            ("pytest ${A:-$(TOKEN=abc x)}", "pytest ${A}"),
+            ("pytest ${A:-${TOKEN:=abc}}", "pytest ${A}"),
+            ("pytest ${TOKEN#abc}", "pytest ${TOKEN}"),
             ("pytest $(($(TOKEN=abc x) + 1))", "pytest $(…)"),
             ("cargo test $((1+1))", "cargo test $((1+1))"),
             ("pytest '$(literal)'", "pytest '$(literal)'"),
         ]);
-        assert_eq!(
-            found("pytest \"$(TOKEN=abc ./list.sh)\"").arguments,
-            ["pytest", "$(…)"]
-        );
     }
 
     #[test]
@@ -536,11 +555,6 @@ mod tests {
         ] {
             assert_eq!(found(line).folder, Folder::Unchanged, "{line:?}");
         }
-        assert_eq!(found("make test DIR=../other").command, "make test");
-        assert_eq!(
-            found("make test \"DIR=../other\"").arguments,
-            ["make", "test"]
-        );
     }
 
     #[test]
@@ -715,6 +729,7 @@ mod tests {
         ];
         for (line, command) in cases {
             let found = find(line, &extra).map(|found| found.command);
+            found.iter().for_each(|command| assert_no_value(command));
             assert_eq!(found.as_deref(), Some(command), "{line:?}");
         }
         assert_eq!(find("make build", &extra), None);

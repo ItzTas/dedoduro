@@ -1,11 +1,11 @@
 use brush_parser::ParserOptions;
-use brush_parser::word::{ParameterExpr, WordPiece, WordPieceWithSource};
+use brush_parser::word::{WordPiece, WordPieceWithSource};
 use std::ops::Range;
 
 const HIDDEN: &str = "$(…)";
 
 pub(super) fn without_substitutions(raw: &str) -> String {
-    if !substitutes(raw) && !raw.contains("${") {
+    if !expands_inside(raw) {
         return raw.to_owned();
     }
     let Ok(pieces) = brush_parser::word::parse(raw, &ParserOptions::default()) else {
@@ -22,8 +22,8 @@ pub(super) fn without_substitutions(raw: &str) -> String {
     shown
 }
 
-fn substitutes(text: &str) -> bool {
-    text.contains("$(") || text.contains('`')
+fn expands_inside(text: &str) -> bool {
+    text.contains("$(") || text.contains('`') || text.contains("${")
 }
 
 fn locate(
@@ -38,11 +38,18 @@ fn locate(
                 replacements.push((span, HIDDEN.to_owned()));
                 true
             }
-            WordPiece::ParameterExpansion(ParameterExpr::AssignDefaultValues { .. }) => {
-                let Some(name) = raw.get(span.clone()).and_then(assigned_name) else {
+            WordPiece::ParameterExpansion(_) => {
+                let text = &raw[span.clone()];
+                let Some(inside) = text.strip_prefix("${").and_then(|it| it.strip_suffix('}'))
+                else {
+                    return true;
+                };
+                let Some(name) = name_of(inside) else {
                     return false;
                 };
-                replacements.push((span, format!("${{{name}}}")));
+                if name != inside {
+                    replacements.push((span, format!("${{{name}}}")));
+                }
                 true
             }
             WordPiece::DoubleQuotedSequence(inner)
@@ -50,22 +57,22 @@ fn locate(
             WordPiece::SingleQuotedText(_)
             | WordPiece::AnsiCQuotedText(_)
             | WordPiece::EscapeSequence(_) => true,
-            WordPiece::ArithmeticExpression(expression) => {
-                !substitutes(&expression.value) && !assigns_inside(&expression.value)
-            }
-            _ => raw
-                .get(span)
-                .is_some_and(|slice| !substitutes(slice) && !assigns_inside(slice)),
+            WordPiece::ArithmeticExpression(expression) => !expands_inside(&expression.value),
+            _ => raw.get(span).is_some_and(|slice| !expands_inside(slice)),
         }
     })
 }
 
-fn assigned_name(expansion: &str) -> Option<&str> {
-    let (name, _) = expansion.strip_prefix("${")?.split_once('=')?;
-    Some(name.strip_suffix(':').unwrap_or(name))
-}
-
-fn assigns_inside(text: &str) -> bool {
-    text.match_indices("${")
-        .any(|(at, _)| text[at..].contains('='))
+fn name_of(inside: &str) -> Option<&str> {
+    let start = usize::from(inside.starts_with(['#', '!']));
+    let length = inside[start..]
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .unwrap_or(inside.len() - start);
+    let end = start + length;
+    let index = inside[end..]
+        .strip_prefix('[')
+        .and_then(|rest| rest.find(']'))
+        .map_or(0, |close| close + 2);
+    let name = &inside[..end + index];
+    (length > 0 && !expands_inside(name)).then_some(name)
 }
