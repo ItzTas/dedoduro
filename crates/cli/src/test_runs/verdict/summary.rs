@@ -242,7 +242,7 @@ fn go(lines: &[&str], view: View) -> Report {
     let failed = lines
         .iter()
         .any(|line| line.starts_with("FAIL\t") || matches!(go_case(line), Some(("FAIL", _))))
-        || lines.last() == Some(&"FAIL");
+        || view.visible != Output::Filtered && lines.last() == Some(&"FAIL");
     let passed = lines.iter().any(|line| line.starts_with("ok  \t"));
     let cases: Vec<Counts> = lines
         .iter()

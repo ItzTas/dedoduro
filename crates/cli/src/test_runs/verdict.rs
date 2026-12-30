@@ -725,6 +725,15 @@ mod tests {
     }
 
     #[test]
+    fn last_fail_word_of_a_filtered_go_output_decides_nothing() {
+        let output = fixture!("go-verbose-printing-passed");
+        let head: Vec<&str> = output.lines().take(6).collect();
+        assert_eq!(head.last(), Some(&"FAIL"));
+        let verdict = judged("go test -v . | head -6", Exit::Success, &head.join("\n"));
+        assert_eq!(verdict, None);
+    }
+
+    #[test]
     fn jest_pass_needs_every_line_of_its_closing_block() {
         let cases = [
             ("Test Suites: 2 passed", "Test Suites: 2 pending"),
