@@ -11,7 +11,7 @@ use folder::folder;
 use output::output;
 use redaction::without_substitutions;
 use runners::runs;
-use shell::{Stage, Word, file_name, read};
+use shell::{Word, file_name, read};
 
 const COMMAND_LIMIT: usize = 300;
 
@@ -48,7 +48,7 @@ pub enum Output {
 pub fn find(line: &str, extra: &[String]) -> Option<Found> {
     let lists = read(line)?;
     let mut steps = lists.iter().flat_map(|list| &list.steps);
-    if steps.any(|step| step.negated || step.stages.iter().any(imports_a_report)) {
+    if imports_a_report(line) || steps.any(|step| step.negated) {
         return None;
     }
     let runs = runs(&lists, extra);
@@ -72,11 +72,12 @@ pub fn find(line: &str, extra: &[String]) -> Option<Found> {
     })
 }
 
-fn imports_a_report(stage: &Stage) -> bool {
-    let tokens: Vec<&str> = match stage {
-        Stage::Simple { words, .. } => words.iter().map(|word| word.text.as_str()).collect(),
-        Stage::Compound { text, .. } => text.split_whitespace().collect(),
-    };
+fn imports_a_report(line: &str) -> bool {
+    let line = line.replace("\\\n", "").replace(['"', '\'', '\\'], "");
+    let tokens: Vec<&str> = line
+        .split(|c: char| c.is_whitespace() || ";()&|`$=<>{}".contains(c))
+        .filter(|token| !token.is_empty())
+        .collect();
     tokens.windows(3).any(|window| {
         file_name(window[0]) == "dedo" && window[1] == "test" && window[2] == "import"
     })
@@ -237,13 +238,70 @@ mod tests {
             "go test -list .",
             "jest --listTests",
             "vitest --watch",
-            "jest -w",
             "vitest watch",
             "vitest list",
             "echo x | cargo test",
             "true # cargo test",
             "# cargo test",
             "",
+        ]);
+    }
+
+    #[test]
+    fn options_that_run_nothing_or_hide_failures_are_not_runs() {
+        assert_no_run(&[
+            "make test -i",
+            "make test -n",
+            "make -k test",
+            "make test -ni",
+            "make test -q",
+            "make test -t",
+            "make test --ignore-errors",
+            "make test --keep-going",
+            "make check --dry-run",
+            "npm test --if-present",
+            "just test --dry-run",
+            "gradle test -m",
+            "./gradlew test --continue",
+            "go test -n",
+            "go test -c ./x",
+            "rspec --dry-run",
+            "pytest --setup-plan",
+            "pytest --setup-only",
+            "pytest --fixtures",
+            "pytest --markers",
+            "pytest -V",
+            "python -m pytest -V",
+            "mvn test -DskipTests",
+            "./mvnw test -DskipTests=true",
+            "mvn test -Dmaven.test.skip=true",
+            "mvn test -Dmaven.test.failure.ignore=true",
+            "ctest -N",
+            "ctest --show-only=json-v1",
+            "dotnet test --list-tests",
+            "dotnet test -t",
+            "phpunit --list-tests",
+            "jest --showConfig",
+            "jest --clearCache",
+            "jest --watchAll",
+            "jest --init",
+            "vitest --watch=true",
+            "vitest -w",
+            "vitest init",
+            "vitest bench",
+            "playwright test --ui",
+        ]);
+    }
+
+    #[test]
+    fn options_that_mean_something_else_for_a_runner_are_runs() {
+        assert_commands(&[
+            ("npm test -w web", "npm test -w web"),
+            ("jest -w 4", "jest -w 4"),
+            ("pytest -n 4 -k x -q -m slow", "pytest -n 4 -k x -q -m slow"),
+            ("go test -count=1 -v ./...", "go test -count=1 -v ./..."),
+            ("make test -j4 -s", "make test -j4 -s"),
+            ("cargo test -q", "cargo test -q"),
         ]);
     }
 
@@ -433,6 +491,10 @@ mod tests {
             "pytest; env A=b dedo test import r.xml | cat",
             "cargo test; { dedo test import r.xml; }",
             "cargo test && (dedo test import r.xml)",
+            "x=$(dedo test import r.xml); cargo test",
+            "bash -c \"dedo test import r.xml\"; cargo test",
+            "echo `dedo test import r.xml`; cargo test",
+            "cargo test; dedo test \\\n import r.xml",
         ]);
         assert_eq!(found("cargo test && dedo status").tests, 1);
     }

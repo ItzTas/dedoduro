@@ -82,25 +82,73 @@ fn is_test(words: &[Word], extra: &[Vec<Word>]) -> bool {
     };
     let name = program(first);
     let arguments: Vec<&str> = rest.iter().map(|word| word.text.as_str()).collect();
-    let never_runs = [
+    if runs_nothing(name, &arguments) {
+        return false;
+    }
+    is_runner(name, &arguments) || extra.iter().any(|entry| starts_as(name, &arguments, entry))
+}
+
+fn runs_nothing(name: &str, arguments: &[&str]) -> bool {
+    let everywhere = [
         "--help",
         "-h",
         "--version",
         "--no-run",
         "--list",
         "-list",
+        "--list-tests",
+        "--listTests",
         "--collect-only",
         "--co",
-        "--listTests",
+        "--dry-run",
+        "--if-present",
+        "--show-only",
+        "--setup-plan",
+        "--setup-only",
+        "--fixtures",
+        "--markers",
+        "--showConfig",
+        "--clearCache",
+        "--init",
         "--watch",
-        "-w",
+        "--watchAll",
+        "--ui",
     ];
-    if arguments.iter().any(|word| never_runs.contains(word))
-        || (name == "vitest" && matches!(arguments.first(), Some(&("watch" | "list"))))
-    {
-        return false;
+    let runner = match (name, arguments) {
+        ("python" | "python3", ["-m", "pytest", ..]) => "pytest",
+        _ => name,
+    };
+    let own: &[&str] = match runner {
+        "make" => &["--ignore-errors", "--keep-going"],
+        "go" => &["-c", "-n"],
+        "ctest" => &["-N"],
+        "gradle" | "gradlew" => &["-m", "--continue"],
+        "dotnet" => &["-t"],
+        "pytest" => &["-V"],
+        "vitest" => &["-w"],
+        "mvn" | "mvnw" => &[
+            "-DskipTests",
+            "-Dmaven.test.skip",
+            "-Dmaven.test.failure.ignore",
+        ],
+        _ => &[],
+    };
+    let subcommand = arguments.first();
+    if runner == "vitest" && matches!(subcommand, Some(&("watch" | "list" | "init" | "bench"))) {
+        return true;
     }
-    is_runner(name, &arguments) || extra.iter().any(|entry| starts_as(name, &arguments, entry))
+    arguments.iter().any(|argument| {
+        let option = argument.split_once('=').map_or(*argument, |(name, _)| name);
+        everywhere.contains(&option)
+            || own.contains(&option)
+            || (runner == "make" && groups_a_make_flag(option))
+    })
+}
+
+fn groups_a_make_flag(option: &str) -> bool {
+    option
+        .strip_prefix('-')
+        .is_some_and(|flags| !flags.starts_with('-') && flags.contains(['n', 'i', 'k', 'q', 't']))
 }
 
 fn is_runner(name: &str, arguments: &[&str]) -> bool {
