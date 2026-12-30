@@ -18,7 +18,7 @@ pub(super) struct Step {
 pub(super) enum Stage {
     Simple {
         words: Vec<Word>,
-        assigned: Vec<String>,
+        assigned: Vec<Word>,
         touches_files: bool,
         hides_stdout: bool,
         hides_stderr: bool,
@@ -89,16 +89,11 @@ fn stage(command: &ast::Command) -> Stage {
     });
     let words = simple.word_or_name.iter().chain(arguments);
     let assigned = prefix.clone().filter_map(|item| match item {
-        CommandPrefixOrSuffixItem::AssignmentWord(_, word) => Some(unquoted(&word.value)),
+        CommandPrefixOrSuffixItem::AssignmentWord(_, word) => Some(parsed(word)),
         _ => None,
     });
     Stage::Simple {
-        words: words
-            .map(|word| Word {
-                raw: word.value.clone(),
-                text: unquoted(&word.value),
-            })
-            .collect(),
+        words: words.map(parsed).collect(),
         assigned: assigned.collect(),
         touches_files: prefix.clone().chain(suffix.clone()).any(opens_a_file),
         hides_stdout: prefix
@@ -106,6 +101,13 @@ fn stage(command: &ast::Command) -> Stage {
             .chain(suffix.clone())
             .any(|item| sends_away(item, 1)),
         hides_stderr: prefix.chain(suffix).any(|item| sends_away(item, 2)),
+    }
+}
+
+fn parsed(word: &ast::Word) -> Word {
+    Word {
+        raw: word.value.clone(),
+        text: unquoted(&word.value),
     }
 }
 

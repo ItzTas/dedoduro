@@ -1,6 +1,6 @@
 use super::Folder;
 use super::runners::Run;
-use super::shell::{List, Stage, Step, Word, builtin_words, mentions};
+use super::shell::{List, Stage, Word, builtin_words, mentions, program};
 use brush_parser::word::{TildeExpr, WordPiece};
 use brush_parser::{ParserOptions, unquote_str};
 
@@ -9,7 +9,8 @@ pub(super) fn folder(lists: &[List], runs: &[Run]) -> Folder {
         return Folder::Unknown;
     };
     if runs.iter().any(|run| {
-        points_elsewhere(run.words) || assigns_elsewhere(&lists[run.list].steps[run.step])
+        points_elsewhere(run.words)
+            || takes_folders_from_variables(run.words) && is_moved(run, lists)
     }) {
         return Folder::Unknown;
     }
@@ -101,7 +102,7 @@ fn points_elsewhere(words: &[Word]) -> bool {
             }
             continue;
         }
-        if names_another_folder(&word.text) {
+        if is_elsewhere(&word.text) {
             return true;
         }
         let target = if value.is_some() || option.starts_with("-C") && option != "-C" {
@@ -117,43 +118,58 @@ fn points_elsewhere(words: &[Word]) -> bool {
     false
 }
 
-fn assigns_elsewhere(step: &Step) -> bool {
-    step.stages.first().is_some_and(|stage| {
-        let Stage::Simple {
-            words, assigned, ..
-        } = stage
-        else {
-            return false;
-        };
-        let dropped = words
-            .iter()
-            .filter(|word| word.is_assignment())
-            .map(|word| &word.text);
-        assigned
-            .iter()
-            .chain(dropped)
-            .any(|text| names_another_folder(text))
-    })
+fn takes_folders_from_variables(words: &[Word]) -> bool {
+    words
+        .first()
+        .is_some_and(|word| matches!(program(word), "make" | "just"))
 }
 
-fn names_another_folder(text: &str) -> bool {
-    let values = text
-        .match_indices('=')
-        .map(|(at, sign)| &text[at + sign.len()..]);
-    std::iter::once(text)
-        .chain(values)
-        .chain(glued_to_a_short_option(text))
-        .any(|path| leaves_the_folder(path.trim_start()))
+fn is_moved(run: &Run, lists: &[List]) -> bool {
+    let stage = lists[run.list].steps[run.step].stages.first();
+    let Some(Stage::Simple {
+        words, assigned, ..
+    }) = stage
+    else {
+        return true;
+    };
+    let mut assignments = assigned
+        .iter()
+        .chain(words.iter().filter(|word| word.is_assignment()));
+    run.words
+        .iter()
+        .any(|word| names_a_folder_option(&word.text))
+        || assignments.any(|word| expands(&word.raw) || is_elsewhere(&word.text))
 }
 
-fn glued_to_a_short_option(text: &str) -> Option<&str> {
-    let mut flags = text.strip_prefix('-')?.chars();
-    flags.next().filter(|flag| *flag != '-')?;
-    Some(flags.as_str())
+fn names_a_folder_option(text: &str) -> bool {
+    let long = [
+        "--directory",
+        "--file",
+        "--makefile",
+        "--justfile",
+        "--working-directory",
+    ];
+    let option = text.split_once('=').map_or(text, |(option, _)| option);
+    long.contains(&option)
+        || text
+            .strip_prefix('-')
+            .is_some_and(|flags| !flags.starts_with('-') && flags.contains(['C', 'f']))
 }
 
-fn leaves_the_folder(path: &str) -> bool {
-    path.starts_with(['/', '~']) || path.split('/').any(|part| part == "..")
+fn is_elsewhere(text: &str) -> bool {
+    let climbs = text
+        .split('/')
+        .any(|part| part.ends_with("..") && !part.ends_with("..."));
+    let value = text.split_once('=').map(|(_, value)| value);
+    let glued = text
+        .strip_prefix('-')
+        .filter(|flags| !flags.starts_with('-'))
+        .and_then(|flags| flags.get(1..));
+    climbs
+        || [Some(text), value, glued]
+            .into_iter()
+            .flatten()
+            .any(|path| path.starts_with(['/', '~']))
 }
 
 fn expands(raw: &str) -> bool {

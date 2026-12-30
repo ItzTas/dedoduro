@@ -529,32 +529,57 @@ mod tests {
     }
 
     #[test]
-    fn path_glued_to_an_option_or_assigned_gives_an_unknown_folder() {
+    fn word_that_may_point_elsewhere_gives_an_unknown_folder() {
         let unknown = [
             "make test -C../app",
             "make test -C/srv/app",
+            "make test -sC../app",
+            "make test -wC/srv/app",
+            "make test -C sub",
+            "make test -Csub",
+            "make test -f other.mk",
+            "make test --directory=sub",
+            "make test --file sub/Makefile",
+            "make test --makefile=other.mk",
+            "just test --justfile other",
+            "just test --working-directory sub",
             "mvn test -f../x",
             "gradle test -p../app",
             "phpunit -c../other/phpunit.xml",
             "pytest -c../other/pytest.ini",
+            "pytest -c~/pytest.ini",
+            "pytest tests/..",
             "go test -C../x ./...",
             "make test DIR=../other",
             "make test DIR=/srv/other",
+            "make test DIR=~/other",
+            "make test DIR=$HOME/other",
             "make test \"DIR=../other\"",
             "DIR=../other make test",
+            "DIR=\"$HOME/other\" make test",
             "env DIR=../other make test",
+            "DIR=$OTHER just test",
         ];
         for line in unknown {
             assert_eq!(found(line).folder, Folder::Unknown, "{line:?}");
         }
-        for line in [
+        let unchanged = [
             "make test -j4",
-            "pytest -q",
-            "go test -run=TestX",
             "make test V=1",
-        ] {
+            "make test FILTER=a/b",
+            "pytest -q",
+            "go test -run=TestX ./...",
+            "CARGO_TARGET_DIR=/tmp/t cargo test",
+            "TMPDIR=/tmp/x cargo test",
+            "GOCACHE=/tmp/x go test ./...",
+            "PATH=\"/usr/local/bin:$PATH\" cargo test",
+            "HOME=/tmp/h pytest",
+            "env DIR=../other pytest",
+        ];
+        for line in unchanged {
             assert_eq!(found(line).folder, Folder::Unchanged, "{line:?}");
         }
+        assert_eq!(find("make -C sub test", &[]), None);
     }
 
     #[test]
