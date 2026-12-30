@@ -1,12 +1,15 @@
 mod certainty;
 mod folder;
 mod output;
+mod redaction;
 mod runners;
 mod shell;
 
+use brush_parser::unquote_str;
 use certainty::certainty;
 use folder::folder;
 use output::output;
+use redaction::without_substitutions;
 use runners::runs;
 use shell::{Stage, Word, file_name, read};
 
@@ -63,7 +66,9 @@ pub fn find(line: &str, extra: &[String]) -> Option<Found> {
             .map(|run| output(&lists[run.list].steps[run.step].stages[1..]))
             .max()?,
         tests: runs.len(),
-        arguments: words().map(|word| word.text.clone()).collect(),
+        arguments: words()
+            .map(|word| unquote_str(&without_substitutions(&word.raw)))
+            .collect(),
     })
 }
 
@@ -78,8 +83,11 @@ fn imports_a_report(stage: &Stage) -> bool {
 }
 
 fn written(words: &[Word]) -> String {
-    let raw: Vec<&str> = words.iter().map(|word| word.raw.as_str()).collect();
-    raw.join(" ")
+    let shown: Vec<String> = words
+        .iter()
+        .map(|word| without_substitutions(&word.raw))
+        .collect();
+    shown.join(" ")
 }
 
 fn cut(command: String) -> String {
@@ -253,7 +261,22 @@ mod tests {
             ("make test TOKEN=abc", "make test"),
             ("export TOKEN=abc && cargo test", "cargo test"),
             ("TOKEN=abc; cargo test", "cargo test"),
+            ("make test \"TOKEN=abc\"", "make test"),
+            ("make test 'DB_URL=postgres://u:p@h/d'", "make test"),
+            ("make test TOKEN:=abc", "make test"),
+            ("make test TOKEN::=abc", "make test"),
+            ("make test TOKEN?=abc", "make test"),
+            ("make test TOKEN+=abc", "make test"),
+            ("make test $'TOKEN=abc'", "make test"),
+            (
+                "pytest --cov=src -k 'a == b'",
+                "pytest --cov=src -k 'a == b'",
+            ),
         ]);
+        assert_eq!(
+            found("make test 'DB_URL=postgres://u:p@h/d'").arguments,
+            ["make", "test"]
+        );
         assert_eq!(
             found("TOKEN=abc make test KEY=def > out.txt").arguments,
             ["make", "test"]
@@ -264,8 +287,22 @@ mod tests {
     fn expansions_stay_unexpanded() {
         assert_commands(&[
             ("cargo test \"$NAME\"", "cargo test \"$NAME\""),
-            ("pytest $(ls tests) ${A:-b}", "pytest $(ls tests) ${A:-b}"),
+            ("pytest $(ls tests) ${A:-b}", "pytest $(…) ${A:-b}"),
+            ("pytest $(TOKEN=abc ./list.sh)", "pytest $(…)"),
+            ("pytest \"$(TOKEN=abc ./list.sh)\"", "pytest \"$(…)\""),
+            ("pytest `TOKEN=abc ./list.sh`", "pytest $(…)"),
+            ("pytest \"`TOKEN=abc ./list.sh`\"", "pytest \"$(…)\""),
+            ("pytest é$(TOKEN=abc x)/é$(y)z", "pytest é$(…)/é$(…)z"),
+            ("pytest \"é $(TOKEN=abc x) é\"", "pytest \"é $(…) é\""),
+            ("pytest ${A:-$(TOKEN=abc x)}", "pytest $(…)"),
+            ("pytest $(($(TOKEN=abc x) + 1))", "pytest $(…)"),
+            ("cargo test $((1+1))", "cargo test $((1+1))"),
+            ("pytest '$(literal)'", "pytest '$(literal)'"),
         ]);
+        assert_eq!(
+            found("pytest \"$(TOKEN=abc ./list.sh)\"").arguments,
+            ["pytest", "$(…)"]
+        );
     }
 
     #[test]

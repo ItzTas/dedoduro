@@ -83,12 +83,37 @@ fn stage(command: &ast::Command) -> Stage {
         .chain(arguments)
         .map(|word| Word {
             raw: word.value.clone(),
-            text: unquote_str(&word.value),
+            text: unquoted(&word.value),
         });
     Stage::Simple {
-        words: words.collect(),
+        words: words
+            .enumerate()
+            .filter(|(index, word)| *index == 0 || !is_assignment(&word.text))
+            .map(|(_, word)| word)
+            .collect(),
         hides_output: prefix.chain(suffix).any(redirects_stdout_to_a_file),
     }
+}
+
+fn unquoted(raw: &str) -> String {
+    let dollar_quoted = raw.starts_with("$'") || raw.starts_with("$\"");
+    unquote_str(
+        raw.strip_prefix('$')
+            .filter(|_| dollar_quoted)
+            .unwrap_or(raw),
+    )
+}
+
+fn is_assignment(text: &str) -> bool {
+    let Some((target, _)) = text.split_once('=') else {
+        return false;
+    };
+    let name = ["::", ":", "+", "?"]
+        .iter()
+        .find_map(|operator| target.strip_suffix(operator))
+        .unwrap_or(target);
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn redirects_stdout_to_a_file(item: &CommandPrefixOrSuffixItem) -> bool {
