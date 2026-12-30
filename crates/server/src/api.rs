@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
+const ADD_BODY_LIMIT: usize = 5 * 1024 * 1024;
 const SYNC_BODY_LIMIT: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
@@ -65,7 +66,10 @@ struct ReportParams {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/v1/add", post(add))
+        .route(
+            "/api/v1/add",
+            post(add).layer(DefaultBodyLimit::max(ADD_BODY_LIMIT)),
+        )
         .route("/api/v1/edit", post(edit))
         .route("/api/v1/get", post(fetch))
         .route("/api/v1/history", post(history))

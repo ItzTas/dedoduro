@@ -68,6 +68,13 @@ pub enum Listing {
     Report(String),
 }
 
+fn only_for_test_runs(field: &str, params: &AddParams) -> Result<(), Fault> {
+    if params.kind == "test_run" {
+        return Ok(());
+    }
+    Err(CoreError::InvalidArgument(format!("{field} is only for kind test_run")).into())
+}
+
 #[derive(Debug, Serialize)]
 pub struct Linked {
     pub linked: bool,
@@ -216,27 +223,31 @@ impl Ops {
     pub async fn add(
         &self,
         ctx: &CallContext,
-        params: AddParams,
+        mut params: AddParams,
         storage: Option<&Storage>,
     ) -> Result<Written, Fault> {
-        let Some(upload) = params.junit else {
-            return Ok(self.store.add(ctx, params.record()).await?);
-        };
-        self.add_imported_run(ctx, params, upload, storage).await
+        match (params.junit, params.junit_xml.take()) {
+            (None, None) => Ok(self.store.add(ctx, params.record()).await?),
+            (Some(upload), None) => self.add_uploaded_run(ctx, params, upload, storage).await,
+            (None, Some(xml)) => {
+                only_for_test_runs("junit_xml", &params)?;
+                self.add_run(ctx, params, &xml).await
+            }
+            (Some(_), Some(_)) => Err(CoreError::InvalidArgument(
+                "send junit or junit_xml, not both".to_string(),
+            )
+            .into()),
+        }
     }
 
-    async fn add_imported_run(
+    async fn add_uploaded_run(
         &self,
         ctx: &CallContext,
-        mut params: AddParams,
+        params: AddParams,
         upload: UploadId,
         storage: Option<&Storage>,
     ) -> Result<Written, Fault> {
-        if params.kind != "test_run" {
-            return Err(
-                CoreError::InvalidArgument("junit is only for kind test_run".to_string()).into(),
-            );
-        }
+        only_for_test_runs("junit", &params)?;
         let storage = storage.ok_or(CoreError::StorageOff)?;
         let file = self.store.finished_upload(upload).await?;
         let bytes = read_head(storage, &file.key(), MAX_FILE_BYTES as usize)
@@ -245,7 +256,23 @@ impl Ops {
         let xml = String::from_utf8(bytes).map_err(|_| {
             CoreError::InvalidArgument("the JUnit report is not UTF-8 text".to_string())
         })?;
-        let imported = junit::import(&xml, (self.clock)())
+        let written = self.add_run(ctx, params, &xml).await?;
+        let change = LinkChange::Add {
+            from: file.record,
+            to: written.id,
+            kind: "attached_to".to_string(),
+        };
+        self.store.link(ctx, change).await?;
+        Ok(written)
+    }
+
+    async fn add_run(
+        &self,
+        ctx: &CallContext,
+        mut params: AddParams,
+        xml: &str,
+    ) -> Result<Written, Fault> {
+        let imported = junit::import(xml, (self.clock)())
             .map_err(|error| CoreError::InvalidArgument(error.to_string()))?;
         let mut data = serde_json::to_value(imported)
             .map_err(|error| sea_orm::DbErr::Json(error.to_string()))?;
@@ -265,14 +292,7 @@ impl Ops {
         let mut record = params.record();
         record.data = data;
         record.status.get_or_insert_with(|| "finished".to_string());
-        let written = self.store.add(ctx, record).await?;
-        let change = LinkChange::Add {
-            from: file.record,
-            to: written.id,
-            kind: "attached_to".to_string(),
-        };
-        self.store.link(ctx, change).await?;
-        Ok(written)
+        Ok(self.store.add(ctx, record).await?)
     }
 
     pub async fn edit(&self, ctx: &CallContext, params: EditParams) -> Result<Written, Fault> {

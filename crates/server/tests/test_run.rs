@@ -1,5 +1,5 @@
 use dedodurod::storage::Storage;
-use dedodurod_test_support::{Answer, PUBLIC_URL, TestServer, server_with_storage};
+use dedodurod_test_support::{Answer, PUBLIC_URL, TestServer, server, server_with_storage};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -224,4 +224,126 @@ async fn imported_xml_attachment_is_redacted() {
     assert_eq!(download.status, 200, "{}", download.body);
     assert!(download.body.contains("[REDACTED:github-pat]"));
     assert!(!download.body.contains(PAT));
+}
+
+const INLINE_FAILURE: &str = r#"<testsuite name="s" timestamp="2026-12-14T09:30:00Z" time="1"><testcase classname="a" name="leaks"><failure message="token @PAT@ rejected"/></testcase></testsuite>"#;
+
+async fn plain_harness() -> Option<Harness> {
+    let server = server().await?;
+    let token = server.token("laptop").await;
+    Some(Harness {
+        server,
+        bearer: format!("Bearer {}", token.expose()),
+    })
+}
+
+fn inline_request(xml: &str) -> Value {
+    json!({"kind": "test_run", "project": "none", "title": "nextest on local", "junit_xml": xml, "data": {"command": "cargo nextest run"}})
+}
+
+impl Harness {
+    async fn added(&self, request: Value) -> Value {
+        let answer = self.post("/api/v1/add", request).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        self.record(json_of(&answer)["id"].as_str().unwrap()).await
+    }
+}
+
+#[tokio::test]
+async fn add_reads_an_inline_junit_report() {
+    let Some(harness) = plain_harness().await else {
+        return;
+    };
+
+    let run = harness.added(inline_request(NEXTEST)).await;
+
+    let version = &run["version"];
+    assert_eq!(version["status"], "finished");
+    assert_eq!(version["data"]["mode"], "automated");
+    assert_eq!(version["data"]["result"], "failed");
+    assert_eq!(
+        version["data"]["counts"],
+        json!({"passed": 3, "failed": 1, "skipped": 1})
+    );
+    assert_eq!(version["data"]["command"], "cargo nextest run");
+    assert_eq!(
+        version["data"]["cases"][0]["name"],
+        "orchard-core::harvest::weighs_baskets"
+    );
+    assert_eq!(run["links_in"], json!([]));
+    let files = harness
+        .post("/api/v1/list", json!({"project": "none", "kind": "file"}))
+        .await;
+    assert_eq!(json_of(&files)["items"], json!([]), "{}", files.body);
+}
+
+#[tokio::test]
+async fn inline_junit_is_only_for_test_runs() {
+    let Some(harness) = plain_harness().await else {
+        return;
+    };
+
+    let refused = harness
+        .post(
+            "/api/v1/add",
+            json!({"kind": "note", "project": "none", "body": "x", "junit_xml": NEXTEST}),
+        )
+        .await;
+
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(
+        refused.body.contains("junit_xml is only for kind test_run"),
+        "{}",
+        refused.body
+    );
+}
+
+#[tokio::test]
+async fn inline_junit_and_upload_together_are_refused() {
+    let Some(harness) = harness().await else {
+        return;
+    };
+    let (requested, _) = harness.uploaded(NEXTEST).await;
+    let mut request = run_request(&requested["upload"], json!({}));
+    request["junit_xml"] = json!(NEXTEST);
+
+    let refused = harness.post("/api/v1/add", request).await;
+
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(
+        refused.body.contains("send junit or junit_xml, not both"),
+        "{}",
+        refused.body
+    );
+}
+
+#[tokio::test]
+async fn inline_junit_of_three_mebibytes_is_accepted() {
+    let Some(harness) = plain_harness().await else {
+        return;
+    };
+    let filler = "x".repeat(3 * 1024 * 1024);
+    let xml = format!(
+        r#"<testsuite name="s"><testcase classname="a" name="loud"><system-out>{filler}</system-out></testcase></testsuite>"#
+    );
+
+    let run = harness.added(inline_request(&xml)).await;
+
+    assert_eq!(run["version"]["data"]["counts"]["passed"], 1);
+}
+
+#[tokio::test]
+async fn secret_in_an_inline_junit_message_is_redacted() {
+    let Some(harness) = plain_harness().await else {
+        return;
+    };
+
+    let run = harness
+        .added(inline_request(&INLINE_FAILURE.replace("@PAT@", PAT)))
+        .await;
+
+    let message = run["version"]["data"]["cases"][0]["message"]
+        .as_str()
+        .unwrap();
+    assert!(message.contains("[REDACTED:github-pat]"), "{message}");
 }

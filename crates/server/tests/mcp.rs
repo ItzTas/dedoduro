@@ -209,6 +209,19 @@ async fn lists_thirteen_tools() {
 }
 
 #[tokio::test]
+async fn inline_junit_is_not_in_the_tool_schema() {
+    let Some(server) = server().await else { return };
+    let client = client(&server).await;
+
+    let tools = client.list_all_tools().await.unwrap();
+
+    let add = tools.iter().find(|tool| tool.name == "add").unwrap();
+    let properties = add.input_schema["properties"].as_object().unwrap();
+    assert!(properties.contains_key("junit"));
+    assert!(!properties.contains_key("junit_xml"), "{properties:?}");
+}
+
+#[tokio::test]
 async fn tool_list_is_under_budget() {
     let Some(server) = server().await else { return };
     let client = client(&server).await;

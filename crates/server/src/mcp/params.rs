@@ -73,6 +73,8 @@ pub struct AddParams {
     pub distinct: bool,
     #[schemars(with = "Option<String>")]
     pub junit: Option<UploadId>,
+    #[schemars(skip)]
+    pub junit_xml: Option<String>,
     #[serde(flatten)]
     #[schemars(skip)]
     pub hook: Hook,
