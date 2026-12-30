@@ -19,6 +19,7 @@ pub(super) enum Stage {
     Simple {
         words: Vec<Word>,
         assigned: Vec<String>,
+        touches_files: bool,
         hides_stdout: bool,
         hides_stderr: bool,
     },
@@ -98,6 +99,7 @@ fn stage(command: &ast::Command) -> Stage {
             })
             .collect(),
         assigned: assigned.collect(),
+        touches_files: prefix.clone().chain(suffix.clone()).any(opens_a_file),
         hides_stdout: prefix
             .clone()
             .chain(suffix.clone())
@@ -167,6 +169,23 @@ fn sends_away(item: &CommandPrefixOrSuffixItem, stream: i32) -> bool {
                 )
                 && !stays_in_the_output(target)
         }
+        _ => false,
+    }
+}
+
+fn opens_a_file(item: &CommandPrefixOrSuffixItem) -> bool {
+    let CommandPrefixOrSuffixItem::IoRedirect(redirect) = item else {
+        return false;
+    };
+    match redirect {
+        IoRedirect::OutputAndError(..) => true,
+        IoRedirect::File(_, _, target) => match target {
+            IoFileRedirectTarget::Fd(_) => false,
+            IoFileRedirectTarget::Duplicate(word) => {
+                !word.value.chars().all(|c| c.is_ascii_digit() || c == '-')
+            }
+            _ => true,
+        },
         _ => false,
     }
 }

@@ -92,7 +92,12 @@ fn sets_errexit<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
 }
 
 fn is_harmless(stage: &Stage) -> bool {
-    let Stage::Simple { words, .. } = stage else {
+    let Stage::Simple {
+        words,
+        touches_files: false,
+        ..
+    } = stage
+    else {
         return false;
     };
     let names = ["cd", "export", "set", "true", "echo"];
