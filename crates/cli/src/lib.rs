@@ -11,6 +11,7 @@ mod render;
 mod runbook;
 mod sync;
 mod terminal;
+pub mod test_runs;
 
 use args::{Cli, Command};
 use clap::Parser;
