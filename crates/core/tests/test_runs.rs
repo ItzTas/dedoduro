@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use dedoduro_core::clock::Clock;
+use dedoduro_core::error::CoreError;
 use dedoduro_core::ids::{RecordId, TokenId};
 use dedoduro_core::migration::migrate;
 use dedoduro_core::model::{Author, CallContext, NewRecord, ProjectArg, Reference, VersionPatch};
@@ -49,6 +50,19 @@ impl Fixture {
             .extend(extra.as_object().unwrap().clone());
         let record: NewRecord = serde_json::from_value(value).unwrap();
         self.store.add(&ctx(), record).await.unwrap().id
+    }
+
+    async fn hook_run(&self, title: &str, failing: &[&str]) -> RecordId {
+        self.tick(60);
+        let cases: Vec<Value> = failing
+            .iter()
+            .map(|name| json!({"name": name, "result": "failed"}))
+            .collect();
+        self.run_with(
+            json!({"mode": "automated", "command": "cargo test", "recorded_by": "hook", "cases": cases}),
+            json!({"title": title, "status": "finished"}),
+        )
+        .await
     }
 
     async fn document(&self, title: &str) -> RecordId {
@@ -504,5 +518,66 @@ async fn report_lists_runs_of_period() {
     assert!(
         text.contains("\n## Test runs\n- 2026-12-18 10:02: nextest: passed (2 passed)\n"),
         "{text}"
+    );
+}
+
+#[tokio::test]
+async fn hook_runs_do_not_count_as_flaky() {
+    let Some(fx) = fixture().await else { return };
+    fx.hook_run("cargo test", &["sometimes"]).await;
+    fx.hook_run("cargo test", &[]).await;
+    fx.hook_run("cargo test", &[]).await;
+
+    let marked = test_runs::flaky(fx._db.connection(), fx.project, fx.now())
+        .await
+        .unwrap();
+    fx.finished_run("make test", &["sometimes"], &[]).await;
+    fx.finished_run("make test", &[], &["sometimes"]).await;
+    fx.finished_run("make test", &[], &["sometimes"]).await;
+    let unmarked = test_runs::flaky(fx._db.connection(), fx.project, fx.now())
+        .await
+        .unwrap();
+
+    assert!(marked.is_empty(), "{marked:?}");
+    assert_eq!(
+        unmarked,
+        vec![Flaky {
+            case: "sometimes".to_string(),
+            failed: 1,
+            runs: 3
+        }]
+    );
+}
+
+#[tokio::test]
+async fn latest_run_includes_hook_runs() {
+    let Some(fx) = fixture().await else { return };
+    fx.finished_run("cargo test", &["a"], &[]).await;
+    let last = fx.hook_run("cargo test", &[]).await;
+
+    let latest = test_runs::latest(fx._db.connection(), fx.project)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(latest.id, last);
+}
+
+#[tokio::test]
+async fn recorded_by_accepts_only_hook() {
+    let Some(fx) = fixture().await else { return };
+    let marked = fx.hook_run("cargo test", &[]).await;
+    let record: NewRecord = serde_json::from_value(json!({
+        "kind": "test_run", "project": fx.project.to_string(), "title": "nextest",
+        "data": {"mode": "automated", "recorded_by": "agent"}
+    }))
+    .unwrap();
+
+    let refused = fx.store.add(&ctx(), record).await;
+
+    assert_eq!(fx.data(marked).await["recorded_by"], "hook");
+    assert!(
+        matches!(refused, Err(CoreError::InvalidData(_))),
+        "{refused:?}"
     );
 }

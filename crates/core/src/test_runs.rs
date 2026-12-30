@@ -211,6 +211,7 @@ pub async fn flaky<C: ConnectionTrait>(
          JOIN records r ON r.id = c.record_id
          JOIN record_versions v ON v.id = r.current_version_id
          WHERE c.project = $1 AND c.kind = 'test_run' AND c.category = 'done'::status_category
+           AND v.data->>'recorded_by' IS NULL
            AND (v.data->>'started_at')::timestamptz <= $2",
         vec![Uuid::from(project).into(), now.into()],
     ))

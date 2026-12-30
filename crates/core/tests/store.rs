@@ -2079,3 +2079,61 @@ async fn a_comment_has_one_target() {
     let view = store.get(second).await.unwrap();
     assert!(view.comments.is_empty());
 }
+
+async fn started_session(store: &Store) -> RecordId {
+    let mut outside = ctx();
+    outside.author.session = None;
+    let project = store
+        .add(
+            &outside,
+            record(json!({"kind": "project", "project": "none", "title": "alpha"})),
+        )
+        .await
+        .unwrap()
+        .id;
+    store
+        .start_session(&ctx(), "session-1", project)
+        .await
+        .unwrap();
+    project
+}
+
+#[tokio::test]
+async fn hook_runs_do_not_ask_for_a_handoff() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let project = started_session(&store).await;
+    let run = |data: Value| json!({"kind": "test_run", "project": project.to_string(), "title": "nextest", "data": data});
+
+    add(
+        &store,
+        run(json!({"mode": "automated", "recorded_by": "hook"})),
+    )
+    .await;
+    let after_hook = store.needs_handoff("session-1").await.unwrap();
+    add(
+        &store,
+        json!({"kind": "log", "project": project.to_string(), "body": "moved on"}),
+    )
+    .await;
+    let after_log = store.needs_handoff("session-1").await.unwrap();
+
+    assert!(!after_hook);
+    assert!(after_log);
+}
+
+#[tokio::test]
+async fn a_manual_test_run_asks_for_a_handoff() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let project = started_session(&store).await;
+    add(
+        &store,
+        json!({"kind": "test_run", "project": project.to_string(), "title": "by hand", "data": {"mode": "manual"}}),
+    )
+    .await;
+
+    assert!(store.needs_handoff("session-1").await.unwrap());
+}

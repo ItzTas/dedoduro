@@ -131,9 +131,11 @@ impl Store {
         let row = self
             .db
             .query_one_raw(sql(
-                "SELECT count(*) FROM records
-                 WHERE author->>'session' = $1 AND id <> $2
-                   AND ($3::timestamptz IS NULL OR created_at > $3)",
+                "SELECT count(*) FROM records r
+                 WHERE r.author->>'session' = $1 AND r.id <> $2
+                   AND ($3::timestamptz IS NULL OR r.created_at > $3)
+                   AND NOT EXISTS (SELECT 1 FROM record_versions run WHERE run.id = r.current_version_id
+                       AND r.kind = 'test_run' AND run.data->>'recorded_by' = 'hook')",
                 vec![session.into(), Uuid::from(id).into(), written.into()],
             ))
             .await?;

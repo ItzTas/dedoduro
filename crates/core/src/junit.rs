@@ -122,6 +122,7 @@ pub fn import(xml: &str, now: OffsetDateTime) -> Result<TestRunData, JunitError>
         .ok_or_else(|| JunitError::Malformed("a duration is out of range".to_string()))?;
     Ok(TestRunData {
         mode: Mode::Automated,
+        recorded_by: None,
         result: Some(result),
         command: None,
         environment: None,

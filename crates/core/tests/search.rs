@@ -442,3 +442,64 @@ async fn filtered_matches_beyond_the_first_fifty_are_found() {
     wanted.sort();
     assert_eq!(found, wanted);
 }
+
+async fn test_run(store: &Store, title: &str, data: Value) -> RecordId {
+    add(
+        store,
+        json!({"kind": "test_run", "project": "none", "title": title, "data": data}),
+    )
+    .await
+}
+
+fn hook_data() -> Value {
+    json!({"mode": "automated", "recorded_by": "hook"})
+}
+
+#[tokio::test]
+async fn search_leaves_hook_runs_out_unless_asked() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let manual = test_run(&store, "quince suite", json!({"mode": "manual"})).await;
+    let hooked = test_run(&store, "quince suite", hook_data()).await;
+    add(
+        &store,
+        json!({"kind": "comment", "project": "none", "body": "medlar", "links": [{"kind": "comments_on", "to": hooked.to_string()}]}),
+    )
+    .await;
+    let only_runs = |text: &str| SearchQuery {
+        kind: Some("test_run".to_string()),
+        ..query(text)
+    };
+
+    let default = search(&store, query("quince")).await;
+    let asked = search(&store, only_runs("quince")).await;
+    let by_comment = search(&store, query("medlar")).await;
+
+    assert_eq!(ids(&default), vec![manual]);
+    let mut found = ids(&asked);
+    found.sort();
+    let mut both = vec![manual, hooked];
+    both.sort();
+    assert_eq!(found, both);
+    assert!(by_comment.is_empty(), "{by_comment:?}");
+    assert_eq!(
+        ids(&search(&store, only_runs("medlar")).await),
+        vec![hooked]
+    );
+}
+
+#[tokio::test]
+async fn sixty_hook_runs_do_not_push_a_note_out_of_the_results() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let wanted = note(&store, "Feira", "o marmelo quince ficou para depois").await;
+    for _ in 0..60 {
+        test_run(&store, "quince quince quince", hook_data()).await;
+    }
+
+    let hits = search(&store, query("quince")).await;
+
+    assert_eq!(ids(&hits), vec![wanted]);
+}

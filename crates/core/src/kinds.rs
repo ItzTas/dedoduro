@@ -167,10 +167,18 @@ pub struct Case {
     pub refs: Vec<Reference>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Recorder {
+    Hook,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TestRunData {
     pub mode: Mode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_by: Option<Recorder>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<RunResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -252,7 +260,7 @@ fn builtin_fields(name: &str) -> Option<&'static str> {
         ),
         (
             "test_run",
-            "mode (automated or manual; required), result (passed, failed or partial; set when the run finishes), command, environment, started_at (RFC 3339 time; default now), finished_at (RFC 3339 time; set when the run finishes), counts ({passed, failed, skipped}; computed from cases when omitted), cases (list of {name, result: passed, failed or skipped, message, refs}; an automated run keeps only its failed cases)",
+            "mode (automated or manual; required), result (passed, failed or partial; set when the run finishes), command, environment, started_at (RFC 3339 time; default now), finished_at (RFC 3339 time; set when the run finishes), counts ({passed, failed, skipped}; computed from cases when omitted), cases (list of {name, result: passed, failed or skipped, message, refs}; an automated run keeps only its failed cases), recorded_by (hook; set by the plugin, never by an agent)",
         ),
         (
             "reminder",
