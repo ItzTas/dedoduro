@@ -154,14 +154,16 @@ claude --plugin-dir plugin
 ```
 
 The plugin adds the MCP server `dedoduro`, which authenticates with the token from `dedo login`.
-Six hooks call `dedo`. Before each dedoduro tool call, one adds the session id, folder and git
+Eight hooks call `dedo`. Before each dedoduro tool call, one adds the session id, folder and git
 remote, so the server knows which project and session wrote a record. At session start, one puts
 the project panel into the agent's context. Before each prompt, one adds the reminders meant for
 the agent (see Reminders). After the agent writes or edits a file, one marks the repository to be
-synced if the file is under `docs/superpowers/`. At stop, one sends the changed specs and plans
-(see Superpowers specs and plans) and asks for a handoff, once, if the session wrote records and
-left none. When the session ends, one closes its session record. A skill tells the agent when to
-write each kind of record.
+synced if the file is under `docs/superpowers/`. Two more run in the background after a Bash
+command, one when it succeeds and one when it fails, and record the run if the command ran tests
+(see Runs recorded by the plugin). At stop, one sends the changed specs and plans (see Superpowers
+specs and plans) and asks for a handoff, once, if the session wrote records and left none. When the
+session ends, one closes its session record. A skill tells the agent when to write each kind of
+record.
 
 A folder matches a project by its path or its git remote. Without a match, the agent writes to the
 personal diary only when it passes `project: none`.
@@ -390,6 +392,72 @@ pytest, vitest and Playwright reports are covered by tests.
 
 Over the HTTP API, `POST /api/v1/request_upload` answers JSON with `upload`, `url`, `expires_at`,
 `quota` and `text` (the same line the MCP tool answers).
+
+### Runs recorded by the plugin
+
+When Claude Code runs a test command with its Bash tool, the plugin records a `test_run` titled
+`<command> on local`. It does not need the `[storage]` section.
+
+These commands count as test runs: `cargo test`, `cargo nextest run`, `pytest`,
+`python -m pytest`, `python -m unittest`, `vitest`, `jest`, `playwright test`, `go test`,
+`deno test`, `node --test`, `npm`, `pnpm`, `yarn` or `bun` with `test` (or `run` and a script named
+`test` or `test:...`), `make test`, `make check`, `just test`, `mix test`, `rspec`, `phpunit`,
+`dotnet test`, `gradle test`, `mvn test` and `ctest`, also behind wrappers such as `timeout`, `env`,
+`npx` or `uv run`. Several test commands in one call make one run.
+
+The folder picks the project, by its path or git remote, as for any record. It is the folder the
+tests ran in, so `cd ../other && cargo test` counts for the other project.
+
+The plugin records a result only when it can tell what it was:
+
+- The exit code decides when it belongs to the test command.
+- When it doesn't, as in `cargo test | tail -20`, the plugin reads the summary in the output of
+  cargo, nextest, go, pytest, vitest, jest or Playwright. A visible failure counts as failed. A
+  pass needs the whole end of a passing run, so `| grep` can never show one.
+- A JUnit report written during the run gives the result, the counts and the failed cases. The
+  plugin looks at the path in the command (`--junitxml`, `--outputFile`, `--log-junit` and the
+  like), then at `junit.xml`, `test-results/junit.xml`, `reports/junit.xml` and
+  `target/nextest/*/junit.xml`, from the folder up to the repository's root. Reports over 4 MiB are
+  skipped. A report with no failures never turns a failed command into a passed run.
+
+Nothing is recorded for:
+
+- a command sent to the background, moved there by its timeout, or interrupted;
+- a command killed by a signal or a timeout, or that could not start, and a `pytest` exit code from
+  2 to 5;
+- a test command inside a script, a subshell, a loop, `bash -c`, `ssh` or a container;
+- options that run no test or hide failures, such as `--no-run`, `--help` or `make -k`;
+- a call that also runs `dedo test import`, which already records the run;
+- a folder the plugin cannot work out, as after `cd "$DIR"` or `cd ..`, or a test command with an
+  argument that points elsewhere (an absolute path, `~` or `..`);
+- a folder in no project, or in more than one;
+- a run while the server cannot be reached. It is not sent later. `claude -p` also stops the hook if
+  it is still running when the session ends.
+
+The command's output is not sent. The plugin sends the test command without its variable
+assignments and redirections, with whatever follows an `=` replaced by `…`, cut at 300 characters.
+A value passed as a separate word, as in `--token abc`, is sent as typed. It also sends the result,
+the counts, the start and finish times, the session and subagent ids, the folder and the git
+remote. A JUnit report is sent whole, including any output the runner wrote into it, and the diary
+keeps its totals and failed cases, not the file.
+
+`search` finds these runs only with `kind: test_run` (`dedo search <text> --kind test_run`). The
+report sums them up in one line per title. They don't count towards flaky tests, because the code
+changes between them, and they don't make the plugin ask for a handoff. The project panel's last
+test run is the newest one, whoever recorded it.
+
+The defaults, in `~/.config/dedoduro/config.toml`:
+
+```toml
+[test_runs]
+record = true
+commands = []
+reports = []
+```
+
+`record = false` turns recording off. `commands` adds test commands, such as `["make e2e"]`, and
+`reports` adds report paths, such as `["out/e2e.xml"]`, looked for in the folder and in its parents
+up to the repository's root.
 
 ## Runbooks
 

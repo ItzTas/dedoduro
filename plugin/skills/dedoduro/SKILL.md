@@ -50,6 +50,12 @@ read a file with `get`, images come back as images and text files as their first
 Write a manual test procedure as a `document`. Record each run as a `test_run` that `executes` the
 document, with one case per step you checked and its result.
 
+The plugin records the test commands you run with Bash in the foreground by itself, so don't
+`add` or import those again. When you pipe the tests to another command, the run is recorded
+only if the output left over still shows the result, so run the test command on its own if the run
+matters. Find recorded runs with `search` and `kind: test_run`.
+
+Import the runs the plugin does not see, such as tests run in the background or inside a script.
 For an automated run, import its JUnit XML instead of typing the cases. From a terminal, use
 `dedo test import <report.xml>`. Through the tools, upload the report with `request_upload` (mime
 `application/xml`), then `add(kind: "test_run", junit: <upload id>)`. Fields you pass in `data`
