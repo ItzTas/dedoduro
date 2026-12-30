@@ -1622,3 +1622,49 @@ fn failure_printed_by_a_passing_test_is_no_failure_in_the_report() {
 
     assert_eq!(runs(&server, "alpha"), Vec::<Value>::new());
 }
+
+#[test]
+fn cd_that_failed_in_the_folder_already_entered_is_not_recorded() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+    let inside = sandbox.cwd.join("crates/cli");
+    fs::create_dir_all(&inside).unwrap();
+
+    for message in [
+        "bash: line 1: cd: crates/cli: No such file or directory",
+        "(eval):cd:1: no such file or directory: crates/cli",
+    ] {
+        silently_recorded(
+            &sandbox,
+            &failed(&inside, "cd crates/cli && cargo test", 1, message),
+        );
+    }
+
+    assert_eq!(runs(&server, "alpha"), Vec::<Value>::new());
+}
+
+#[test]
+fn test_run_in_the_folder_the_cd_already_entered_is_recorded() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+    let inside = sandbox.cwd.join("sub");
+    fs::create_dir_all(&inside).unwrap();
+
+    silently_recorded(
+        &sandbox,
+        &succeeded(&inside, "cd sub && cargo test", CARGO_PASSED),
+    );
+    silently_recorded(
+        &sandbox,
+        &failed(&inside, "cd sub && cargo test", 101, CARGO_FAILED),
+    );
+
+    let mut results: Vec<String> = runs(&server, "alpha")
+        .iter()
+        .map(|run| data_of(run)["result"].to_string())
+        .collect();
+    results.sort();
+    assert_eq!(results, ["\"failed\"", "\"passed\""]);
+}

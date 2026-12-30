@@ -51,9 +51,13 @@ pub fn record(call: &Call, context: &Context, timeout: Duration) -> anyhow::Resu
     if verdict::says_nothing(&found, call.exit) {
         return Ok(());
     }
-    let Some(folder) = folder_of(&found.folder, call.cwd, &context.dirs.home) else {
+    let Some(reading) = folder_of(&found.folder, call.cwd, &context.dirs.home) else {
         return Ok(());
     };
+    if reading.never_entered(call) {
+        return Ok(());
+    }
+    let folder = reading.folder;
     let finished = context.notify.clock.utc();
     let started = finished - call.duration;
     let report = folder
@@ -89,20 +93,40 @@ pub fn record(call: &Call, context: &Context, timeout: Duration) -> anyhow::Resu
     send(&connection, &first, fallback)
 }
 
-fn folder_of(folder: &Folder, cwd: &Path, home: &Path) -> Option<PathBuf> {
+struct Reading {
+    folder: PathBuf,
+    already_there: bool,
+}
+
+impl Reading {
+    fn entered(folder: PathBuf) -> Self {
+        Self {
+            folder,
+            already_there: false,
+        }
+    }
+
+    fn never_entered(&self, call: &Call) -> bool {
+        self.already_there
+            && matches!(call.exit, Exit::Failure(_))
+            && call.output.lines().any(|line| line.contains("cd:"))
+    }
+}
+
+fn folder_of(folder: &Folder, cwd: &Path, home: &Path) -> Option<Reading> {
     let path = match folder {
-        Folder::Unchanged => return Some(cwd.to_path_buf()),
+        Folder::Unchanged => return Some(Reading::entered(cwd.to_path_buf())),
         Folder::Unknown => return None,
         Folder::Literal(path) => path,
     };
     if path == "~" {
-        return existing(home.to_path_buf());
+        return existing(home.to_path_buf()).map(Reading::entered);
     }
     if let Some(rest) = path.strip_prefix("~/") {
-        return existing(home.join(rest));
+        return existing(home.join(rest)).map(Reading::entered);
     }
     if path.starts_with('/') {
-        return existing(PathBuf::from(path));
+        return existing(PathBuf::from(path)).map(Reading::entered);
     }
     relative(Path::new(path), cwd)
 }
@@ -112,7 +136,7 @@ fn existing(folder: PathBuf) -> Option<PathBuf> {
     folder.is_dir().then_some(folder)
 }
 
-fn relative(path: &Path, cwd: &Path) -> Option<PathBuf> {
+fn relative(path: &Path, cwd: &Path) -> Option<Reading> {
     let mut names: Vec<_> = path
         .components()
         .rev()
@@ -127,9 +151,13 @@ fn relative(path: &Path, cwd: &Path) -> Option<PathBuf> {
     match (entered, kept) {
         (Some(entered), Some(kept)) => {
             let same = entered.canonicalize().ok()? == kept.canonicalize().ok()?;
-            same.then_some(kept)
+            same.then(|| Reading::entered(kept))
         }
-        (entered, kept) => entered.or(kept),
+        (None, Some(kept)) => Some(Reading {
+            folder: kept,
+            already_there: true,
+        }),
+        (entered, None) => entered.map(Reading::entered),
     }
 }
 
