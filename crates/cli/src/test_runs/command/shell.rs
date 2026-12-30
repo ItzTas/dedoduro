@@ -18,6 +18,7 @@ pub(super) struct Step {
 pub(super) enum Stage {
     Simple {
         words: Vec<Word>,
+        assigned: Vec<String>,
         hides_stdout: bool,
         hides_stderr: bool,
     },
@@ -30,6 +31,7 @@ pub(super) enum Stage {
 pub(super) struct Word {
     pub(super) raw: String,
     pub(super) text: String,
+    pub(super) assigns: bool,
 }
 
 pub(super) fn read(line: &str) -> Option<Vec<List>> {
@@ -75,23 +77,27 @@ fn stage(command: &ast::Command) -> Stage {
     let prefix = simple.prefix.iter().flat_map(|prefix| &prefix.0);
     let suffix = simple.suffix.iter().flat_map(|suffix| &suffix.0);
     let arguments = suffix.clone().filter_map(|item| match item {
-        CommandPrefixOrSuffixItem::Word(word) => Some(word),
+        CommandPrefixOrSuffixItem::Word(word)
+        | CommandPrefixOrSuffixItem::AssignmentWord(_, word) => Some(word),
         _ => None,
     });
-    let words = simple
-        .word_or_name
-        .iter()
-        .chain(arguments)
-        .map(|word| Word {
-            raw: word.value.clone(),
-            text: unquoted(&word.value),
-        });
+    let words = simple.word_or_name.iter().chain(arguments).enumerate();
+    let assigned = prefix.clone().filter_map(|item| match item {
+        CommandPrefixOrSuffixItem::AssignmentWord(_, word) => Some(unquoted(&word.value)),
+        _ => None,
+    });
     Stage::Simple {
         words: words
-            .enumerate()
-            .filter(|(index, word)| *index == 0 || !is_assignment(&word.text))
-            .map(|(_, word)| word)
+            .map(|(index, word)| {
+                let text = unquoted(&word.value);
+                Word {
+                    raw: word.value.clone(),
+                    assigns: index > 0 && is_assignment(&text),
+                    text,
+                }
+            })
             .collect(),
+        assigned: assigned.collect(),
         hides_stdout: prefix
             .clone()
             .chain(suffix.clone())

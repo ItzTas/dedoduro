@@ -70,6 +70,7 @@ fn split(entry: &str) -> Vec<Word> {
     let words = entry.split_whitespace().map(|word| Word {
         raw: word.to_owned(),
         text: word.to_owned(),
+        assigns: false,
     });
     let mut words: Vec<Word> = words.collect();
     let kept = unwrapped(&words).map_or(0, <[Word]>::len);
@@ -85,7 +86,15 @@ fn is_test(words: &[Word], extra: &[Vec<Word>]) -> bool {
     if runs_nothing(name, &arguments) {
         return false;
     }
-    is_runner(name, &arguments) || extra.iter().any(|entry| starts_as(name, &arguments, entry))
+    let positional: Vec<&str> = rest
+        .iter()
+        .filter(|word| !word.assigns)
+        .map(|word| word.text.as_str())
+        .collect();
+    is_runner(name, &positional)
+        || extra
+            .iter()
+            .any(|entry| starts_as(name, &positional, entry))
 }
 
 fn runs_nothing(name: &str, arguments: &[&str]) -> bool {

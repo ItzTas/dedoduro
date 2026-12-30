@@ -1,6 +1,6 @@
 use super::Folder;
 use super::runners::Run;
-use super::shell::{List, Stage, Word, builtin_words, mentions};
+use super::shell::{List, Stage, Step, Word, builtin_words, mentions};
 use brush_parser::word::{TildeExpr, WordPiece};
 use brush_parser::{ParserOptions, unquote_str};
 
@@ -8,7 +8,9 @@ pub(super) fn folder(lists: &[List], runs: &[Run]) -> Folder {
     let (Some(first), Some(last)) = (runs.first(), runs.last()) else {
         return Folder::Unknown;
     };
-    if runs.iter().any(|run| points_elsewhere(run.words)) {
+    if runs.iter().any(|run| {
+        points_elsewhere(run.words) || assigns_elsewhere(&lists[run.list].steps[run.step])
+    }) {
         return Folder::Unknown;
     }
     let mut folder = Folder::Unchanged;
@@ -99,7 +101,7 @@ fn points_elsewhere(words: &[Word]) -> bool {
             }
             continue;
         }
-        if leaves_the_folder(&word.text) || value.is_some_and(leaves_the_folder) {
+        if names_another_folder(&word.text) {
             return true;
         }
         let target = if value.is_some() || option.starts_with("-C") && option != "-C" {
@@ -113,6 +115,41 @@ fn points_elsewhere(words: &[Word]) -> bool {
         }
     }
     false
+}
+
+fn assigns_elsewhere(step: &Step) -> bool {
+    step.stages.first().is_some_and(|stage| {
+        let Stage::Simple {
+            words, assigned, ..
+        } = stage
+        else {
+            return false;
+        };
+        let dropped = words
+            .iter()
+            .filter(|word| word.assigns)
+            .map(|word| &word.text);
+        assigned
+            .iter()
+            .chain(dropped)
+            .any(|text| names_another_folder(text))
+    })
+}
+
+fn names_another_folder(text: &str) -> bool {
+    let values = text
+        .match_indices('=')
+        .map(|(at, sign)| &text[at + sign.len()..]);
+    std::iter::once(text)
+        .chain(values)
+        .chain(glued_to_a_short_option(text))
+        .any(|path| leaves_the_folder(path.trim_start()))
+}
+
+fn glued_to_a_short_option(text: &str) -> Option<&str> {
+    let mut flags = text.strip_prefix('-')?.chars();
+    flags.next().filter(|flag| *flag != '-')?;
+    Some(flags.as_str())
 }
 
 fn leaves_the_folder(path: &str) -> bool {

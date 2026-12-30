@@ -55,7 +55,11 @@ pub fn find(line: &str, extra: &[String]) -> Option<Found> {
     if runs.is_empty() || runs.iter().any(|run| lists[run.list].background) {
         return None;
     }
-    let words = || runs.iter().flat_map(|run| run.words);
+    let words = || {
+        runs.iter()
+            .flat_map(|run| run.words)
+            .filter(|word| !word.assigns)
+    };
     let commands: Vec<String> = runs.iter().map(|run| written(run.words)).collect();
     Some(Found {
         command: cut(commands.join(" && ")),
@@ -86,6 +90,7 @@ fn imports_a_report(line: &str) -> bool {
 fn written(words: &[Word]) -> String {
     let shown: Vec<String> = words
         .iter()
+        .filter(|word| !word.assigns)
         .map(|word| without_substitutions(&word.raw))
         .collect();
     shown.join(" ")
@@ -463,6 +468,40 @@ mod tests {
         for line in unchanged {
             assert_eq!(found(line).folder, Folder::Unchanged, "{line:?}");
         }
+    }
+
+    #[test]
+    fn path_glued_to_an_option_or_assigned_gives_an_unknown_folder() {
+        let unknown = [
+            "make test -C../app",
+            "make test -C/srv/app",
+            "mvn test -f../x",
+            "gradle test -p../app",
+            "phpunit -c../other/phpunit.xml",
+            "pytest -c../other/pytest.ini",
+            "go test -C../x ./...",
+            "make test DIR=../other",
+            "make test DIR=/srv/other",
+            "make test \"DIR=../other\"",
+            "DIR=../other make test",
+            "env DIR=../other make test",
+        ];
+        for line in unknown {
+            assert_eq!(found(line).folder, Folder::Unknown, "{line:?}");
+        }
+        for line in [
+            "make test -j4",
+            "pytest -q",
+            "go test -run=TestX",
+            "make test V=1",
+        ] {
+            assert_eq!(found(line).folder, Folder::Unchanged, "{line:?}");
+        }
+        assert_eq!(found("make test DIR=../other").command, "make test");
+        assert_eq!(
+            found("make test \"DIR=../other\"").arguments,
+            ["make", "test"]
+        );
     }
 
     #[test]
