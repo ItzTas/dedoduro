@@ -295,6 +295,15 @@ mod tests {
             "vitest init",
             "vitest bench",
             "playwright test --ui",
+            "make test --just-print",
+            "make test --recon",
+            "make test --touch",
+            "make test --question",
+            "mvn test -fn",
+            "mvn test --fail-never",
+            "mvn test -fae",
+            "mvn test --fail-at-end",
+            "pytest --collectonly",
         ]);
     }
 

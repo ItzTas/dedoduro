@@ -128,17 +128,28 @@ fn runs_nothing(name: &str, arguments: &[&str]) -> bool {
         _ => name,
     };
     let own: &[&str] = match runner {
-        "make" => &["--ignore-errors", "--keep-going"],
+        "make" => &[
+            "--just-print",
+            "--recon",
+            "--touch",
+            "--question",
+            "--ignore-errors",
+            "--keep-going",
+        ],
         "go" => &["-c", "-n"],
         "ctest" => &["-N"],
         "gradle" | "gradlew" => &["-m", "--continue"],
         "dotnet" => &["-t"],
-        "pytest" => &["-V"],
+        "pytest" => &["-V", "--collectonly"],
         "vitest" => &["-w"],
         "mvn" | "mvnw" => &[
             "-DskipTests",
             "-Dmaven.test.skip",
             "-Dmaven.test.failure.ignore",
+            "-fn",
+            "--fail-never",
+            "-fae",
+            "--fail-at-end",
         ],
         _ => &[],
     };
