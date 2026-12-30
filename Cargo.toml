@@ -20,6 +20,7 @@ async-trait = "=0.1.92"
 askama = { version = "=0.16.1", default-features = false, features = ["derive", "std"] }
 axum = { version = "=0.8.9", default-features = false, features = ["form", "http1", "json", "query", "tokio"] }
 base64 = "=0.23.1"
+brush-parser = "=0.5.0"
 futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
 getrandom = "=0.4.4"
 hmac = "=0.13.0"
