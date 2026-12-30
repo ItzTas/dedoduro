@@ -1,0 +1,22 @@
+
+ RUN  v5.1.2 /work/js/vt-load
+
+ ❯ broken.test.js (0 test)
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  broken.test.js [ broken.test.js ]
+Error: Cannot find module './missing' imported from /work/js/vt-load/broken.test.js
+ ❯ broken.test.js:1:1
+      1| import "./missing";
+       | ^
+      2|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed | 1 passed (2)
+      Tests  1 passed (1)
+   Start at  03:57:29
+   Duration  223ms (transform 50%, import 25%, worker 18%, tests 6%, environment 1%)
+

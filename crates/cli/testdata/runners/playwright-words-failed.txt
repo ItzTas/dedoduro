@@ -1,0 +1,70 @@
+
+Running 3 tests using 1 worker
+
+  ✘  1 pw-words/words.spec.js:4:1 › is flaky (9ms)
+  ✓  2 pw-words/words.spec.js:4:1 › is flaky (retry #1) (8ms)
+  ✘  3 pw-words/words.spec.js:9:3 › in order › fails (5ms)
+  -  4 pw-words/words.spec.js:12:3 › in order › never runs
+  ✘  5 pw-words/words.spec.js:9:3 › in order › fails (retry #1) (7ms)
+  -  6 pw-words/words.spec.js:12:3 › in order › never runs (retry #1)
+
+
+  1) pw-words/words.spec.js:9:3 › in order › fails ─────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+       8 | test.describe.serial("in order", () => {
+       9 |   test("fails", () => {
+    > 10 |     expect(1).toBe(2);
+         |               ^
+      11 |   });
+      12 |   test("never runs", () => {});
+      13 | });
+        at /work/js/pw-words/words.spec.js:10:15
+
+    Error Context: test-results/words-in-order-fails/error-context.md
+
+    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+       8 | test.describe.serial("in order", () => {
+       9 |   test("fails", () => {
+    > 10 |     expect(1).toBe(2);
+         |               ^
+      11 |   });
+      12 |   test("never runs", () => {});
+      13 | });
+        at /work/js/pw-words/words.spec.js:10:15
+
+    Error Context: test-results/words-in-order-fails-retry1/error-context.md
+
+  2) pw-words/words.spec.js:4:1 › is flaky ─────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 1
+    Received: 0
+
+      3 |
+      4 | test("is flaky", ({}, info) => {
+    > 5 |   expect(info.retry).toBe(1);
+        |                      ^
+      6 | });
+      7 |
+      8 | test.describe.serial("in order", () => {
+        at /work/js/pw-words/words.spec.js:5:22
+
+    Error Context: test-results/words-is-flaky/error-context.md
+
+  1 failed
+    pw-words/words.spec.js:9:3 › in order › fails ──────────────────────────────────────────────────
+  1 flaky
+    pw-words/words.spec.js:4:1 › is flaky ──────────────────────────────────────────────────────────
+  1 did not run

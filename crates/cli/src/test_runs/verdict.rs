@@ -33,6 +33,7 @@ pub fn judge(found: &Found, exit: Exit, output: &str) -> Option<Verdict> {
         Exit::Success if found.certainty.success => false,
         Exit::Failure(_) if found.certainty.failure => true,
         _ if summary.failed => true,
+        Exit::Success if summary.compile_error => true,
         _ if summary.passed => false,
         _ => return None,
     };
@@ -168,6 +169,61 @@ mod tests {
                 failed(Some([4, 1, 1])),
             ),
             (pytest, fixture!("pytest-passed"), passed(Some([2, 0, 2]))),
+            (
+                cargo,
+                fixture!("cargo-doctest-failed"),
+                failed(Some([1, 1, 0])),
+            ),
+            (cargo, fixture!("cargo-killed-failed"), None),
+            (
+                nextest,
+                fixture!("nextest-timed-out-failed"),
+                failed(Some([1, 1, 0])),
+            ),
+            (
+                nextest,
+                fixture!("nextest-exec-failed"),
+                failed(Some([0, 2, 0])),
+            ),
+            (nextest, fixture!("nextest-partial-failed"), failed(None)),
+            (nextest, fixture!("nextest-no-tests-failed"), None),
+            (nextest, fixture!("nextest-setup-failed"), None),
+            (
+                go_verbose,
+                fixture!("go-verbose-glued-passed"),
+                passed(None),
+            ),
+            (
+                go_verbose,
+                fixture!("go-verbose-printing-passed"),
+                passed(Some([1, 0, 0])),
+            ),
+            (
+                pytest,
+                fixture!("pytest-errors-failed"),
+                failed(Some([1, 2, 0])),
+            ),
+            (
+                pytest,
+                fixture!("pytest-clock-passed"),
+                passed(Some([1, 0, 0])),
+            ),
+            (pytest, fixture!("pytest-coverage-failed"), None),
+            (pytest, fixture!("pytest-exit-failed"), None),
+            (vitest, fixture!("vitest-load-failed"), failed(None)),
+            (vitest, fixture!("vitest-teardown-failed"), None),
+            (jest, fixture!("jest-coverage-failed"), None),
+            (jest, fixture!("jest-teardown-failed"), None),
+            (
+                playwright,
+                fixture!("playwright-words-failed"),
+                failed(Some([1, 1, 1])),
+            ),
+            (
+                playwright,
+                fixture!("playwright-interrupted-failed"),
+                failed(Some([0, 2, 0])),
+            ),
             (pytest, fixture!("pytest-failed"), failed(Some([2, 2, 2]))),
             (
                 pytest,
@@ -205,8 +261,9 @@ mod tests {
                 fixture!("playwright-teardown-failed"),
                 failed(None),
             ),
-            ("npm test", fixture!("npm-workspaces-failed"), failed(None)),
-            ("make test", fixture!("make-failed"), failed(None)),
+            ("npm test", fixture!("npm-workspaces-failed"), None),
+            ("npm test", fixture!("npm-chained-failed"), None),
+            ("make test", fixture!("make-failed"), None),
         ];
         for (at, (command, output, expected)) in cases.into_iter().enumerate() {
             let line = format!("{command} | tee run.log");
@@ -241,6 +298,12 @@ mod tests {
             ("vitest run", fixture!("vitest-errors-failed"), 5),
             ("jest", fixture!("jest-failed"), 5),
             ("playwright test", fixture!("playwright-failed"), 6),
+            ("cargo test", fixture!("cargo-doctest-failed"), 1),
+            ("cargo nextest run", fixture!("nextest-failed"), 1),
+            ("cargo nextest run", fixture!("nextest-partial-failed"), 1),
+            ("npm test", fixture!("pytest-failed"), 1),
+            ("timeout 60 cargo test", fixture!("cargo-failed"), 5),
+            ("playwright test", fixture!("playwright-teardown-failed"), 3),
         ];
         for (command, output, lines) in cases {
             let line = format!("{command} 2>&1 | tail -{lines}");
@@ -251,18 +314,35 @@ mod tests {
 
     #[test]
     fn pass_behind_tail_is_passed() {
+        let cargo = fixture!("cargo-passed");
+        let pytest = fixture!("pytest-passed");
         let cases = [
-            ("cargo test", fixture!("cargo-passed"), 5, None),
-            ("go test ./...", fixture!("go-passed"), 3, None),
+            ("cargo test", cargo, 20, None),
+            ("cargo test", cargo, 3, None),
+            ("cargo +nightly test", cargo, 20, None),
+            ("go test ./...", fixture!("go-passed"), 20, None),
             (
                 "cargo nextest run",
                 fixture!("nextest-passed"),
-                3,
+                20,
                 Some([3, 0, 1]),
             ),
-            ("pytest", fixture!("pytest-passed"), 1, Some([2, 0, 2])),
-            ("vitest run", fixture!("vitest-passed"), 5, Some([3, 0, 2])),
-            ("jest", fixture!("jest-passed"), 5, Some([3, 0, 2])),
+            ("pytest", pytest, 20, Some([2, 0, 2])),
+            ("python -m pytest", pytest, 1, Some([2, 0, 2])),
+            (
+                "pytest",
+                fixture!("pytest-clock-passed"),
+                1,
+                Some([1, 0, 0]),
+            ),
+            ("vitest run", fixture!("vitest-passed"), 20, Some([3, 0, 2])),
+            ("jest", fixture!("jest-passed"), 20, Some([3, 0, 2])),
+            (
+                "playwright test",
+                fixture!("playwright-passed"),
+                20,
+                Some([2, 0, 1]),
+            ),
             (
                 "playwright test",
                 fixture!("playwright-passed"),
@@ -278,6 +358,168 @@ mod tests {
     }
 
     #[test]
+    fn output_that_goes_on_after_a_passed_summary_is_unknown() {
+        let cases = [
+            ("cargo test", fixture!("cargo-killed-failed"), 20),
+            ("cargo nextest run", fixture!("nextest-no-tests-failed"), 5),
+            ("cargo nextest run", fixture!("nextest-setup-failed"), 6),
+            ("pytest", fixture!("pytest-coverage-failed"), 5),
+            ("pytest", fixture!("pytest-exit-failed"), 5),
+            ("jest", fixture!("jest-coverage-failed"), 8),
+            ("jest", fixture!("jest-teardown-failed"), 20),
+            ("vitest run", fixture!("vitest-teardown-failed"), 15),
+        ];
+        for (command, output, lines) in cases {
+            let line = format!("{command} 2>&1 | tail -{lines}");
+            let verdict = judged(&line, Exit::Success, &last(output, lines));
+            assert_eq!(verdict, None, "{line}");
+        }
+        let passing = format!("{}done\n", fixture!("cargo-passed"));
+        assert_eq!(
+            judged("cargo test | tail -5; echo done", Exit::Success, &passing),
+            None
+        );
+    }
+
+    #[test]
+    fn nextest_that_did_not_run_every_test_is_not_passed() {
+        let cases = [
+            (fixture!("nextest-partial-failed"), "warning: 1/3"),
+            (fixture!("nextest-no-tests-failed"), "error: no tests"),
+        ];
+        for (output, after) in cases {
+            let upto = &output[..output.find(after).unwrap()];
+            let verdict = judged("cargo nextest run | tee log", Exit::Success, upto);
+            assert_eq!(verdict, None, "{after}");
+        }
+    }
+
+    #[test]
+    fn wrapper_never_passes_without_certainty() {
+        let cases = [
+            ("npm test | tee log", fixture!("npm-chained-failed")),
+            ("npm test; echo done", fixture!("npm-chained-failed")),
+            ("just test | tee log", fixture!("jest-passed")),
+            ("make test; make lint; echo x", fixture!("make-failed")),
+            ("make test | tee log", fixture!("cargo-passed")),
+        ];
+        for (line, output) in cases {
+            assert_eq!(judged(line, Exit::Success, output), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn another_command_of_the_line_does_not_fail_the_tests() {
+        let clippy = fixture!("cargo-clippy-failed");
+        let tests_then_clippy = format!("{}\n{clippy}", last(fixture!("cargo-passed"), 3));
+        let cases = [
+            ("cargo clippy -- -D warnings && cargo test", 101, clippy),
+            (
+                "cargo test 2>&1 | tail -3 && cargo clippy",
+                101,
+                tests_then_clippy.as_str(),
+            ),
+            ("cargo test > /dev/null 2>&1 && cargo clippy", 101, clippy),
+            ("make lint && make test", 2, fixture!("make-failed")),
+            ("make test && make lint", 2, fixture!("make-failed")),
+        ];
+        for (line, code, output) in cases {
+            assert_eq!(judged(line, Exit::Failure(code), output), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn pass_under_timeout_must_be_certain() {
+        let killed = fixture!("go-killed-failed");
+        assert_eq!(
+            judged(
+                "timeout 15 go test ./... 2>&1 | tail -20",
+                Exit::Success,
+                killed
+            ),
+            None
+        );
+        assert_eq!(
+            judged(
+                "timeout 5 cargo test 2>&1 | tail -20",
+                Exit::Success,
+                fixture!("cargo-killed-failed")
+            ),
+            None
+        );
+        let output = fixture!("cargo-passed");
+        assert_eq!(
+            judged("timeout 60 cargo test | tail -20", Exit::Success, output),
+            None
+        );
+        assert_eq!(
+            judged("timeout 60 cargo test", Exit::Success, output),
+            passed(Some([4, 0, 1]))
+        );
+    }
+
+    #[test]
+    fn pass_with_a_coverage_option_must_be_certain() {
+        let output = last(fixture!("pytest-coverage-failed"), 1);
+        assert_eq!(
+            judged("pytest --cov=mod 2>&1 | tail -1", Exit::Success, &output),
+            None
+        );
+        let jest = fixture!("jest-passed");
+        assert_eq!(
+            judged("jest --coverage | tee log", Exit::Success, jest),
+            None
+        );
+        assert_eq!(
+            judged("jest --coverage", Exit::Success, jest),
+            passed(Some([3, 0, 2]))
+        );
+    }
+
+    #[test]
+    fn truncated_output_has_no_end() {
+        let truncated = |output: &str| format!("{output}... [120 characters truncated] ...\n");
+        let line = "cargo test | tee log";
+        let passing = truncated(fixture!("cargo-passed"));
+        assert_eq!(judged(line, Exit::Success, &passing), None);
+        let failing = truncated(fixture!("cargo-failed"));
+        assert_eq!(judged(line, Exit::Success, &failing), failed(None));
+    }
+
+    #[test]
+    fn go_counts_are_left_out_when_a_case_is_missing() {
+        let output = fixture!("go-verbose-glued-passed");
+        assert_eq!(judged("go test -v .", Exit::Success, output), passed(None));
+    }
+
+    #[test]
+    fn unterminated_escape_ends_with_its_line() {
+        let output = format!(
+            "{}\x1b]raw\n{}",
+            fixture!("cargo-passed"),
+            fixture!("cargo-failed")
+        );
+        assert_eq!(
+            judged("cargo test | tee log", Exit::Success, &output),
+            failed(Some([5, 1, 2]))
+        );
+    }
+
+    #[test]
+    fn counts_need_one_command_and_one_runner() {
+        assert_eq!(
+            judged(
+                "cargo test && npm test",
+                Exit::Success,
+                fixture!("jest-passed")
+            ),
+            passed(None)
+        );
+        let two = format!("{}{}", fixture!("pytest-failed"), fixture!("jest-passed"));
+        assert_eq!(judged("make test", Exit::Failure(2), &two), failed(None));
+    }
+
+    #[test]
     fn end_that_cannot_show_every_failure_is_unknown() {
         let cases = [
             (
@@ -287,6 +529,7 @@ mod tests {
             ),
             ("vitest run", fixture!("vitest-failed"), 3),
             ("jest", fixture!("jest-load-failed"), 4),
+            ("vitest run", fixture!("vitest-load-failed"), 4),
             ("playwright test", fixture!("playwright-failed"), 3),
             ("playwright test", fixture!("playwright-passed"), 2),
             ("npm test", fixture!("npm-workspaces-failed"), 3),
@@ -413,24 +656,43 @@ mod tests {
             judged("cargo test | tee log", Exit::Success, output),
             failed(None)
         );
+        assert_eq!(judged("make test | tee log", Exit::Success, output), None);
         let later_build = format!("{}{output}", fixture!("cargo-passed"));
         assert_eq!(
             judged("cargo test | tee log", Exit::Success, &later_build),
-            passed(Some([4, 0, 1]))
+            None
         );
     }
 
     #[test]
-    fn unterminated_escape_ends_with_its_line() {
+    fn output_of_a_later_command_does_not_fail_a_direct_one() {
         let output = format!(
-            "{}\x1b]raw\n{}",
+            "{}{}",
             fixture!("cargo-passed"),
-            fixture!("cargo-failed")
+            fixture!("playwright-failed")
         );
         assert_eq!(
-            judged("cargo test | tee log", Exit::Success, &output),
-            failed(Some([5, 1, 2]))
+            judged("cargo test | tee log && ./e2e.sh", Exit::Success, &output),
+            None
         );
+    }
+
+    #[test]
+    fn line_of_one_package_fails_a_go_run_cut_at_the_head() {
+        let output = fixture!("go-build-failed");
+        let head: Vec<&str> = output.lines().take(3).collect();
+        assert_eq!(
+            judged("go test ./... | head -3", Exit::Success, &head.join("\n")),
+            failed(None)
+        );
+    }
+
+    #[test]
+    fn total_that_may_not_be_the_only_one_gives_no_counts() {
+        let output = last(fixture!("pytest-failed"), 1);
+        for line in ["npm test | tail -1", "pytest | grep passed"] {
+            assert_eq!(judged(line, Exit::Success, &output), failed(None), "{line}");
+        }
     }
 
     #[test]
@@ -451,6 +713,25 @@ mod tests {
 
     #[test]
     fn test_that_prints_a_summary_does_not_decide() {
+        let printing = last(fixture!("cargo-nocapture-printing-passed"), 30);
+        assert_eq!(
+            judged(
+                "cargo test -- --nocapture 2>&1 | tail -30",
+                Exit::Success,
+                &printing
+            ),
+            passed(None)
+        );
+        let go = fixture!("go-verbose-printing-passed");
+        assert_eq!(
+            judged("go test -v . | tee log", Exit::Success, go),
+            passed(Some([1, 0, 0]))
+        );
+        let block = format!("  1 failed\n\n{}", fixture!("playwright-passed"));
+        assert_eq!(
+            judged("playwright test | tee log", Exit::Success, &block),
+            passed(Some([2, 0, 1]))
+        );
         assert_eq!(
             judged(
                 "cargo test | tail -30",

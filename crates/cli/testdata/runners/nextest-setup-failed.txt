@@ -1,0 +1,15 @@
+info: experimental features enabled: setup-scripts
+   Compiling sample v0.1.0 (/work/r1/setup)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.77s
+────────────
+ Nextest run ID 3c05a1f7-3564-4f16-9fd1-c1fb09fec18e with nextest profile: default
+    Starting 2 tests across 2 binaries
+       SETUP [      1/1] database: false
+  SETUP FAIL [   0.016s] database: false
+
+    (script failed with exit code 1)
+
+  Cancelling due to setup script failure: 
+────────────
+     Summary [   0.016s] 0/2 tests run: 0 passed, 0 skipped
+error: setup script failed

@@ -4,7 +4,19 @@ use crate::test_runs::command::{Found, Output, file_name};
 pub(super) struct Summary {
     pub(super) failed: bool,
     pub(super) passed: bool,
+    pub(super) compile_error: bool,
     pub(super) counts: Option<Counts>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Runner {
+    Cargo,
+    Nextest,
+    Go,
+    Pytest,
+    Vitest,
+    Jest,
+    Playwright,
 }
 
 #[derive(Clone, Copy)]
@@ -13,38 +25,55 @@ struct View {
     direct: bool,
 }
 
+#[derive(Default)]
+struct Report {
+    seen: bool,
+    failed: bool,
+    counts: Option<Counts>,
+}
+
 pub(super) fn read(output: &str, found: &Found) -> Summary {
-    let lines: Vec<&str> = output.lines().map(str::trim_end).collect();
+    let mut lines: Vec<&str> = output.lines().map(str::trim_end).collect();
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
     let truncated = lines
         .iter()
         .any(|line| line.contains("characters truncated"));
+    let direct = direct(found);
     let view = View {
         visible: if truncated {
-            found.output.max(Output::End)
+            Output::Filtered
         } else {
             found.output
         },
-        direct: found.tests == 1 && runs_the_suite_itself(&found.arguments),
+        direct: direct.is_some(),
     };
-    let runners = [
-        cargo(&lines, view),
-        go(&lines, view),
-        nextest(&lines, view),
-        pytest(&lines, view),
-        vitest(&lines, view),
-        jest(&lines, view),
-        playwright(&lines, view),
+    let every = [
+        Runner::Cargo,
+        Runner::Nextest,
+        Runner::Go,
+        Runner::Pytest,
+        Runner::Vitest,
+        Runner::Jest,
+        Runner::Playwright,
     ];
-    let failed = runners.iter().any(|runner| runner.failed)
-        || !view.direct && lines.iter().any(|line| wrapper_failed(line));
-    let end_shows_every_suite = view.visible == Output::End && view.direct;
+    let reports: Vec<Report> = every
+        .into_iter()
+        .filter(|runner| direct.is_none_or(|only| only == *runner))
+        .map(|runner| report(runner, &lines, view))
+        .collect();
+    let failed = reports.iter().any(|report| report.failed);
+    let limited = found.under_timeout
+        || found
+            .arguments
+            .iter()
+            .any(|argument| argument.starts_with("--cov"));
     let passed = !failed
-        && found.tests == 1
-        && (view.visible == Output::Whole || end_shows_every_suite)
-        && runners.iter().any(|runner| runner.passed);
-    let mut seen = runners
-        .iter()
-        .filter(|runner| runner.failed || runner.passed || runner.counts.is_some());
+        && !limited
+        && view.visible != Output::Filtered
+        && direct.is_some_and(|runner| closes_a_passed_run(runner, &lines));
+    let mut seen = reports.iter().filter(|report| report.seen);
     let counts = match (seen.next(), seen.next()) {
         (Some(only), None) => only.counts,
         _ => None,
@@ -52,49 +81,114 @@ pub(super) fn read(output: &str, found: &Found) -> Summary {
     Summary {
         failed,
         passed,
+        compile_error: matches!(direct, Some(Runner::Cargo | Runner::Nextest))
+            && does_not_compile(&lines),
         counts,
     }
 }
 
-fn runs_the_suite_itself(arguments: &[String]) -> bool {
-    let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
-    let Some((first, rest)) = words.split_first() else {
-        return false;
-    };
-    match file_name(first) {
-        "pytest" | "py.test" | "vitest" | "jest" => true,
-        "playwright" | "go" => rest.first() == Some(&"test"),
-        "python" | "python3" => rest.starts_with(&["-m", "pytest"]),
-        "cargo" => {
-            let toolchain = rest.first().is_some_and(|word| word.starts_with('+'));
-            matches!(
-                rest.get(usize::from(toolchain)),
-                Some(&("test" | "t" | "nextest"))
-            )
+fn direct(found: &Found) -> Option<Runner> {
+    if found.tests != 1 {
+        return None;
+    }
+    let words: Vec<&str> = found.arguments.iter().map(String::as_str).collect();
+    let (first, rest) = words.split_first()?;
+    match (file_name(first), rest) {
+        ("pytest" | "py.test", _) | ("python" | "python3", ["-m", "pytest", ..]) => {
+            Some(Runner::Pytest)
         }
-        _ => false,
+        ("vitest", _) => Some(Runner::Vitest),
+        ("jest", _) => Some(Runner::Jest),
+        ("playwright", ["test", ..]) => Some(Runner::Playwright),
+        ("go", ["test", ..]) => Some(Runner::Go),
+        ("cargo", _) => {
+            let toolchain = rest.first().is_some_and(|word| word.starts_with('+'));
+            match rest.get(usize::from(toolchain)) {
+                Some(&("test" | "t")) => Some(Runner::Cargo),
+                Some(&"nextest") => Some(Runner::Nextest),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
-fn wrapper_failed(line: &str) -> bool {
-    let make = (line.starts_with("make: *** [") || line.starts_with("make["))
-        && line.contains(": *** [")
-        && !line.ends_with("(ignored)");
-    make || line.starts_with("npm error Lifecycle script ")
+fn report(runner: Runner, lines: &[&str], view: View) -> Report {
+    match runner {
+        Runner::Cargo => cargo(lines, view),
+        Runner::Nextest => nextest(lines, view),
+        Runner::Go => go(lines, view),
+        Runner::Pytest => pytest(lines, view),
+        Runner::Vitest => vitest(lines, view),
+        Runner::Jest => jest(lines, view),
+        Runner::Playwright => playwright(lines, view),
+    }
 }
 
-fn cargo(lines: &[&str], view: View) -> Summary {
-    let results: Vec<(bool, Counts)> = lines.iter().filter_map(|line| cargo_result(line)).collect();
-    let failed = results.iter().any(|(ok, _)| !ok)
-        || lines.iter().any(|line| cargo_error(line))
-        || results.is_empty()
-            && lines
+fn closes_a_passed_run(runner: Runner, lines: &[&str]) -> bool {
+    let Some((last, earlier)) = lines.split_last() else {
+        return false;
+    };
+    let any = |matches: fn(&str) -> bool| lines.iter().any(|line| matches(line));
+    match runner {
+        Runner::Cargo => {
+            let result = if last.starts_with("all doctests ran in ") {
+                earlier.iter().rev().find(|line| !line.is_empty())
+            } else {
+                Some(last)
+            };
+            result.is_some_and(|line| cargo_result(line).is_some_and(|(ok, _)| ok))
+        }
+        Runner::Nextest => {
+            nextest_total(last).is_some_and(|(every, counts)| every && counts.failed == 0)
+        }
+        Runner::Go => last.starts_with("ok  \t") || last.starts_with("?   \t"),
+        Runner::Pytest => {
+            pytest_total(last).is_some_and(|counts| counts.failed == 0)
+                && !any(|line| {
+                    line.starts_with("!!!!") || line.starts_with("FAIL Required test coverage")
+                })
+        }
+        Runner::Vitest => {
+            last.starts_with("   Duration  ")
+                && any(|line| line.starts_with("      Tests  "))
+                && any(|line| line.starts_with(" Test Files  "))
+        }
+        Runner::Jest => {
+            last.starts_with("Ran all test suites")
+                && any(|line| line.starts_with("Tests: "))
+                && any(|line| line.starts_with("Test Suites: "))
+                && !any(|line| {
+                    line.starts_with("Jest: Coverage for ") && line.contains(" does not meet ")
+                })
+        }
+        Runner::Playwright => {
+            let before = lines
                 .iter()
-                .any(|line| line.starts_with("error: could not compile `"));
+                .rev()
+                .find(|line| playwright_line(line).is_none());
+            playwright_line(last).is_some_and(|(_, word)| word == "passed")
+                && before.is_some_and(|line| line.is_empty())
+        }
+    }
+}
+
+fn does_not_compile(lines: &[&str]) -> bool {
+    let ran = lines
+        .iter()
+        .any(|line| cargo_result(line).is_some() || nextest_total(line).is_some());
+    !ran && lines
+        .iter()
+        .any(|line| line.starts_with("error: could not compile `"))
+}
+
+fn cargo(lines: &[&str], view: View) -> Report {
+    let results: Vec<(bool, Counts)> = lines.iter().filter_map(|line| cargo_result(line)).collect();
+    let failed = results.iter().any(|(ok, _)| !ok) || lines.iter().any(|line| cargo_error(line));
     let whole = view.visible == Output::Whole && !results.is_empty();
-    Summary {
+    Report {
+        seen: failed || !results.is_empty(),
         failed,
-        passed: results.iter().any(|(ok, _)| *ok),
         counts: whole.then(|| sum(results.iter().map(|(_, counts)| *counts))),
     }
 }
@@ -121,28 +215,26 @@ fn cargo_error(line: &str) -> bool {
         || item(error).is_some_and(|(_, rest)| matches!(rest, "target failed:" | "targets failed:"))
 }
 
-fn go(lines: &[&str], view: View) -> Summary {
-    let passed = lines.iter().any(|line| line.starts_with("ok  \t"));
-    let packaged = passed
-        || lines
-            .iter()
-            .any(|line| line.starts_with("FAIL\t") || go_case(line).is_some());
-    let last = lines.iter().rev().find(|line| !line.is_empty());
+fn go(lines: &[&str], view: View) -> Report {
     let failed = lines
         .iter()
         .any(|line| line.starts_with("FAIL\t") || matches!(go_case(line), Some(("FAIL", _))))
-        || lines.contains(&"FAIL") && (packaged || last == Some(&"FAIL"));
-    let verbose = lines.iter().any(|line| line.starts_with("=== RUN "));
-    let counts = (verbose && view.visible == Output::Whole).then(|| {
-        sum(lines
-            .iter()
-            .filter_map(|line| go_case(line))
-            .map(|(_, counts)| counts))
-    });
-    Summary {
+        || lines.last() == Some(&"FAIL");
+    let passed = lines.iter().any(|line| line.starts_with("ok  \t"));
+    let cases: Vec<Counts> = lines
+        .iter()
+        .filter_map(|line| go_case(line))
+        .map(|(_, counts)| counts)
+        .collect();
+    let started = lines
+        .iter()
+        .filter(|line| line.starts_with("=== RUN "))
+        .count();
+    let whole = view.visible == Output::Whole && started > 0 && cases.len() == started;
+    Report {
+        seen: failed || passed,
         failed,
-        passed,
-        counts,
+        counts: whole.then(|| sum(cases.into_iter())),
     }
 }
 
@@ -160,14 +252,15 @@ fn go_case(line: &str) -> Option<(&str, Counts)> {
     Some((status, counted(&[(1, word)])))
 }
 
-fn nextest(lines: &[&str], view: View) -> Summary {
+fn nextest(lines: &[&str], view: View) -> Report {
     let totals = lines.iter().filter_map(|line| nextest_total(line));
-    let mut summary = totalled(totals.collect(), view);
-    summary.failed |= lines.contains(&"error: test run failed");
-    summary
+    let mut report = totalled(totals.map(|(_, counts)| counts).collect(), view);
+    report.failed |= lines.contains(&"error: test run failed");
+    report.seen |= report.failed;
+    report
 }
 
-fn nextest_total(line: &str) -> Option<Counts> {
+fn nextest_total(line: &str) -> Option<(bool, Counts)> {
     let (_, rest) = line
         .trim_start()
         .strip_prefix("Summary [")?
@@ -178,14 +271,16 @@ fn nextest_total(line: &str) -> Option<Counts> {
     if !numbered || !matches!(noun, "test" | "tests") {
         return None;
     }
-    let items = items.split(", ").filter_map(item);
     let items: Vec<(u32, &str)> = items
+        .split(", ")
+        .filter_map(item)
         .map(|(number, word)| (number, word.split(" (").next().unwrap_or(word)))
         .collect();
-    Some(counted(&items))
+    let every = number != "0" && !number.contains('/');
+    Some((every, counted(&items)))
 }
 
-fn pytest(lines: &[&str], view: View) -> Summary {
+fn pytest(lines: &[&str], view: View) -> Report {
     let totals = lines.iter().filter_map(|line| pytest_total(line));
     totalled(totals.collect(), view)
 }
@@ -219,29 +314,26 @@ fn pytest_total(line: &str) -> Option<Counts> {
     (known && ran).then(|| counted(&items))
 }
 
-fn vitest(lines: &[&str], view: View) -> Summary {
+fn vitest(lines: &[&str], view: View) -> Report {
     let tally = |line: &str, label: &str| {
         let (items, _) = line.strip_prefix(label)?.rsplit_once(" (")?;
         let items: Vec<(u32, &str)> = items.split(" | ").map(item).collect::<Option<_>>()?;
         Some(counted(&items))
     };
     let tests = lines.iter().filter_map(|line| tally(line, "      Tests  "));
-    let mut summary = totalled(tests.collect(), view);
-    let files: Vec<Counts> = lines
-        .iter()
-        .filter_map(|line| tally(line, " Test Files  "))
-        .collect();
+    let files = lines.iter().filter_map(|line| tally(line, " Test Files  "));
     let errors = lines.iter().any(|line| {
         line.strip_prefix("     Errors  ")
             .and_then(item)
             .is_some_and(|(_, word)| matches!(word, "error" | "errors"))
     });
-    summary.failed |= errors || files.iter().any(|files| files.failed > 0);
-    summary.passed &= !files.is_empty();
-    summary
+    let mut report = totalled(tests.collect(), view);
+    report.failed |= errors || totalled(files.collect(), view).failed;
+    report.seen |= report.failed;
+    report
 }
 
-fn jest(lines: &[&str], view: View) -> Summary {
+fn jest(lines: &[&str], view: View) -> Report {
     let tally = |line: &str, label: &str| {
         let (items, total) = line.strip_prefix(label)?.trim_start().rsplit_once(", ")?;
         item(total).filter(|(_, word)| *word == "total")?;
@@ -249,38 +341,49 @@ fn jest(lines: &[&str], view: View) -> Summary {
         Some(counted(&items))
     };
     let tests = lines.iter().filter_map(|line| tally(line, "Tests: "));
-    let mut summary = totalled(tests.collect(), view);
-    let suites: Vec<Counts> = lines
-        .iter()
-        .filter_map(|line| tally(line, "Test Suites: "))
-        .collect();
-    summary.failed |= suites.iter().any(|suites| suites.failed > 0);
-    summary.passed &= !suites.is_empty();
-    summary
+    let suites = lines.iter().filter_map(|line| tally(line, "Test Suites: "));
+    let mut report = totalled(tests.collect(), view);
+    report.failed |= totalled(suites.collect(), view).failed;
+    report.seen |= report.failed;
+    report
 }
 
-fn playwright(lines: &[&str], view: View) -> Summary {
-    let mut failed = false;
-    let mut passed = false;
-    let mut totals = Vec::new();
-    let mut block: Option<(bool, Counts)> = None;
+struct Block {
+    complete: bool,
+    broken: bool,
+    counts: Counts,
+}
+
+fn playwright(lines: &[&str], view: View) -> Report {
+    let mut blocks = Vec::new();
+    let mut open: Option<Block> = None;
     let mut after_blank = false;
     for line in lines.iter().copied().chain([""]) {
         if let Some((number, word)) = playwright_line(line) {
-            let (complete, counts) = block.get_or_insert((after_blank, Counts::default()));
-            failed |= matches!(word, "failed" | "interrupted" | "error");
-            passed |= *complete && word == "passed";
-            add(counts, number, word);
+            let block = open.get_or_insert(Block {
+                complete: after_blank,
+                broken: false,
+                counts: Counts::default(),
+            });
+            block.broken |= word == "error";
+            add(&mut block.counts, number, word);
         } else if !line.starts_with("    ") {
-            totals.extend(block.take().filter(|(complete, _)| *complete));
+            blocks.extend(open.take());
         }
         after_blank = line.is_empty();
     }
-    let totals = totals.into_iter().map(|(_, counts)| counts).collect();
-    let mut summary = totalled(totals, view);
-    summary.failed |= failed;
-    summary.passed = passed;
-    summary
+    let considered = considered(&blocks, view);
+    let failed = considered
+        .iter()
+        .any(|block| block.broken || block.counts.failed > 0);
+    Report {
+        seen: !considered.is_empty(),
+        failed,
+        counts: match considered {
+            [only] if only.complete && is_whole(view) => Some(only.counts),
+            _ => None,
+        },
+    }
 }
 
 fn playwright_line(line: &str) -> Option<(u32, &str)> {
@@ -298,18 +401,25 @@ fn playwright_line(line: &str) -> Option<(u32, &str)> {
     outside.then_some((0, "error"))
 }
 
-fn totalled(totals: Vec<Counts>, view: View) -> Summary {
-    let considered = if view.direct {
-        &totals[totals.len().saturating_sub(1)..]
+fn considered<T>(all: &[T], view: View) -> &[T] {
+    if view.direct {
+        &all[all.len().saturating_sub(1)..]
     } else {
-        &totals[..]
-    };
-    let alone = view.visible == Output::Whole || view.visible == Output::End && view.direct;
-    Summary {
+        all
+    }
+}
+
+fn is_whole(view: View) -> bool {
+    view.visible == Output::Whole || view.visible == Output::End && view.direct
+}
+
+fn totalled(totals: Vec<Counts>, view: View) -> Report {
+    let considered = considered(&totals, view);
+    Report {
+        seen: !considered.is_empty(),
         failed: considered.iter().any(|counts| counts.failed > 0),
-        passed: !considered.is_empty(),
         counts: match considered {
-            [only] if alone => Some(*only),
+            [only] if is_whole(view) => Some(*only),
             _ => None,
         },
     }

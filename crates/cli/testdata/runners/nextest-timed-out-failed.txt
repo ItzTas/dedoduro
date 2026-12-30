@@ -1,0 +1,47 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+────────────
+ Nextest run ID 40f406a2-c419-4062-9970-15e0a3ae12b9 with nextest profile: default
+    Starting 2 tests across 1 binary
+  TRY 1 FAIL [   0.020s] (───) sample tests::flaky
+  stdout ───
+
+    running 1 test
+    test tests::flaky ... FAILED
+
+    failures:
+
+    failures:
+        tests::flaky
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.01s
+
+  stderr ───
+
+    thread 'tests::flaky' (34263) panicked at src/lib.rs:13:9:
+    assertion failed: !first
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+  TRY 2 PASS [   0.021s] (1/2) sample tests::flaky
+        SLOW [>  1.000s] (───) sample tests::hangs
+TRY 1 TRMNTG [>  2.000s] (───) sample tests::hangs
+   TRY 1 TMT [   2.006s] (───) sample tests::hangs
+  stdout ───
+
+    running 1 test
+
+    (test timed out)
+
+  TRY 2 SLOW [>  1.000s] (───) sample tests::hangs
+TRY 2 TRMNTG [>  2.000s] (───) sample tests::hangs
+   TRY 2 TMT [   2.003s] (2/2) sample tests::hangs
+  stdout ───
+
+    running 1 test
+
+    (test timed out)
+
+────────────
+     Summary [   4.011s] 2 tests run: 1 passed (1 flaky), 1 timed out, 0 skipped
+   FLAKY 2/2 [   0.021s] (1/2) sample tests::flaky
+   TRY 2 TMT [   2.003s] (2/2) sample tests::hangs
+error: test run failed

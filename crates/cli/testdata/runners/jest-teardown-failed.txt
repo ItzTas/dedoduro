@@ -1,0 +1,16 @@
+
+Test Suites: 2 passed, 2 total
+Tests:       1 skipped, 1 todo, 3 passed, 5 total
+Snapshots:   0 total
+Time:        2.264 s
+Ran all test suites.
+Error: Jest: Got error running globalTeardown - /work/js/jt-td/teardown.js, reason: teardown
+    at module.exports (/work/js/jt-td/teardown.js:2:9)
+    at /work/js/node_modules/@jest/core/build/index.js:3190:17
+    at ScriptTransformer.requireAndTranspileModule (/work/js/node_modules/@jest/transform/build/index.js:628:24)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async runGlobalHook (/work/js/node_modules/@jest/core/build/index.js:3186:9)
+    at async runJest (/work/js/node_modules/@jest/core/build/index.js:3587:5)
+    at async _run10000 (/work/js/node_modules/@jest/core/build/index.js:1556:5)
+    at async runCLI (/work/js/node_modules/@jest/core/build/index.js:1457:3)
+    at async Object.run (/work/js/node_modules/jest-cli/build/index.js:665:9)

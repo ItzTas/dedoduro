@@ -1,0 +1,10 @@
+
+> test
+> jest --rootDir ../jt-pass && node -e "process.exit(1)"
+
+
+Test Suites: 2 passed, 2 total
+Tests:       1 skipped, 1 todo, 3 passed, 5 total
+Snapshots:   0 total
+Time:        0.221 s, estimated 1 s
+Ran all test suites.

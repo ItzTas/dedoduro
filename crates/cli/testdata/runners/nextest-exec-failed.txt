@@ -1,0 +1,23 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+info: NEXTEST_DOUBLE_SPAWN=0 set, disabling double-spawn for test processes
+info: using target runner `/work/r1/words/runner.sh` defined by environment variable `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER`
+────────────
+ Nextest run ID 210dfa33-89fe-4331-a0cd-796d3234a42b with nextest profile: default
+    Starting 2 tests across 1 binary
+       XFAIL [   0.007s] (1/2) sample tests::flaky
+  execfail ─
+    error spawning child process
+      caused by:
+      - Permission denied (os error 13)
+
+       XFAIL [   0.002s] (2/2) sample tests::hangs
+  execfail ─
+    error spawning child process
+      caused by:
+      - Permission denied (os error 13)
+
+────────────
+     Summary [   0.009s] 2 tests run: 0 passed, 2 exec failed, 0 skipped
+       XFAIL [   0.007s] (1/2) sample tests::flaky
+       XFAIL [   0.002s] (2/2) sample tests::hangs
+error: test run failed

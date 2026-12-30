@@ -1,0 +1,6 @@
+=== RUN   TestA
+no newline--- PASS: TestA (0.00s)
+=== RUN   TestB
+--- PASS: TestB (0.00s)
+PASS
+ok  	example.com/sample	0.001s

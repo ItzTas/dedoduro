@@ -1,0 +1,20 @@
+warning: function `signal` is never used
+ --> src/lib.rs:2:8
+  |
+2 |     fn signal(number: i32, handler: usize) -> usize;
+  |        ^^^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `sample` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s
+────────────
+ Nextest run ID 85a4e489-ed05-4315-b039-56e0082e85db with nextest profile: default
+    Starting 3 tests across 1 binary
+        PASS [   0.022s] (1/3) sample tests::a_quick
+  Cancelling due to interrupt: 1 test still running
+        PASS [   8.029s] (2/3) sample tests::b_slow
+────────────
+     Summary [   8.052s] 2/3 tests run: 2 passed, 0 skipped
+warning: 1/3 tests were not run due to interrupt
+error: test run failed

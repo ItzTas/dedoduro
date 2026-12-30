@@ -1,0 +1,16 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vt-td/vitest.config.js:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 /work/js/vt-td
+
+
+ Test Files  2 passed (2)
+      Tests  3 passed | 1 skipped | 1 todo (5)
+   Start at  03:57:28
+   Duration  225ms (import 40%, transform 21%, tests 20%, worker 19%, environment 1%)
+
+error during close Error: teardown
+    at Object.teardown (/work/js/vt-td/setup.js:4:11)
+    at TestProject._teardownGlobalSetup (file:///work/js/node_modules/vitest/dist/chunks/index.6pLw0FLK.js:6723:100)
+    at file:///work/js/node_modules/vitest/dist/chunks/cli-api.9v9AxcPO.js:14061:73

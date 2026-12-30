@@ -1,0 +1,8 @@
+============================= test session starts ==============================
+platform linux -- Python 3.13.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work/r1/clock
+collected 1 item
+
+test_clock.py .                                                          [100%]
+
+========================= 1 passed in 61.02s (0:01:01) =========================

@@ -1,0 +1,22 @@
+XEE                                                                      [100%]
+==================================== ERRORS ====================================
+_________________________ ERROR at setup of test_first _________________________
+
+    @pytest.fixture
+    def broken():
+>       raise RuntimeError("no database")
+E       RuntimeError: no database
+
+test_xp.py:11: RuntimeError
+________________________ ERROR at setup of test_second _________________________
+
+    @pytest.fixture
+    def broken():
+>       raise RuntimeError("no database")
+E       RuntimeError: no database
+
+test_xp.py:11: RuntimeError
+=========================== short test summary info ============================
+ERROR test_xp.py::test_first - RuntimeError: no database
+ERROR test_xp.py::test_second - RuntimeError: no database
+1 xpassed, 2 errors in 0.02s

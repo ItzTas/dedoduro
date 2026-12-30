@@ -1,0 +1,12 @@
+----------|---------|----------|---------|---------|-------------------
+File      | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s 
+----------|---------|----------|---------|---------|-------------------
+All files |      50 |        0 |      50 |      40 |                   
+ mod.js   |      50 |        0 |      50 |      40 | 3-6               
+----------|---------|----------|---------|---------|-------------------
+Jest: Coverage for statements (50%) does not meet "global" threshold (90%)
+Test Suites: 1 passed, 1 total
+Tests:       1 passed, 1 total
+Snapshots:   0 total
+Time:        1.478 s
+Ran all test suites.
