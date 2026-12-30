@@ -588,6 +588,7 @@ fn empty_report() -> Report {
         tasks_done: Vec::new(),
         reminders_done: Vec::new(),
         test_runs: Vec::new(),
+        hook_runs: Vec::new(),
     }
 }
 

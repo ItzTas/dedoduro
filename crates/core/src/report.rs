@@ -4,9 +4,11 @@ use crate::model::{Category, Reference, Tag};
 use crate::panel::project_title;
 use crate::reminders::COMPLETED_ACTION;
 use crate::store::{Query, Store, sql};
-use crate::test_runs::{RunSummary, summarise};
+use crate::test_runs::{RunResult, RunSummary, summarise};
 use sea_orm::FromQueryResult;
 use serde::Serialize;
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -34,6 +36,14 @@ pub struct ReportSession {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunGroup {
+    pub title: String,
+    pub runs: u32,
+    pub failed: u32,
+    pub last: RunSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Report {
     pub project: String,
     #[serde(with = "time::serde::rfc3339")]
@@ -47,6 +57,7 @@ pub struct Report {
     pub tasks_done: Vec<ReportItem>,
     pub reminders_done: Vec<ReportItem>,
     pub test_runs: Vec<RunSummary>,
+    pub hook_runs: Vec<RunGroup>,
 }
 
 #[derive(FromQueryResult)]
@@ -55,6 +66,7 @@ struct RunRow {
     title: Option<String>,
     status: Option<String>,
     data: serde_json::Value,
+    hook: bool,
 }
 
 #[derive(FromQueryResult)]
@@ -112,6 +124,7 @@ impl Store {
         };
         let title = project_title(&self.db, project).await?;
         let sessions = self.created(&period, "session", None).await?;
+        let (test_runs, hook_runs) = self.runs(&period).await?;
         Ok(Report {
             project: title,
             since,
@@ -130,7 +143,8 @@ impl Store {
             decisions: items(self.created(&period, "document", Some("decision")).await?),
             tasks_done: items(self.reached(&period, "task", Category::Done).await?),
             reminders_done: self.reminders_done(&period).await?,
-            test_runs: self.runs(&period).await?,
+            test_runs,
+            hook_runs,
         })
     }
 
@@ -157,21 +171,32 @@ impl Store {
             .await?)
     }
 
-    async fn runs(&self, period: &Period<'_>) -> Result<Vec<RunSummary>, CoreError> {
+    async fn runs(
+        &self,
+        period: &Period<'_>,
+    ) -> Result<(Vec<RunSummary>, Vec<RunGroup>), CoreError> {
         let mut query = period.query("test_run");
         query.filter("(v.data->>'started_at')::timestamptz >= {}", period.since);
         query.filter("(v.data->>'started_at')::timestamptz < {}", period.until);
         let statement = format!(
-            "SELECT r.id, COALESCE(c.title, c.name) AS title, c.status, v.data
+            "SELECT r.id, COALESCE(c.title, c.name) AS title, c.status, v.data,
+                    COALESCE(v.data->>'recorded_by' = 'hook', false) AS hook
              {FROM} WHERE {} ORDER BY (v.data->>'started_at')::timestamptz, r.id",
             query.sql()
         );
         let rows = RunRow::find_by_statement(sql(&statement, query.values))
             .all(&self.db)
             .await?;
-        rows.into_iter()
-            .map(|row| summarise(row.id, row.title, row.status, row.data))
-            .collect()
+        let mut single = Vec::new();
+        let mut hooked = Vec::new();
+        for row in rows {
+            let run = summarise(row.id, row.title, row.status, row.data)?;
+            match row.hook {
+                true => hooked.push(run),
+                false => single.push(run),
+            }
+        }
+        Ok((single, group_by_title(hooked)))
     }
 
     async fn created(
@@ -221,6 +246,30 @@ impl Store {
     }
 }
 
+fn group_by_title(runs: Vec<RunSummary>) -> Vec<RunGroup> {
+    let mut groups: BTreeMap<String, RunGroup> = BTreeMap::new();
+    for run in runs {
+        let failed = u32::from(run.result == Some(RunResult::Failed));
+        match groups.entry(run.title.clone()) {
+            Entry::Vacant(entry) => {
+                entry.insert(RunGroup {
+                    title: run.title.clone(),
+                    runs: 1,
+                    failed,
+                    last: run,
+                });
+            }
+            Entry::Occupied(mut entry) => {
+                let group = entry.get_mut();
+                group.runs = group.runs.saturating_add(1);
+                group.failed = group.failed.saturating_add(failed);
+                group.last = run;
+            }
+        }
+    }
+    groups.into_values().collect()
+}
+
 fn items(rows: Vec<Row>) -> Vec<ReportItem> {
     rows.into_iter()
         .map(|row| ReportItem {
@@ -244,11 +293,37 @@ impl Report {
             && self.tasks_done.is_empty()
             && self.reminders_done.is_empty()
             && self.test_runs.is_empty()
+            && self.hook_runs.is_empty()
     }
 }
 
 fn stamp(at: OffsetDateTime) -> String {
     format!("{} {:02}:{:02}", at.date(), at.hour(), at.minute())
+}
+
+fn run_line(run: &RunSummary) -> String {
+    format!(
+        "- {}: {}: {}\n",
+        stamp(run.started_at),
+        run.title,
+        run.outcome()
+    )
+}
+
+fn group_line(group: &RunGroup) -> String {
+    if group.runs == 1 {
+        return run_line(&group.last);
+    }
+    let failed = match group.failed {
+        0 => String::new(),
+        number => format!(", {number} failed"),
+    };
+    format!(
+        "- {}: {} runs{failed}, last {}\n",
+        group.title,
+        group.runs,
+        group.last.outcome()
+    )
 }
 
 fn list(out: &mut String, heading: &str, items: &[ReportItem]) {
@@ -293,17 +368,11 @@ pub fn render_markdown(report: &Report) -> String {
     list(&mut out, "Decisions", &report.decisions);
     list(&mut out, "Tasks done", &report.tasks_done);
     list(&mut out, "Reminders done", &report.reminders_done);
-    if !report.test_runs.is_empty() {
+    if !report.test_runs.is_empty() || !report.hook_runs.is_empty() {
         out.push_str("\n## Test runs\n");
     }
-    for run in &report.test_runs {
-        out.push_str(&format!(
-            "- {}: {}: {}\n",
-            stamp(run.started_at),
-            run.title,
-            run.outcome()
-        ));
-    }
+    out.extend(report.test_runs.iter().map(run_line));
+    out.extend(report.hook_runs.iter().map(group_line));
     if report.is_empty() {
         out.push_str("\nNothing recorded in this period.\n");
     }
