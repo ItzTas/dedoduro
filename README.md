@@ -412,13 +412,20 @@ The plugin records a result only when it can tell what it was:
 
 - The exit code decides when it belongs to the test command.
 - When it doesn't, as in `cargo test | tail -20`, the plugin reads the summary in the output of
-  cargo, nextest, go, pytest, vitest, jest or Playwright. A visible failure counts as failed. A
-  pass needs the whole end of a passing run, so `| grep` can never show one.
-- A JUnit report written during the run gives the result, the counts and the failed cases. The
-  plugin looks at the path in the command (`--junitxml`, `--outputFile`, `--log-junit` and the
-  like), then at `junit.xml`, `test-results/junit.xml`, `reports/junit.xml` and
-  `target/nextest/*/junit.xml`, from the folder up to the repository's root. Reports over 4 MiB are
-  skipped. A report with no failures never turns a failed command into a passed run.
+  cargo, nextest, go, pytest, vitest, jest or Playwright. A visible failure counts as failed. The
+  output shows a pass only when it keeps the whole end of a passing run, which `| grep` does not.
+- A JUnit report written during the run adds to that result and never overrules it. A report with
+  a failure goes with a failed run, and when neither the exit code nor the output shows a result it
+  records a failed run by itself. A passed run takes a report only when the report has no failure
+  and the output gave no counts. A report never turns a run into a passed one.
+
+The plugin looks for the report at the path in the command (`--junitxml`, `--outputFile`,
+`--log-junit` and the like), then at `junit.xml`, `test-results/junit.xml`, `reports/junit.xml` and
+`target/nextest/*/junit.xml`, from the folder up to the repository's root. Reports over 4 MiB are
+skipped.
+
+When there are no totals to read, as with `go test` without `-v`, the counts of the run are all
+zero. They mean "not known", not "no tests".
 
 Nothing is recorded for:
 
@@ -428,8 +435,11 @@ Nothing is recorded for:
 - a test command inside a script, a subshell, a loop, `bash -c`, `ssh` or a container;
 - options that run no test or hide failures, such as `--no-run`, `--help` or `make -k`;
 - a call that also runs `dedo test import`, which already records the run;
-- a folder the plugin cannot work out, as after `cd "$DIR"` or `cd ..`, or a test command with an
-  argument that points elsewhere (an absolute path, `~` or `..`);
+- a folder the plugin cannot work out, as after `cd "$DIR"` or `cd ..`, after `cd pkg` when
+  `pkg/pkg` also exists and the shell is already in `pkg`, or a test command with an argument that
+  points elsewhere (an absolute path, `~` or `..`);
+- a failed call whose `cd` names the folder the shell was already in and whose output has a `cd:`
+  error, which usually means no test ran;
 - a folder in no project, or in more than one;
 - a run while the server cannot be reached. It is not sent later. `claude -p` also stops the hook if
   it is still running when the session ends.
@@ -438,8 +448,8 @@ The command's output is not sent. The plugin sends the test command without its 
 assignments and redirections, with whatever follows an `=` replaced by `…`, cut at 300 characters.
 A value passed as a separate word, as in `--token abc`, is sent as typed. It also sends the result,
 the counts, the start and finish times, the session and subagent ids, the folder and the git
-remote. A JUnit report is sent whole, including any output the runner wrote into it, and the diary
-keeps its totals and failed cases, not the file.
+remote. A JUnit report, when one goes with the run, is sent whole, including any output the runner
+wrote into it, and the diary keeps its totals and failed cases, not the file.
 
 `search` finds these runs only with `kind: test_run` (`dedo search <text> --kind test_run`). The
 report sums them up in one line per title. They don't count towards flaky tests, because the code
