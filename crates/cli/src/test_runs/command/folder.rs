@@ -1,6 +1,6 @@
 use super::Folder;
-use super::runners::{Run, unwrapped};
-use super::shell::{List, Stage, mentions};
+use super::runners::Run;
+use super::shell::{List, Stage, Word, builtin_words, mentions};
 use brush_parser::word::{TildeExpr, WordPiece};
 use brush_parser::{ParserOptions, unquote_str};
 
@@ -8,16 +8,22 @@ pub(super) fn folder(lists: &[List], runs: &[Run]) -> Folder {
     let (Some(first), Some(last)) = (runs.first(), runs.last()) else {
         return Folder::Unknown;
     };
+    if runs.iter().any(|run| points_elsewhere(run.words)) {
+        return Folder::Unknown;
+    }
     let mut folder = Folder::Unchanged;
-    for (list_index, list) in lists.iter().enumerate().take(last.list + 1) {
+    for (list_index, list) in lists.iter().enumerate() {
         for (step_index, step) in list.steps.iter().enumerate() {
             let position = (list_index, step_index);
-            if position >= (last.list, last.step) {
-                break;
-            }
             let Some(target) = step.stages.iter().find_map(folder_change) else {
                 continue;
             };
+            if position >= (last.list, last.step) {
+                if is_anchored(&folder) {
+                    continue;
+                }
+                return Folder::Unknown;
+            }
             let guard = if list_index == first.list {
                 &list.steps[..=first.step]
             } else {
@@ -45,19 +51,90 @@ fn folder_change(stage: &Stage) -> Option<Option<String>> {
         }
         Stage::Simple { words, .. } => words,
     };
-    let words = unwrapped(words)?;
-    let words = match words.split_first() {
-        Some((first, rest)) if first.text == "builtin" => rest,
-        _ => words,
-    };
-    let (first, rest) = words.split_first()?;
+    let builtin = builtin_words(words);
+    let optioned = words[..words.len() - builtin.len()]
+        .iter()
+        .any(|word| word.text.starts_with('-'));
+    let (first, rest) = builtin.split_first()?;
     match first.text.as_str() {
         "cd" => Some(match rest {
-            [target] => literal(&target.raw),
+            [target] if !optioned => literal(&target.raw),
             _ => None,
         }),
         "pushd" | "popd" | "eval" => Some(None),
         _ => None,
+    }
+}
+
+fn is_anchored(folder: &Folder) -> bool {
+    matches!(folder, Folder::Literal(path) if path.starts_with('/') || path.starts_with("~/"))
+}
+
+fn points_elsewhere(words: &[Word]) -> bool {
+    let report_options = [
+        "--junitxml",
+        "--junit-xml",
+        "--outputFile",
+        "--outputFile.junit",
+        "--output-junit",
+        "--log-junit",
+    ];
+    let folder_options = [
+        "--manifest-path",
+        "--prefix",
+        "-C",
+        "--directory",
+        "--cwd",
+        "--dir",
+    ];
+    let mut arguments = words.iter().skip(1);
+    while let Some(word) = arguments.next() {
+        let (option, value) = match word.text.split_once('=') {
+            Some((option, value)) => (option, Some(value)),
+            None => (word.text.as_str(), None),
+        };
+        if report_options.contains(&option) {
+            if value.is_none() {
+                arguments.next();
+            }
+            continue;
+        }
+        if leaves_the_folder(&word.text) || value.is_some_and(leaves_the_folder) {
+            return true;
+        }
+        let target = if value.is_some() || option.starts_with("-C") && option != "-C" {
+            Some(word)
+        } else {
+            arguments.clone().next()
+        };
+        let names_a_folder = folder_options.contains(&option) || option.starts_with("-C");
+        if names_a_folder && target.is_some_and(|target| expands(&target.raw)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn leaves_the_folder(path: &str) -> bool {
+    path.starts_with(['/', '~']) || path.split('/').any(|part| part == "..")
+}
+
+fn expands(raw: &str) -> bool {
+    brush_parser::word::parse(raw, &ParserOptions::default()).map_or(true, |pieces| {
+        pieces.iter().any(|piece| is_expansion(&piece.piece))
+    })
+}
+
+fn is_expansion(piece: &WordPiece) -> bool {
+    match piece {
+        WordPiece::ParameterExpansion(_)
+        | WordPiece::CommandSubstitution(_)
+        | WordPiece::BackquotedCommandSubstitution(_)
+        | WordPiece::ArithmeticExpression(_) => true,
+        WordPiece::DoubleQuotedSequence(inner) | WordPiece::GettextDoubleQuotedSequence(inner) => {
+            inner.iter().any(|piece| is_expansion(&piece.piece))
+        }
+        _ => false,
     }
 }
 

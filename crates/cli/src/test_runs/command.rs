@@ -381,7 +381,15 @@ mod tests {
             ("cd a && cargo test || true", literal("a")),
             ("command cd a && cargo test", literal("a")),
             ("(cd a && make) && cargo test", Folder::Unchanged),
-            ("cargo test && cd a", Folder::Unchanged),
+            ("cargo test && cd a", Folder::Unknown),
+            ("cargo test && cd ../other", Folder::Unknown),
+            ("cargo test; cd ../other && cargo build", Folder::Unknown),
+            ("cd web && npm test; cd ../../other", Folder::Unknown),
+            ("cargo test && (cd ../other && make)", Folder::Unchanged),
+            ("cd /srv/app && cargo test; cd ..", literal("/srv/app")),
+            ("cd ~/app && cargo test; cd ..", literal("~/app")),
+            ("command -p cd a && cargo test", Folder::Unknown),
+            ("builtin cd a && cargo test", literal("a")),
             ("cd && cargo test", Folder::Unknown),
             ("cd - && cargo test", Folder::Unknown),
             ("cd -P a && cargo test", Folder::Unknown),
@@ -408,6 +416,52 @@ mod tests {
         ];
         for (line, folder) in cases {
             assert_eq!(found(line).folder, folder, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn test_pointed_at_another_folder_has_an_unknown_folder() {
+        let unknown = [
+            "pytest ../other/tests",
+            "pytest /srv/other/tests",
+            "vitest --root ../other",
+            "jest --rootDir=../other",
+            "ctest --test-dir ../other/build",
+            "mvn test -f ../other/pom.xml",
+            "gradle test -p ../other",
+            "dotnet test ../other/x.sln",
+            "phpunit -c ../other/phpunit.xml",
+            "cargo test --manifest-path ../o/Cargo.toml",
+            "cd /srv/app && pytest ../other",
+            "pytest ~/other",
+            "pytest a/../../b",
+            "cargo test --manifest-path \"$DIR/Cargo.toml\"",
+            "cargo test --manifest-path=$MANIFEST",
+            "npm test --prefix $DIR",
+            "go test -C \"$(pwd)\" ./...",
+            "go test -C$DIR ./...",
+            "npm test --directory=$DIR",
+            "bun test --cwd $DIR",
+            "dotnet test --dir ${DIR}",
+            "cargo test && pytest ../other",
+        ];
+        for line in unknown {
+            assert_eq!(found(line).folder, Folder::Unknown, "{line:?}");
+        }
+        let unchanged = [
+            "go test ./...",
+            "pytest tests/a.py::test_x",
+            "cargo test --manifest-path crates/a/Cargo.toml",
+            "pytest --junitxml=/tmp/r.xml",
+            "pytest --junit-xml /tmp/r.xml",
+            "vitest --outputFile=../r.xml",
+            "vitest --outputFile.junit ~/r.xml",
+            "playwright test --output-junit /tmp/r.xml",
+            "phpunit --log-junit ../r.xml",
+            "pytest \"$DIR\"",
+        ];
+        for line in unchanged {
+            assert_eq!(found(line).folder, Folder::Unchanged, "{line:?}");
         }
     }
 
