@@ -16,6 +16,9 @@ const PINNED_FACTOR: f64 = 1.1;
 const TRIGRAM_THRESHOLD: &str = "0.3";
 const SNIPPET_CHARS: usize = 160;
 const SNIPPET_LEAD: usize = 40;
+pub(crate) const NOT_A_HOOK_RUN: &str =
+    "NOT EXISTS (SELECT 1 FROM record_versions run WHERE run.id = r.current_version_id
+    AND r.kind = 'test_run' AND run.data->>'recorded_by' = 'hook')";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchQuery {
@@ -367,11 +370,7 @@ async fn ranked<C: ConnectionTrait>(
         filters.filter("c.category = {}::status_category", status);
     }
     if search.kind.as_deref() != Some("test_run") {
-        filters.conditions.push(
-            "NOT EXISTS (SELECT 1 FROM record_versions run WHERE run.id = r.current_version_id
-                 AND r.kind = 'test_run' AND run.data->>'recorded_by' = 'hook')"
-                .to_string(),
-        );
+        filters.conditions.push(NOT_A_HOOK_RUN.to_string());
     }
     filters.tags(&search.tags);
     filters.window(search.since, search.until);

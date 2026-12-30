@@ -3,6 +3,7 @@ use crate::entity::{record_versions, records};
 use crate::ids::RecordId;
 use crate::kinds::SessionData;
 use crate::model::{NewRecord, ProjectArg, VersionPatch};
+use crate::search::NOT_A_HOOK_RUN;
 use sea_orm::{ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, QueryOrder, SqlErr};
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -131,11 +132,12 @@ impl Store {
         let row = self
             .db
             .query_one_raw(sql(
-                "SELECT count(*) FROM records r
-                 WHERE r.author->>'session' = $1 AND r.id <> $2
-                   AND ($3::timestamptz IS NULL OR r.created_at > $3)
-                   AND NOT EXISTS (SELECT 1 FROM record_versions run WHERE run.id = r.current_version_id
-                       AND r.kind = 'test_run' AND run.data->>'recorded_by' = 'hook')",
+                &format!(
+                    "SELECT count(*) FROM records r
+                     WHERE r.author->>'session' = $1 AND r.id <> $2
+                       AND ($3::timestamptz IS NULL OR r.created_at > $3)
+                       AND {NOT_A_HOOK_RUN}"
+                ),
                 vec![session.into(), Uuid::from(id).into(), written.into()],
             ))
             .await?;
