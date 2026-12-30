@@ -346,4 +346,5 @@ async fn secret_in_an_inline_junit_message_is_redacted() {
         .as_str()
         .unwrap();
     assert!(message.contains("[REDACTED:github-pat]"), "{message}");
+    assert!(!run.to_string().contains(PAT), "{run}");
 }
