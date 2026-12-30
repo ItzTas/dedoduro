@@ -2,6 +2,7 @@ mod summary;
 
 use super::command::{Found, file_name};
 use serde::Serialize;
+use std::iter::Peekable;
 use std::str::Chars;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +55,7 @@ fn says_nothing(found: &Found, exit: Exit) -> bool {
 
 fn without_colours(output: &str) -> String {
     let mut shown = String::with_capacity(output.len());
-    let mut characters = output.chars();
+    let mut characters = output.chars().peekable();
     while let Some(character) = characters.next() {
         match character {
             '\x1b' => skip_escape(&mut characters),
@@ -65,13 +66,17 @@ fn without_colours(output: &str) -> String {
     shown
 }
 
-fn skip_escape(characters: &mut Chars) {
+fn skip_escape(characters: &mut Peekable<Chars>) {
     match characters.next() {
         Some('[') => {
             characters.find(|character| matches!(character, '@'..='~'));
         }
         Some(']') => {
-            characters.find(|character| matches!(character, '\x07' | '\\'));
+            while let Some(character) = characters.next_if(|character| *character != '\n') {
+                if matches!(character, '\x07' | '\\') {
+                    break;
+                }
+            }
         }
         Some('(' | ')') => {
             characters.next();
@@ -412,6 +417,19 @@ mod tests {
         assert_eq!(
             judged("cargo test | tee log", Exit::Success, &later_build),
             passed(Some([4, 0, 1]))
+        );
+    }
+
+    #[test]
+    fn unterminated_escape_ends_with_its_line() {
+        let output = format!(
+            "{}\x1b]raw\n{}",
+            fixture!("cargo-passed"),
+            fixture!("cargo-failed")
+        );
+        assert_eq!(
+            judged("cargo test | tee log", Exit::Success, &output),
+            failed(Some([5, 1, 2]))
         );
     }
 
