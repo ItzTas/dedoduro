@@ -205,12 +205,32 @@ impl Default for NotifyConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TestRunsConfig {
+    pub record: bool,
+    pub commands: Vec<String>,
+    pub reports: Vec<String>,
+}
+
+impl Default for TestRunsConfig {
+    fn default() -> Self {
+        Self {
+            record: true,
+            commands: Vec::new(),
+            reports: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub server: String,
     #[serde(default)]
     pub panel: PanelConfig,
     #[serde(default)]
     pub notify: NotifyConfig,
+    #[serde(default)]
+    pub test_runs: TestRunsConfig,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -234,6 +254,7 @@ impl Config {
             server,
             panel: PanelConfig::default(),
             notify: NotifyConfig::default(),
+            test_runs: TestRunsConfig::default(),
         }
     }
 
@@ -347,5 +368,21 @@ mod tests {
         assert_eq!(custom.notify.desktop_who, vec![Who::Agent]);
         assert_eq!(custom.notify.quiet_hours, "22:00-08:00".parse().ok());
         assert_eq!(custom.notify.urgency, Urgency::Critical);
+    }
+
+    #[test]
+    fn test_runs_section_defaults_and_overrides() {
+        let defaults: Config = toml::from_str("server = \"http://x\"\n").unwrap();
+        let custom: Config = toml::from_str(
+            "server = \"http://x\"\n[test_runs]\nrecord = false\ncommands = [\"make e2e\"]\nreports = [\"out/r.xml\"]\n",
+        )
+        .unwrap();
+
+        assert!(defaults.test_runs.record);
+        assert!(defaults.test_runs.commands.is_empty());
+        assert!(defaults.test_runs.reports.is_empty());
+        assert!(!custom.test_runs.record);
+        assert_eq!(custom.test_runs.commands, ["make e2e"]);
+        assert_eq!(custom.test_runs.reports, ["out/r.xml"]);
     }
 }
