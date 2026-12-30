@@ -1241,6 +1241,85 @@ async fn list_filters_and_pages_with_cursor() {
 }
 
 #[tokio::test]
+async fn list_leaves_hook_runs_out_unless_asked() {
+    let Some((_db, store)) = setup().await else {
+        return;
+    };
+    let place = project(&store, "dedoduro").await;
+    let run = |title: &str, path: Option<&str>, data: Value| json!({"kind": "test_run", "project": place.to_string(), "path": path, "title": title, "data": data});
+    let hook = json!({"mode": "automated", "recorded_by": "hook"});
+    let manual = json!({"mode": "manual"});
+    for title in ["first", "second", "third"] {
+        add(&store, json!({"kind": "note", "project": place.to_string(), "path": "docs/", "name": title, "title": title})).await;
+        add(&store, run(title, None, hook.clone())).await;
+        add(&store, run(title, Some("docs/"), hook.clone())).await;
+        add(&store, run(title, Some("runs/"), hook.clone())).await;
+        add(
+            &store,
+            json!({"kind": "note", "project": place.to_string(), "title": title}),
+        )
+        .await;
+    }
+    add(&store, run("by hand", None, manual)).await;
+    let context = ctx();
+    let list = |kind: Option<&str>, path: Option<&str>, cursor: Option<String>| {
+        store.list(
+            &context,
+            ListQuery {
+                project: ProjectArg::Id(place),
+                kind: kind.map(str::to_string),
+                path: path.map(str::to_string),
+                cursor,
+                limit: 3,
+                ..ListQuery::default()
+            },
+        )
+    };
+    let shown = |page: &dedoduro_core::store::ListPage| {
+        page.items
+            .iter()
+            .map(|item| format!("{} {}", item.kind, item.title.clone().unwrap_or_default()))
+            .collect::<Vec<_>>()
+    };
+    let folders = |page: &dedoduro_core::store::ListPage| {
+        page.folders
+            .iter()
+            .map(|folder| (folder.path.clone(), folder.count))
+            .collect::<Vec<_>>()
+    };
+
+    let root = list(None, Some(""), None).await.unwrap();
+    let rest = list(None, Some(""), root.next_cursor.clone())
+        .await
+        .unwrap();
+    let docs = list(None, Some("docs/"), None).await.unwrap();
+    let everywhere = list(None, None, None).await.unwrap();
+    let asked = list(Some("test_run"), Some(""), None).await.unwrap();
+
+    assert_eq!(
+        shown(&root),
+        ["test_run by hand", "note third", "note second"]
+    );
+    assert_eq!(folders(&root), [("docs/".to_string(), 3)]);
+    assert_eq!(shown(&rest), ["note first"]);
+    assert_eq!(rest.next_cursor, None);
+    assert_eq!(shown(&docs), ["note third", "note second", "note first"]);
+    assert_eq!(docs.next_cursor, None);
+    assert_eq!(
+        shown(&everywhere),
+        ["test_run by hand", "note third", "note third"]
+    );
+    assert_eq!(
+        shown(&asked),
+        ["test_run by hand", "test_run third", "test_run second"]
+    );
+    assert_eq!(
+        folders(&asked),
+        [("docs/".to_string(), 6), ("runs/".to_string(), 3)]
+    );
+}
+
+#[tokio::test]
 async fn define_kind_then_add_validates_against_schema() {
     let Some((_db, store)) = setup().await else {
         return;

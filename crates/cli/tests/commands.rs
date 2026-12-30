@@ -172,6 +172,12 @@ fn ls_and_tree_list_the_project() {
             json!({"kind": "note", "cwd": "~/work", "path": path, "name": name, "body": "text"}),
         );
     }
+    for _ in 0..25 {
+        server.post(
+            "/api/v1/add",
+            json!({"kind": "test_run", "cwd": "~/work", "title": "cargo test on local", "data": {"mode": "automated", "recorded_by": "hook"}}),
+        );
+    }
 
     let root = sandbox.run(&["ls"], "");
     let docs = sandbox.run(&["ls", "docs/"], "");
@@ -179,6 +185,7 @@ fn ls_and_tree_list_the_project() {
 
     assert!(root.stdout.contains("docs/  (2)"), "{}", root.stdout);
     assert!(root.stdout.contains("readme"), "{}", root.stdout);
+    assert!(!root.stdout.contains("cargo test"), "{}", root.stdout);
     assert!(docs.stdout.contains("docs/guide/  (1)"), "{}", docs.stdout);
     assert!(docs.stdout.contains("index"), "{}", docs.stdout);
     assert!(
@@ -187,6 +194,7 @@ fn ls_and_tree_list_the_project() {
         "{}",
         tree.stdout
     );
+    assert!(tree.stdout.contains("\nreadme"), "{}", tree.stdout);
 }
 
 #[test]

@@ -5,6 +5,7 @@ use super::{
 use crate::entity::{record_refs, record_tags, record_versions, records};
 use crate::ids::{RecordId, VersionId};
 use crate::model::{Category, ProjectArg, Reference, Tag, normalize_path};
+use crate::search::leave_hook_runs_out;
 use sea_orm::{ColumnTrait, EntityTrait, FromQueryResult, QueryFilter, QueryOrder};
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -275,13 +276,17 @@ impl Store {
         if !matches!(scope, Scope::Project(Some(_))) && query.kind.is_none() {
             filters.conditions.push("c.kind <> 'project'".to_string());
         }
+        leave_hook_runs_out(&mut filters, query.kind.as_deref());
         if let Some(status) = query.status {
             filters.filter("c.category = {}::status_category", status);
         }
         filters.tags(&query.tags);
         filters.window(query.since, query.until);
         let folders = match &folder {
-            Some(folder) if cursor.is_none() => self.folders(scope, folder.as_deref()).await?,
+            Some(folder) if cursor.is_none() => {
+                self.folders(scope, folder.as_deref(), query.kind.as_deref())
+                    .await?
+            }
             _ => Vec::new(),
         };
         match &folder {
@@ -345,14 +350,16 @@ impl Store {
         &self,
         scope: Scope,
         folder: Option<&str>,
+        kind: Option<&str>,
     ) -> Result<Vec<FolderEntry>, CoreError> {
         let mut filters = Query::default();
         filters.project(scope);
+        leave_hook_runs_out(&mut filters, kind);
         let prefix = filters.bind(folder.unwrap_or_default().to_string());
         let statement = format!(
             "SELECT {prefix} || split_part(substr(c.path, length({prefix}) + 1), '/', 1) || '/' AS path,
                     count(*) FILTER (WHERE c.kind <> 'folder') AS count
-             FROM record_current c
+             FROM record_current c JOIN records r ON r.id = c.record_id
              WHERE {} AND starts_with(c.path, {prefix}) AND c.path <> {prefix} AND c.kind <> 'comment'
              GROUP BY 1 ORDER BY 1",
             filters.sql()

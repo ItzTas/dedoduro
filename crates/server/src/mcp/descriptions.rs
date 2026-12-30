@@ -22,7 +22,7 @@ pub const GET: &str = "Read a record with links and comments, or one version. On
 
 pub const HISTORY: &str = "A record's versions and events.";
 
-pub const LIST: &str = "List records by project, kind, path (like ls), status category, tags or period. view report with since builds the project's report.";
+pub const LIST: &str = "List records by project, kind, path (like ls), status category, tags or period. view report with since builds the project's report. Runs recorded by the plugin are listed only with kind: test_run.";
 
 pub const SEARCH: &str = "Ranked search of titles, bodies, error messages and refs (SEI numbers, uuids, commits) across every project, or only in project. Runs recorded by the plugin are found only with kind: test_run.";
 

@@ -20,6 +20,12 @@ pub(crate) const NOT_A_HOOK_RUN: &str =
     "NOT EXISTS (SELECT 1 FROM record_versions run WHERE run.id = r.current_version_id
     AND r.kind = 'test_run' AND run.data->>'recorded_by' = 'hook')";
 
+pub(crate) fn leave_hook_runs_out(filters: &mut Query, kind: Option<&str>) {
+    if kind != Some("test_run") {
+        filters.conditions.push(NOT_A_HOOK_RUN.to_string());
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchQuery {
     pub query: String,
@@ -369,9 +375,7 @@ async fn ranked<C: ConnectionTrait>(
     if let Some(status) = search.status {
         filters.filter("c.category = {}::status_category", status);
     }
-    if search.kind.as_deref() != Some("test_run") {
-        filters.conditions.push(NOT_A_HOOK_RUN.to_string());
-    }
+    leave_hook_runs_out(&mut filters, search.kind.as_deref());
     filters.tags(&search.tags);
     filters.window(search.since, search.until);
     filters.conditions.insert(0, ranking.condition.to_string());
