@@ -347,6 +347,36 @@ mod tests {
     }
 
     #[test]
+    fn assignments_given_to_an_option_or_spelled_loosely_are_left_out() {
+        let cases = [
+            ("dotnet test --environment=TOKEN=abc", "dotnet test"),
+            ("dotnet test -eTOKEN=abc", "dotnet test"),
+            ("dotnet test -ehttp_proxy=abc", "dotnet test"),
+            ("pytest --env=TOKEN=abc", "pytest"),
+            ("make test \"TOKEN = abc\"", "make test"),
+            ("make test my-token=abc", "make test"),
+            ("make test my.token=abc", "make test"),
+            ("make test TOKEN!=abc", "make test"),
+            ("pytest ${TOKEN:=abc}", "pytest ${TOKEN}"),
+            ("pytest \"${TOKEN=abc}\"", "pytest \"${TOKEN}\""),
+            ("pytest ${A:-${TOKEN:=abc}}", "pytest $(…)"),
+            ("pytest --junitxml=r.xml", "pytest --junitxml=r.xml"),
+            ("pytest -k \"a==b\"", "pytest -k \"a==b\""),
+            ("pytest ${A:-b}", "pytest ${A:-b}"),
+            (
+                "go test -count=1 -run=TestX -coverprofile=c.out",
+                "go test -count=1 -run=TestX -coverprofile=c.out",
+            ),
+            ("mvn test -Dtest=FooTest", "mvn test -Dtest=FooTest"),
+        ];
+        for (line, command) in cases {
+            let found = found(line);
+            assert_eq!(found.command, command, "{line:?}");
+            assert!(!found.arguments.join(" ").contains("abc"), "{line:?}");
+        }
+    }
+
+    #[test]
     fn expansions_stay_unexpanded() {
         assert_commands(&[
             ("cargo test \"$NAME\"", "cargo test \"$NAME\""),
