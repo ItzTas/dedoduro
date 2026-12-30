@@ -142,14 +142,16 @@ fn opens_a_file(item: &CommandPrefixOrSuffixItem) -> bool {
     let CommandPrefixOrSuffixItem::IoRedirect(redirect) = item else {
         return false;
     };
+    let can_fail = |word: &ast::Word| unquoted(&word.value) != "/dev/null";
     match redirect {
-        IoRedirect::OutputAndError(..) => true,
+        IoRedirect::OutputAndError(word, _) => can_fail(word),
         IoRedirect::File(_, _, target) => match target {
             IoFileRedirectTarget::Fd(_) => false,
+            IoFileRedirectTarget::Filename(word) => can_fail(word),
             IoFileRedirectTarget::Duplicate(word) => {
-                !word.value.chars().all(|c| c.is_ascii_digit() || c == '-')
+                can_fail(word) && !word.value.chars().all(|c| c.is_ascii_digit() || c == '-')
             }
-            _ => true,
+            IoFileRedirectTarget::ProcessSubstitution(..) => true,
         },
         _ => false,
     }
