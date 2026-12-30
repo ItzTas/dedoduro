@@ -1,0 +1,19 @@
+
+Running 3 tests using 1 worker
+
+  ✓  1 pw-td/math.spec.js:3:1 › adds (10ms)
+the log said: 3 failed
+  ✓  2 pw-td/math.spec.js:7:1 › prints a summary (3ms)
+  -  3 pw-td/math.spec.js:11:6 › is slow
+Error: teardown
+
+   at teardown.js:1
+
+> 1 | module.exports = () => { throw new Error("teardown"); };
+    |                                ^
+  2 |
+    at module.exports (/work/js/pw-td/teardown.js:1:32)
+
+  1 skipped
+  2 passed (1.0s)
+  1 error was not a part of any test, see above for details

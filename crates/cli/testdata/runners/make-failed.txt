@@ -1,0 +1,5 @@
+cd ../go-pass && go test ./...
+ok  	example.com/sample/math	(cached)
+ok  	example.com/sample/text	(cached)
+false
+make: *** [Makefile:3: test] Error 1

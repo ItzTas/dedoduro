@@ -1,0 +1,25 @@
+[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+[1m[92m     Running[0m unittests src/lib.rs (/work/target/pass/debug/build/sample/17d1d4c4c07a8be1/out/sample-17d1d4c4c07a8be1)
+
+running 3 tests
+test tests::adds ... [32mok[m
+test tests::prints_a_summary ... [32mok[m
+test tests::slow ... [33mignored[m
+
+test result: [32mok[m. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m tests/api.rs (/work/target/pass/debug/build/sample/f80fb6005c2f7073/out/api-f80fb6005c2f7073)
+
+running 1 test
+test adds_from_outside ... [32mok[m
+
+test result: [32mok[m. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m   Doc-tests[0m sample
+
+running 1 test
+test src/lib.rs - add (line 1) ... [32mok[m
+
+test result: [32mok[m. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+all doctests ran in 0.16s; merged doctests compilation took 0.15s

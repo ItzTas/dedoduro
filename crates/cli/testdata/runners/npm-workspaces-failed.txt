@@ -1,0 +1,16 @@
+
+> test
+> node -e "process.exit(1)"
+
+npm error Lifecycle script `test` failed with error:
+npm error code 1
+npm error path /work/js/ws/a
+npm error workspace a
+npm error location /work/js/ws/a
+npm error command failed
+npm error command sh -c node -e "process.exit(1)"
+
+
+> test
+> node -e "process.exit(0)"
+

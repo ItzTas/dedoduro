@@ -10,7 +10,8 @@ use folder::folder;
 use output::output;
 use redaction::without_substitutions;
 use runners::runs;
-use shell::{Word, file_name, read, unquoted};
+pub(super) use shell::file_name;
+use shell::{Word, read, unquoted};
 
 const COMMAND_LIMIT: usize = 300;
 

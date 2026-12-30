@@ -169,7 +169,7 @@ pub(super) fn program(word: &Word) -> &str {
     file_name(&word.text)
 }
 
-pub(super) fn file_name(path: &str) -> &str {
+pub(in crate::test_runs) fn file_name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 

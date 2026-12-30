@@ -1,0 +1,2 @@
+ok  	example.com/sample/math	0.003s
+ok  	example.com/sample/text	0.002s

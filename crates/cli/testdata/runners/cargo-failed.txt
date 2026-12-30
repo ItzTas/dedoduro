@@ -1,0 +1,25 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running unittests src/lib.rs (/work/target/fail/debug/build/sample/17d1d4c4c07a8be1/out/sample-17d1d4c4c07a8be1)
+
+running 3 tests
+test tests::prints_a_summary ... ok
+test tests::adds ... FAILED
+test tests::slow ... ignored
+
+failures:
+
+---- tests::adds stdout ----
+
+thread 'tests::adds' (3490411) panicked at src/lib.rs:12:9:
+assertion `left == right` failed
+  left: 4
+ right: 5
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::adds
+
+test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

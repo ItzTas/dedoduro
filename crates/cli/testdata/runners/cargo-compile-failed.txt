@@ -1,0 +1,11 @@
+   Compiling sample v0.1.0 (/work/rust-broken)
+error[E0425]: cannot find value `nothing` in this scope
+ --> src/lib.rs:5:12
+  |
+5 |     left + nothing
+  |            ^^^^^^^ not found in this scope
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `sample` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `sample` (lib test) due to 1 previous error

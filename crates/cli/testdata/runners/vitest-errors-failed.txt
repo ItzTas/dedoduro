@@ -1,0 +1,31 @@
+
+ RUN  v5.1.2 /work/js/vt-err
+
+⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯
+
+Vitest caught 1 unhandled error during the test run.
+This might cause false positive tests. Resolve unhandled errors to make sure your tests are not affected.
+
+⎯⎯⎯⎯⎯ Uncaught Exception ⎯⎯⎯⎯⎯
+Error: late
+ ❯ Timeout._onTimeout leak.test.js:2:46
+      1| import { it } from "vitest";
+      2| it("leaks", () => { setTimeout(() => { throw new Error("late"); }, 0);…
+       |                                              ^
+      3|
+ ❯ listOnTimeout ../node:internal/timers:685:17
+ ❯ process.processTimers ../node:internal/timers:618:7
+
+This error originated in "leak.test.js" test file. It doesn't mean the error was thrown inside the file itself, but while it was running.
+The last test to run before this error was "leaks". This means either:
+- the error was thrown while Vitest was running this test, or
+- the error was thrown after the test completed, and this was the most recent test at that point.
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+
+
+ Test Files  2 passed (2)
+      Tests  2 passed (2)
+     Errors  1 error
+   Start at  02:56:25
+   Duration  214ms (transform 43%, import 26%, tests 22%, worker 9%)
+

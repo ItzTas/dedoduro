@@ -1,0 +1,10 @@
+
+Running 3 tests using 1 worker
+
+  ✓  1 pw-pass/math.spec.js:3:1 › adds (6ms)
+the log said: 3 failed
+  ✓  2 pw-pass/math.spec.js:7:1 › prints a summary (0ms)
+  -  3 pw-pass/math.spec.js:11:6 › is slow
+
+  1 skipped
+  2 passed (567ms)

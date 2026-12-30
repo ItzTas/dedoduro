@@ -1,0 +1,30 @@
+FAIL jt-fail/math.test.js
+  ● Console
+
+    console.log
+      the log said: Tests: 3 failed, 3 total
+
+      at Object.log (math.test.js:6:13)
+
+  ● math › adds
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 3
+    Received: 2
+
+      1 | describe("math", () => {
+      2 |   it("adds", () => {
+    > 3 |     expect(1 + 1).toBe(3);
+        |                   ^
+      4 |   });
+      5 |   it("prints a summary", () => {
+      6 |     console.log("the log said: Tests: 3 failed, 3 total");
+
+      at Object.toBe (math.test.js:3:19)
+
+Test Suites: 1 failed, 1 passed, 2 total
+Tests:       1 failed, 1 skipped, 1 todo, 2 passed, 5 total
+Snapshots:   0 total
+Time:        0.624 s
+Ran all test suites.

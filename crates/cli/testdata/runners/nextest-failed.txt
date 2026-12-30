@@ -1,0 +1,32 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+────────────
+ Nextest run ID e10a2781-a16a-4451-a52e-493941dd9aa3 with nextest profile: default
+    Starting 3 tests across 2 binaries (1 test skipped)
+        PASS [   0.003s] (1/3) sample tests::prints_a_summary
+        PASS [   0.004s] (2/3) sample::api adds_from_outside
+        FAIL [   0.004s] (3/3) sample tests::adds
+  stdout ───
+
+    running 1 test
+    test tests::adds ... FAILED
+
+    failures:
+
+    failures:
+        tests::adds
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'tests::adds' (3490573) panicked at src/lib.rs:12:9:
+    assertion `left == right` failed
+      left: 4
+     right: 5
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+  Cancelling due to test failure: 
+────────────
+     Summary [   0.005s] 3 tests run: 2 passed, 1 failed, 1 skipped
+        FAIL [   0.004s] (3/3) sample tests::adds
+error: test run failed

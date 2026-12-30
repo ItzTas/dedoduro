@@ -1,0 +1,9 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+────────────
+ Nextest run ID 37a82215-e0af-4299-bfad-6cdac3db995e with nextest profile: default
+    Starting 3 tests across 2 binaries (1 test skipped)
+        PASS [   0.009s] (1/3) sample tests::prints_a_summary
+        PASS [   0.012s] (2/3) sample tests::adds
+        PASS [   0.017s] (3/3) sample::api adds_from_outside
+────────────
+     Summary [   0.018s] 3 tests run: 3 passed, 1 skipped

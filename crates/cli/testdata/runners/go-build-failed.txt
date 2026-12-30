@@ -1,0 +1,5 @@
+# example.com/sample/math [example.com/sample/math.test]
+math/math.go:3:37: undefined: nothing
+FAIL	example.com/sample/math [build failed]
+ok  	example.com/sample/text	0.002s
+FAIL
