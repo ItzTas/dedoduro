@@ -217,6 +217,14 @@ mod tests {
     }
 
     #[test]
+    fn symbolic_link_is_not_a_report() {
+        let root = repository();
+        let target = write(root.path(), "out/real.xml", STARTED + 5);
+        std::os::unix::fs::symlink(&target, root.path().join("junit.xml")).unwrap();
+        assert_eq!(report("jest", root.path(), &[]), None);
+    }
+
+    #[test]
     fn search_stops_at_the_repository_root() {
         let outer = tempfile::tempdir().unwrap();
         write(outer.path(), "junit.xml", STARTED + 5);
