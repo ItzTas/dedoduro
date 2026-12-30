@@ -1190,10 +1190,15 @@ fn refused_report_without_a_verdict_is_one_line_without_its_content() {
 }
 
 fn capturing_server() -> (String, Receiver<String>) {
+    scripted_server(&[])
+}
+
+fn scripted_server(first_statuses: &'static [u16]) -> (String, Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
+        let mut statuses = first_statuses.iter();
         for stream in listener.incoming() {
             let mut reader = BufReader::new(stream.unwrap());
             let mut length = 0;
@@ -1206,10 +1211,12 @@ fn capturing_server() -> (String, Receiver<String>) {
             }
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
-            reader
-                .get_mut()
-                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
-                .unwrap();
+            let status = statuses.next().unwrap_or(&200);
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 {status} Scripted\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
+            )
+            .unwrap();
             sender.send(String::from_utf8(body).unwrap()).unwrap();
         }
     });
@@ -1373,9 +1380,8 @@ fn long_output_without_its_file_is_not_a_pass() {
     let sandbox = server.sandbox();
     server.project("alpha", "~/work");
     let oversized = sandbox.dirs.home.join("oversized.txt");
-    fs::write(&oversized, CARGO_PASSED).unwrap();
-    let file = fs::File::options().write(true).open(&oversized).unwrap();
-    file.set_len(16 * 1024 * 1024 + 1).unwrap();
+    let padding = "\n".repeat(16 * 1024 * 1024 + 1 - CARGO_PASSED.len());
+    fs::write(&oversized, padding + CARGO_PASSED).unwrap();
 
     for file in [sandbox.dirs.home.join("missing.txt"), oversized] {
         silently_recorded(
@@ -1697,4 +1703,40 @@ fn line_break_in_an_argument_stays_out_of_the_title() {
     let run = only_run(&server, "alpha");
     assert_eq!(data_of(&run)["command"], "pytest -k \"a or b\"");
     assert_eq!(run["version"]["title"], "pytest -k \"a or b\" on local");
+}
+
+#[test]
+fn report_is_looked_for_where_a_linked_folder_really_is() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+    let elsewhere = sandbox.dirs.home.join("elsewhere");
+    fs::create_dir_all(elsewhere.join(".git")).unwrap();
+    fs::create_dir_all(elsewhere.join("member")).unwrap();
+    write_report(&elsewhere.join("junit.xml"), NEXTEST_REPORT);
+    let link = sandbox.cwd.join("link");
+    std::os::unix::fs::symlink(elsewhere.join("member"), &link).unwrap();
+
+    silently_recorded(&sandbox, &succeeded(&link, "jest | grep x", ""));
+
+    assert_eq!(data_of(&only_run(&server, "alpha"))["result"], "failed");
+}
+
+#[test]
+fn report_too_large_for_the_request_is_left_out() {
+    let (url, requests) = scripted_server(&[413]);
+    let sandbox = Sandbox::logged_in(&url, "ddr_token");
+    write_report(&sandbox.cwd.join("junit.xml"), NEXTEST_REPORT);
+
+    silently_recorded(
+        &sandbox,
+        &failed(&sandbox.cwd, "cargo test", 101, CARGO_FAILED),
+    );
+
+    let first = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+    let second: Value =
+        serde_json::from_str(&requests.recv_timeout(Duration::from_secs(5)).unwrap()).unwrap();
+    assert!(first.contains("\"junit_xml\""), "{first}");
+    assert_eq!(second.get("junit_xml"), None);
+    assert_eq!(second["data"]["result"], "failed");
 }
