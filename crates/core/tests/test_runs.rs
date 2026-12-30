@@ -581,3 +581,50 @@ async fn recorded_by_accepts_only_hook() {
         "{refused:?}"
     );
 }
+
+#[tokio::test]
+async fn report_sums_up_hook_runs_by_title() {
+    let Some(fx) = fixture().await else { return };
+    fx.hook_run("cargo test", &[]).await;
+    fx.hook_run("cargo test", &[]).await;
+    fx.hook_run("cargo test", &["a"]).await;
+    fx.hook_run("pytest", &[]).await;
+    fx.finished_run("make test", &[], &["a"]).await;
+
+    let report = fx
+        .store
+        .report(fx.project, BASE, BASE + time::Duration::days(1), None)
+        .await
+        .unwrap();
+    let text = render_markdown(&report);
+
+    assert!(
+        text.ends_with(
+            "\n## Test runs\n\
+             - 2026-12-15 10:05: nextest: passed (1 passed)\n\
+             - cargo test: 3 runs, 1 failed, last failed (1 failed)\n\
+             - 2026-12-15 10:04: pytest: passed\n"
+        ),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn report_leaves_out_a_zero_failed_count() {
+    let Some(fx) = fixture().await else { return };
+    fx.hook_run("cargo test", &[]).await;
+    fx.hook_run("cargo test", &[]).await;
+
+    let report = fx
+        .store
+        .report(fx.project, BASE, BASE + time::Duration::days(1), None)
+        .await
+        .unwrap();
+    let text = render_markdown(&report);
+
+    assert!(
+        text.ends_with("\n## Test runs\n- cargo test: 2 runs, last passed\n"),
+        "{text}"
+    );
+    assert!(!text.contains("Nothing recorded"), "{text}");
+}
