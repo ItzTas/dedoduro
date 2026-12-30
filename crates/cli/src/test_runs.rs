@@ -69,10 +69,6 @@ pub fn record(call: &Call, context: &Context, timeout: Duration) -> anyhow::Resu
         found.output = Output::Filtered;
     }
     let verdict = verdict::judge(&found, call.exit, whole.as_deref().unwrap_or(call.output));
-    let report = report.filter(|xml| proves_a_result(xml, call.exit, found.tests));
-    if report.is_none() && verdict.is_none() {
-        return Ok(());
-    }
     let run = Run {
         found,
         folder,
@@ -80,10 +76,17 @@ pub fn record(call: &Call, context: &Context, timeout: Duration) -> anyhow::Resu
         finished,
     };
     let body = request(call, &run, &context.dirs.home)?;
+    let reported = report.and_then(|xml| with_report(&body, xml, verdict.as_ref()));
+    let plain = verdict.map(|verdict| with_verdict(&body, &verdict));
+    let (first, fallback) = match (reported, plain) {
+        (Some(reported), plain) => (reported, plain),
+        (None, Some(plain)) => (plain, None),
+        (None, None) => return Ok(()),
+    };
     let Some(connection) = Connection::with_config(config, &context.store, timeout)? else {
         return Ok(());
     };
-    send(&connection, &body, report, verdict.as_ref())
+    send(&connection, &first, fallback)
 }
 
 fn folder_of(folder: &Folder, cwd: &Path, home: &Path) -> Option<PathBuf> {
@@ -142,9 +145,52 @@ fn whole_output(path: &Path) -> Option<String> {
     (bytes.len() as u64 <= WHOLE_OUTPUT_LIMIT).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn proves_a_result(report: &str, exit: Exit, tests: usize) -> bool {
-    let shows_a_failure = report.contains("<failure") || report.contains("<error");
-    shows_a_failure || exit == Exit::Success && tests == 1
+#[derive(Debug, PartialEq, Eq)]
+enum Part {
+    LeftOut,
+    Sent,
+    SentAsFailed,
+}
+
+fn part_of(report: &str, verdict: Option<&Verdict>) -> Part {
+    let passed = verdict.is_some_and(|verdict| !verdict.failed);
+    if shows_a_failure(report) {
+        return if passed {
+            Part::LeftOut
+        } else {
+            Part::SentAsFailed
+        };
+    }
+    if passed && verdict.is_some_and(|verdict| verdict.counts.is_none()) {
+        return Part::Sent;
+    }
+    Part::LeftOut
+}
+
+fn shows_a_failure(report: &str) -> bool {
+    let hidden = [("<![CDATA[", "]]>"), ("<!--", "-->")];
+    let mut rest = report;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at..];
+        if let Some((open, close)) = hidden.iter().find(|(open, _)| rest.starts_with(open)) {
+            let Some(end) = rest[open.len()..].find(close) else {
+                return false;
+            };
+            rest = &rest[open.len() + end + close.len()..];
+            continue;
+        }
+        rest = &rest[1..];
+        if ["failure", "error"].iter().any(|name| names(rest, name)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn names(tag: &str, name: &str) -> bool {
+    tag.strip_prefix(name).is_some_and(|rest| {
+        !rest.starts_with(|next: char| next.is_alphanumeric() || "-_.:".contains(next))
+    })
 }
 
 fn request(call: &Call, run: &Run, home: &Path) -> anyhow::Result<Value> {
@@ -172,13 +218,17 @@ fn request(call: &Call, run: &Run, home: &Path) -> anyhow::Result<Value> {
     Ok(Value::Object(body))
 }
 
-fn with_report(body: &Value, xml: String, verdict: Option<&Verdict>) -> Value {
+fn with_report(body: &Value, xml: String, verdict: Option<&Verdict>) -> Option<Value> {
+    let part = part_of(&xml, verdict);
+    if part == Part::LeftOut {
+        return None;
+    }
     let mut body = body.clone();
-    body["junit_xml"] = Value::String(xml);
-    if verdict.is_some_and(|verdict| verdict.failed) {
+    if part == Part::SentAsFailed {
         body["data"]["result"] = json!("failed");
     }
-    body
+    body["junit_xml"] = Value::String(xml);
+    Some(body)
 }
 
 fn with_verdict(body: &Value, verdict: &Verdict) -> Value {
@@ -190,25 +240,16 @@ fn with_verdict(body: &Value, verdict: &Verdict) -> Value {
     body
 }
 
-fn send(
-    connection: &Connection,
-    body: &Value,
-    report: Option<String>,
-    verdict: Option<&Verdict>,
-) -> anyhow::Result<()> {
+fn send(connection: &Connection, first: &Value, fallback: Option<Value>) -> anyhow::Result<()> {
     let add = |body: &Value| connection.client.post(&["api", "v1", "add"], body);
-    let reported = report.map(|xml| add(&with_report(body, xml, verdict)));
-    let plain = verdict.map(|verdict| with_verdict(body, verdict));
-    let sent = match (reported, plain) {
+    let sent = match (add(first), fallback) {
         (
-            None
-            | Some(Err(ClientError::Refused {
+            Err(ClientError::Refused {
                 status: 400 | 413, ..
-            })),
-            Some(plain),
-        ) => add(&plain),
-        (Some(sent), _) => sent,
-        (None, None) => return Ok(()),
+            }),
+            Some(fallback),
+        ) => add(&fallback),
+        (sent, _) => sent,
     };
     match sent {
         Ok(_) => Ok(()),
@@ -221,5 +262,82 @@ fn send(
             bail!("the server refused the test run (status {status})")
         }
         Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use verdict::Counts;
+
+    const FAILING: &str = "<testsuite><testcase><failure/></testcase></testsuite>";
+    const CLEAN: &str = "<testsuite><testcase/></testsuite>";
+
+    fn verdict(failed: bool) -> Verdict {
+        Verdict {
+            failed,
+            counts: None,
+        }
+    }
+
+    #[test]
+    fn failure_in_the_report_of_a_failed_run_is_sent_as_failed() {
+        assert_eq!(part_of(FAILING, Some(&verdict(true))), Part::SentAsFailed);
+    }
+
+    #[test]
+    fn clean_report_of_a_failed_run_is_left_out() {
+        assert_eq!(part_of(CLEAN, Some(&verdict(true))), Part::LeftOut);
+    }
+
+    #[test]
+    fn failure_in_the_report_of_a_passed_run_is_left_out() {
+        assert_eq!(part_of(FAILING, Some(&verdict(false))), Part::LeftOut);
+    }
+
+    #[test]
+    fn clean_report_gives_a_passed_run_its_missing_counts() {
+        assert_eq!(part_of(CLEAN, Some(&verdict(false))), Part::Sent);
+    }
+
+    #[test]
+    fn clean_report_does_not_replace_the_counts_of_the_output() {
+        let counted = Verdict {
+            failed: false,
+            counts: Some(Counts::default()),
+        };
+        assert_eq!(part_of(CLEAN, Some(&counted)), Part::LeftOut);
+    }
+
+    #[test]
+    fn failure_in_the_report_alone_makes_a_failed_run() {
+        assert_eq!(part_of(FAILING, None), Part::SentAsFailed);
+    }
+
+    #[test]
+    fn clean_report_alone_is_left_out() {
+        assert_eq!(part_of(CLEAN, None), Part::LeftOut);
+    }
+
+    #[test]
+    fn failure_is_an_element_outside_cdata_and_comments() {
+        for report in [
+            "<failure>",
+            "<failure message=\"x\">",
+            "<error/>",
+            "<a><![CDATA[x]]></a><error\n>",
+            "<testsuites><failure",
+        ] {
+            assert!(shows_a_failure(report), "{report}");
+        }
+        for report in [
+            "<a><![CDATA[<failure/>]]></a>",
+            "<![CDATA[<error/>",
+            "<!-- <failure/> -->",
+            "<failures/><errorCount/><error-log/>",
+            "&lt;failure>",
+        ] {
+            assert!(!shows_a_failure(report), "{report}");
+        }
     }
 }

@@ -1456,7 +1456,7 @@ fn configured_command_is_recorded() {
     server.project("alpha", "~/work");
     write_report(&sandbox.cwd.join("out/e2e.xml"), NEXTEST_REPORT);
 
-    silently_recorded(&sandbox, &succeeded(&sandbox.cwd, "make e2e", ""));
+    silently_recorded(&sandbox, &succeeded(&sandbox.cwd, "make e2e | tail -1", ""));
 
     let run = only_run(&server, "alpha");
     assert_eq!(run["version"]["title"], "make e2e on local");
@@ -1540,4 +1540,85 @@ fn plugin_hooks_record_test_runs() {
 
         assert_eq!(outcome.code, 0, "{command}: {}", outcome.stderr);
     }
+}
+
+#[test]
+fn clean_report_never_passes_a_run_the_output_cannot_vouch_for() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+    write_report(&sandbox.cwd.join("junit.xml"), CLEAN_REPORT);
+    let cases = [
+        (
+            "make test 2>&1 | tail -5",
+            include_str!("../testdata/runners/make-failed.txt"),
+        ),
+        (
+            "pytest --cov=mod --cov-fail-under=90 --junitxml=junit.xml 2>&1 | tail -15",
+            include_str!("../testdata/runners/pytest-coverage-failed.txt"),
+        ),
+        (
+            "jest 2>&1 | tail -20",
+            include_str!("../testdata/runners/jest-coverage-failed.txt"),
+        ),
+        (
+            "vitest run --outputFile=junit.xml 2>&1 | tail -30",
+            include_str!("../testdata/runners/vitest-teardown-failed.txt"),
+        ),
+        (
+            "./e2e.sh && cargo test 2>&1 | grep Compiling",
+            "   Compiling sample v0.1.0",
+        ),
+    ];
+
+    for (command, output) in cases {
+        silently_recorded(&sandbox, &succeeded(&sandbox.cwd, command, output));
+
+        let passed: Vec<Value> = runs(&server, "alpha")
+            .into_iter()
+            .filter(|run| data_of(run)["result"] == "passed")
+            .collect();
+        assert_eq!(passed, Vec::<Value>::new(), "{command}");
+    }
+}
+
+#[test]
+fn report_of_another_suite_leaves_a_passed_run_as_it_is() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+    write_report(&sandbox.cwd.join("junit.xml"), NEXTEST_REPORT);
+    write_report(&sandbox.cwd.join("reports/junit.xml"), NEXTEST_REPORT);
+    let output = include_str!("../testdata/runners/jest-passed.txt");
+
+    silently_recorded(&sandbox, &succeeded(&sandbox.cwd, "jest", output));
+    write_report(&sandbox.cwd.join("junit.xml"), CLEAN_REPORT);
+    fs::remove_file(sandbox.cwd.join("reports/junit.xml")).unwrap();
+    silently_recorded(&sandbox, &succeeded(&sandbox.cwd, "jest", output));
+
+    let found = runs(&server, "alpha");
+    assert_eq!(found.len(), 2);
+    for run in &found {
+        assert_eq!(data_of(run)["result"], "passed");
+        assert_eq!(data_of(run)["cases"], json!([]));
+        assert!(
+            data_of(run)["counts"]["passed"].as_u64().unwrap() > 1,
+            "{run}"
+        );
+    }
+}
+
+#[test]
+fn failure_printed_by_a_passing_test_is_no_failure_in_the_report() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+    write_report(
+        &sandbox.cwd.join("junit.xml"),
+        "<testsuites><testsuite name=\"s\" tests=\"1\"><testcase name=\"a\" classname=\"s\"><system-out><![CDATA[<failure message=\"x\">]]></system-out></testcase></testsuite></testsuites>",
+    );
+
+    silently_recorded(&sandbox, &succeeded(&sandbox.cwd, "jest | grep x", ""));
+
+    assert_eq!(runs(&server, "alpha"), Vec::<Value>::new());
 }
