@@ -4,6 +4,7 @@ pub(super) struct Run<'a> {
     pub(super) list: usize,
     pub(super) step: usize,
     pub(super) words: &'a [Word],
+    pub(super) under_timeout: bool,
 }
 
 pub(super) fn unwrapped(words: &[Word]) -> Option<&[Word]> {
@@ -57,10 +58,16 @@ pub(super) fn runs<'a>(lists: &'a [List], extra: &[String]) -> Vec<Run<'a>> {
             let Some(Stage::Simple { words, .. }) = entry.stages.first() else {
                 continue;
             };
-            let Some(words) = unwrapped(words).filter(|words| is_test(words, &extra)) else {
+            let Some(inner) = unwrapped(words).filter(|words| is_test(words, &extra)) else {
                 continue;
             };
-            runs.push(Run { list, step, words });
+            let wrappers = &words[..words.len() - inner.len()];
+            runs.push(Run {
+                list,
+                step,
+                words: inner,
+                under_timeout: wrappers.iter().any(|word| program(word) == "timeout"),
+            });
         }
     }
     runs

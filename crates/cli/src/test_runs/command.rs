@@ -22,6 +22,7 @@ pub struct Found {
     pub certainty: Certainty,
     pub output: Output,
     pub tests: usize,
+    pub under_timeout: bool,
     pub arguments: Vec<String>,
 }
 
@@ -66,6 +67,7 @@ pub fn find(line: &str, extra: &[String]) -> Option<Found> {
             .map(|run| output(&lists[run.list].steps[run.step].stages))
             .max()?,
         tests: runs.len(),
+        under_timeout: runs.iter().any(|run| run.under_timeout),
         arguments: words.map(|word| word.text.clone()).collect(),
     })
 }
@@ -227,6 +229,20 @@ mod tests {
             "timeout --bogus 60 cargo test",
             "timeout 60",
         ]);
+    }
+
+    #[test]
+    fn timeout_around_a_test_command_is_noted() {
+        for line in [
+            "timeout 60 cargo test",
+            "env A=b timeout -k 5 60 pytest | tail -5",
+            "cargo test && timeout 9 npm test",
+        ] {
+            assert!(found(line).under_timeout, "{line:?}");
+        }
+        for line in ["cargo test", "timeout 60 cargo build && cargo test"] {
+            assert!(!found(line).under_timeout, "{line:?}");
+        }
     }
 
     #[test]
