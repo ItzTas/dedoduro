@@ -43,7 +43,7 @@ pub fn judge(found: &Found, exit: Exit, output: &str) -> Option<Verdict> {
     Some(Verdict { failed, counts })
 }
 
-fn says_nothing(found: &Found, exit: Exit) -> bool {
+pub fn says_nothing(found: &Found, exit: Exit) -> bool {
     let Exit::Failure(code) = exit else {
         return false;
     };

@@ -15,7 +15,11 @@ pub enum ClientError {
     #[error("cannot reach the server: {0}")]
     Unreachable(#[source] reqwest::Error),
     #[error("{message}")]
-    Refused { status: u16, message: String },
+    Refused {
+        status: u16,
+        code: String,
+        message: String,
+    },
     #[error("the server sent an answer that cannot be read: {0}")]
     Unreadable(String),
 }
@@ -157,9 +161,12 @@ fn read(request: RequestBuilder) -> Result<Reply, ClientError> {
     if status.is_success() {
         return Ok(Reply { body });
     }
+    let envelope: Value = serde_json::from_str(&body).unwrap_or_default();
+    let field = |name: &str| envelope.get(name).and_then(Value::as_str);
     Err(ClientError::Refused {
         status: status.as_u16(),
-        message: envelope_message(&body).unwrap_or_else(|| status.to_string()),
+        code: field("error").unwrap_or_default().to_owned(),
+        message: field("message").map_or_else(|| status.to_string(), str::to_owned),
     })
 }
 
@@ -173,11 +180,6 @@ pub fn endpoint(base: &Url, segments: &[&str], query: &[(&str, &str)]) -> Result
         url.query_pairs_mut().extend_pairs(query);
     }
     Ok(url)
-}
-
-fn envelope_message(body: &str) -> Option<String> {
-    let value: Value = serde_json::from_str(body).ok()?;
-    value.get("message")?.as_str().map(str::to_owned)
 }
 
 #[cfg(test)]

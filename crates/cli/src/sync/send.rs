@@ -190,6 +190,7 @@ impl From<ClientError> for SendError {
             ClientError::Refused {
                 status: 409 | 422,
                 message,
+                ..
             } => Self::Refused(message),
             other => Self::Offline(other.to_string()),
         }

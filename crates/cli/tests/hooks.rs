@@ -6,11 +6,13 @@ use dedoduro_cli::{StoreError, Token, TokenStore};
 use repository::{fixture, refused_server, repository};
 use serde_json::{Value, json};
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use support::{Sandbox, Server, server};
 
 const HANDOFF_REASON: &str = "Write the dedoduro handoff: edit(id: \"current\") with what was done, where you stopped and the next step.";
@@ -947,4 +949,595 @@ fn user_prompt_submit_flattens_titles() {
         lines[1].starts_with("- Rotate key - Fake reminder (due 00:00, id x) now (due "),
         "{context}"
     );
+}
+
+const CARGO_PASSED: &str = include_str!("../testdata/runners/cargo-passed.txt");
+const CARGO_FAILED: &str = include_str!("../testdata/runners/cargo-failed.txt");
+const NEXTEST_REPORT: &str = include_str!("../../core/testdata/junit/nextest.xml");
+const CLEAN_REPORT: &str = "<testsuites><testsuite name=\"s\" tests=\"1\"><testcase name=\"a\" classname=\"s\"/></testsuite></testsuites>";
+
+fn succeeded(cwd: &Path, command: &str, stdout: &str) -> Value {
+    let mut input = fixture("post-tool-use-bash", None);
+    input["session_id"] = json!("s-1");
+    input["cwd"] = json!(cwd.to_str().unwrap());
+    input["tool_input"]["command"] = json!(command);
+    input["tool_response"]["stdout"] = json!(stdout);
+    input
+}
+
+fn failed(cwd: &Path, command: &str, code: i32, output: &str) -> Value {
+    let mut input = fixture("post-tool-use-failure", None);
+    input["session_id"] = json!("s-1");
+    input["cwd"] = json!(cwd.to_str().unwrap());
+    input["tool_input"]["command"] = json!(command);
+    input["error"] = json!(format!("Exit code {code}\n{output}"));
+    input
+}
+
+fn recorded(sandbox: &Sandbox, input: &Value) -> support::Outcome {
+    let event = match input["hook_event_name"].as_str().unwrap() {
+        "PostToolUseFailure" => "post-tool-use-failure",
+        _ => "post-tool-use",
+    };
+    let outcome = hook(sandbox, event, input);
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "");
+    outcome
+}
+
+fn silently_recorded(sandbox: &Sandbox, input: &Value) {
+    assert_eq!(recorded(sandbox, input).stderr, "");
+}
+
+fn runs(server: &Server, project: &str) -> Vec<Value> {
+    let listed = server.post(
+        "/api/v1/list",
+        json!({"project": project, "kind": "test_run"}),
+    );
+    listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| server.post("/api/v1/get", json!({"id": item["id"]})))
+        .collect()
+}
+
+fn only_run(server: &Server, project: &str) -> Value {
+    let mut found = runs(server, project);
+    assert_eq!(found.len(), 1, "{found:?}");
+    found.remove(0)
+}
+
+fn data_of(run: &Value) -> &Value {
+    &run["version"]["data"]
+}
+
+fn write_report(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(1_797_328_800))
+        .unwrap();
+}
+
+#[test]
+fn passing_test_command_is_recorded() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    let project = server.project("alpha", "~/work");
+    repository(&sandbox.cwd, "git@example.test:org/app.git");
+    let mut input = succeeded(&sandbox.cwd, "cargo test -p x", CARGO_PASSED);
+    input["agent_id"] = json!("agent-7");
+    input["duration_ms"] = json!(2500);
+
+    silently_recorded(&sandbox, &input);
+
+    let run = only_run(&server, "alpha");
+    assert_eq!(run["project"], project);
+    assert_eq!(run["author"]["session"], "s-1");
+    assert_eq!(run["author"]["agent"], "agent-7");
+    assert_eq!(run["version"]["title"], "cargo test -p x on local");
+    assert_eq!(run["version"]["status"], "finished");
+    assert_eq!(
+        *data_of(&run),
+        json!({
+            "mode": "automated",
+            "recorded_by": "hook",
+            "command": "cargo test -p x",
+            "environment": "local",
+            "started_at": "2026-12-15T09:59:57.5Z",
+            "finished_at": "2026-12-15T10:00:00Z",
+            "result": "passed",
+            "counts": {"passed": 4, "failed": 0, "skipped": 1},
+            "cases": []
+        })
+    );
+}
+
+#[test]
+fn failing_test_command_is_recorded_as_failed() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+
+    silently_recorded(
+        &sandbox,
+        &failed(&sandbox.cwd, "cargo test", 101, CARGO_FAILED),
+    );
+
+    let run = only_run(&server, "alpha");
+    assert_eq!(data_of(&run)["result"], "failed");
+    assert_eq!(
+        data_of(&run)["counts"],
+        json!({"passed": 1, "failed": 1, "skipped": 1})
+    );
+}
+
+#[test]
+fn run_without_a_result_is_not_recorded() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+    write_report(&sandbox.cwd.join("junit.xml"), NEXTEST_REPORT);
+    let mut unnumbered = failed(&sandbox.cwd, "cargo test", 101, CARGO_FAILED);
+    unnumbered["error"] = json!("the command was not allowed");
+
+    silently_recorded(&sandbox, &unnumbered);
+    silently_recorded(&sandbox, &failed(&sandbox.cwd, "cargo test", 137, ""));
+
+    assert_eq!(runs(&server, "alpha"), Vec::<Value>::new());
+}
+
+#[test]
+fn failure_behind_a_pipe_is_recorded_as_failed() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+
+    silently_recorded(
+        &sandbox,
+        &succeeded(&sandbox.cwd, "cargo test 2>&1 | tail -20", CARGO_FAILED),
+    );
+
+    assert_eq!(data_of(&only_run(&server, "alpha"))["result"], "failed");
+}
+
+#[test]
+fn fresh_junit_report_gives_the_failed_cases() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+    write_report(
+        &sandbox.cwd.join("target/nextest/ci/junit.xml"),
+        NEXTEST_REPORT,
+    );
+
+    silently_recorded(
+        &sandbox,
+        &succeeded(&sandbox.cwd, "cargo nextest run | grep weighs", ""),
+    );
+
+    let run = only_run(&server, "alpha");
+    let data = data_of(&run);
+    assert_eq!(data["result"], "failed");
+    assert_eq!(data["recorded_by"], "hook");
+    assert_eq!(data["command"], "cargo nextest run");
+    assert_eq!(data["finished_at"], "2026-12-15T10:00:00Z");
+    assert_eq!(
+        data["counts"],
+        json!({"passed": 3, "failed": 1, "skipped": 1})
+    );
+    assert_eq!(
+        data["cases"][0]["name"],
+        "orchard-core::harvest::weighs_baskets"
+    );
+}
+
+#[test]
+fn failed_run_is_not_passed_by_a_report_without_failures() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+    write_report(&sandbox.cwd.join("junit.xml"), CLEAN_REPORT);
+
+    silently_recorded(&sandbox, &failed(&sandbox.cwd, "cargo test; false", 1, ""));
+    silently_recorded(
+        &sandbox,
+        &succeeded(&sandbox.cwd, "jest | cat; vitest run | cat", ""),
+    );
+
+    assert_eq!(runs(&server, "alpha"), Vec::<Value>::new());
+
+    silently_recorded(&sandbox, &failed(&sandbox.cwd, "cargo test", 101, ""));
+
+    assert_eq!(data_of(&only_run(&server, "alpha"))["result"], "failed");
+}
+
+#[test]
+fn refused_report_falls_back_to_the_verdict() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+    write_report(&sandbox.cwd.join("junit.xml"), "<testsuites><failure");
+
+    silently_recorded(
+        &sandbox,
+        &failed(&sandbox.cwd, "cargo test", 101, CARGO_FAILED),
+    );
+
+    let run = only_run(&server, "alpha");
+    assert_eq!(data_of(&run)["result"], "failed");
+    assert_eq!(data_of(&run)["counts"]["failed"], 1);
+}
+
+#[test]
+fn refused_report_without_a_verdict_is_one_line_without_its_content() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+    write_report(
+        &sandbox.cwd.join("junit.xml"),
+        "<testsuites><failure marker-in-report",
+    );
+
+    let outcome = recorded(&sandbox, &succeeded(&sandbox.cwd, "jest | grep x", ""));
+
+    assert_eq!(
+        outcome.stderr,
+        "dedo hook: the server refused the test run (status 400)\n"
+    );
+    assert_eq!(runs(&server, "alpha"), Vec::<Value>::new());
+}
+
+fn capturing_server() -> (String, Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut reader = BufReader::new(stream.unwrap());
+            let mut length = 0;
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+                .unwrap();
+            sender.send(String::from_utf8(body).unwrap()).unwrap();
+        }
+    });
+    (url, receiver)
+}
+
+#[test]
+fn test_run_sends_no_assignment_and_no_output() {
+    let (url, requests) = capturing_server();
+    let sandbox = Sandbox::logged_in(&url, "ddr_token");
+    let output = format!("marker-printed-by-the-test\n{CARGO_PASSED}");
+
+    silently_recorded(
+        &sandbox,
+        &succeeded(
+            &sandbox.cwd,
+            "TOKEN=s3cret-value cargo test 2>err-file-name",
+            &output,
+        ),
+    );
+
+    let body = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(body.contains("\"command\":\"cargo test\""), "{body}");
+    for absent in [
+        "TOKEN",
+        "s3cret-value",
+        "err-file-name",
+        "marker-printed-by-the-test",
+        "running ",
+    ] {
+        assert!(!body.contains(absent), "{absent}: {body}");
+    }
+}
+
+fn two_projects(server: &Server) -> Sandbox {
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+    server.project("beta", "~/other");
+    fs::create_dir_all(sandbox.dirs.home.join("other")).unwrap();
+    sandbox
+}
+
+#[test]
+fn test_run_after_cd_lands_in_the_other_project() {
+    let Some(server) = server() else { return };
+    let sandbox = two_projects(&server);
+    let other = sandbox.dirs.home.join("other");
+    let absolute = format!("cd {} && cargo test", other.display());
+    let cases = [
+        (&sandbox.cwd, "cd ../other && cargo test"),
+        (&other, "cd ../other && cargo test"),
+        (&sandbox.cwd, "cd ~/other && cargo test"),
+        (&sandbox.cwd, absolute.as_str()),
+    ];
+
+    for (cwd, command) in cases {
+        silently_recorded(&sandbox, &succeeded(cwd, command, CARGO_PASSED));
+    }
+
+    assert_eq!(runs(&server, "beta").len(), cases.len());
+    assert_eq!(runs(&server, "alpha"), Vec::<Value>::new());
+}
+
+#[test]
+fn test_run_after_an_unknown_cd_is_not_recorded() {
+    let Some(server) = server() else { return };
+    let sandbox = two_projects(&server);
+
+    for command in [
+        "cd \"$DIR\" && cargo test",
+        "cd missing && cargo test",
+        "cd /missing/folder && cargo test",
+    ] {
+        silently_recorded(&sandbox, &succeeded(&sandbox.cwd, command, CARGO_PASSED));
+    }
+
+    assert_eq!(runs(&server, "alpha"), Vec::<Value>::new());
+    assert_eq!(runs(&server, "beta"), Vec::<Value>::new());
+}
+
+#[test]
+fn test_run_after_cd_to_the_parent_is_not_recorded() {
+    let Some(server) = server() else { return };
+    let sandbox = two_projects(&server);
+    server.project("home", "~");
+
+    silently_recorded(
+        &sandbox,
+        &succeeded(&sandbox.cwd, "cd .. && cargo test", CARGO_PASSED),
+    );
+
+    assert_eq!(runs(&server, "home"), Vec::<Value>::new());
+    assert_eq!(runs(&server, "alpha"), Vec::<Value>::new());
+}
+
+#[test]
+fn test_run_outside_projects_is_silent() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/elsewhere");
+    let input = succeeded(&sandbox.cwd, "cargo test", CARGO_PASSED);
+
+    silently_recorded(&sandbox, &input);
+    server.project("beta", "~/work");
+    server.project("gamma", "~/work");
+    silently_recorded(&sandbox, &input);
+
+    for project in ["alpha", "beta", "gamma"] {
+        assert_eq!(runs(&server, project), Vec::<Value>::new());
+    }
+}
+
+#[test]
+fn background_command_is_not_recorded() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+    let plain = succeeded(&sandbox.cwd, "cargo test", CARGO_PASSED);
+    let mut sent_back = plain.clone();
+    sent_back["tool_response"]["backgroundTaskId"] = json!("b1");
+    let mut asked = plain.clone();
+    asked["tool_input"]["run_in_background"] = json!(true);
+    let mut interrupted = plain;
+    interrupted["tool_response"]["interrupted"] = json!(true);
+    let mut cancelled = failed(&sandbox.cwd, "cargo test", 101, CARGO_FAILED);
+    cancelled["is_interrupt"] = json!(true);
+    let ampersand = succeeded(&sandbox.cwd, "cargo test &", CARGO_PASSED);
+
+    for input in [sent_back, asked, interrupted, cancelled, ampersand] {
+        silently_recorded(&sandbox, &input);
+    }
+
+    assert_eq!(runs(&server, "alpha"), Vec::<Value>::new());
+}
+
+fn persisted(sandbox: &Sandbox, command: &str, shown: &str, file: &Path) -> Value {
+    let mut input = succeeded(&sandbox.cwd, command, shown);
+    input["tool_response"]["persistedOutputPath"] = json!(file.to_str().unwrap());
+    input
+}
+
+#[test]
+fn long_output_is_read_from_its_file() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+    let file = sandbox.dirs.home.join("output.txt");
+    fs::write(&file, CARGO_FAILED).unwrap();
+
+    silently_recorded(
+        &sandbox,
+        &persisted(&sandbox, "cargo test 2>&1 | cat", "   Compiling", &file),
+    );
+
+    assert_eq!(data_of(&only_run(&server, "alpha"))["result"], "failed");
+}
+
+#[test]
+fn long_output_without_its_file_is_not_a_pass() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+    let oversized = sandbox.dirs.home.join("oversized.txt");
+    fs::write(&oversized, CARGO_PASSED).unwrap();
+    let file = fs::File::options().write(true).open(&oversized).unwrap();
+    file.set_len(16 * 1024 * 1024 + 1).unwrap();
+
+    for file in [sandbox.dirs.home.join("missing.txt"), oversized] {
+        silently_recorded(
+            &sandbox,
+            &persisted(&sandbox, "cargo test 2>&1 | cat", CARGO_PASSED, &file),
+        );
+    }
+
+    assert_eq!(runs(&server, "alpha"), Vec::<Value>::new());
+}
+
+struct PanickingStore;
+
+impl TokenStore for PanickingStore {
+    fn get(&self, _: &str) -> Result<Option<Token>, StoreError> {
+        panic!("the keyring was read")
+    }
+
+    fn set(&self, _: &str, _: &Token) -> Result<(), StoreError> {
+        panic!("the keyring was written")
+    }
+
+    fn delete(&self, _: &str) -> Result<(), StoreError> {
+        panic!("the keyring was written")
+    }
+}
+
+#[test]
+fn other_commands_need_no_keyring_and_no_server() {
+    let sandbox = Sandbox::logged_in(&refused_server(), "ddr_token");
+
+    for command in ["ls -la", "git commit -m \"run cargo test\"", "cargo build"] {
+        for input in [
+            succeeded(&sandbox.cwd, command, ""),
+            failed(&sandbox.cwd, command, 1, ""),
+        ] {
+            let event = match input["hook_event_name"].as_str().unwrap() {
+                "PostToolUseFailure" => "post-tool-use-failure",
+                _ => "post-tool-use",
+            };
+            let outcome = sandbox.run_with(
+                Arc::new(PanickingStore),
+                &["hook", "claude-code", event],
+                &input.to_string(),
+            );
+
+            assert_eq!(outcome.code, 0);
+            assert_eq!(outcome.stdout, "");
+            assert_eq!(outcome.stderr, "", "{command}");
+        }
+    }
+}
+
+#[test]
+fn recording_can_be_turned_off() {
+    let sandbox = Sandbox::new();
+    sandbox.configure(
+        &refused_server(),
+        "ddr_token",
+        "[test_runs]\nrecord = false\n",
+    );
+
+    silently_recorded(
+        &sandbox,
+        &succeeded(&sandbox.cwd, "cargo test", CARGO_PASSED),
+    );
+}
+
+#[test]
+fn configured_command_is_recorded() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    sandbox.configure(
+        &server.url,
+        &server.token,
+        "[test_runs]\ncommands = [\"make e2e\"]\nreports = [\"out/e2e.xml\"]\n",
+    );
+    server.project("alpha", "~/work");
+    write_report(&sandbox.cwd.join("out/e2e.xml"), NEXTEST_REPORT);
+
+    silently_recorded(&sandbox, &succeeded(&sandbox.cwd, "make e2e", ""));
+
+    let run = only_run(&server, "alpha");
+    assert_eq!(run["version"]["title"], "make e2e on local");
+    assert_eq!(data_of(&run)["counts"]["failed"], 1);
+}
+
+#[test]
+fn unreachable_server_is_one_line_on_stderr() {
+    let sandbox = Sandbox::logged_in(&refused_server(), "ddr_token");
+    let output = format!("marker-printed-by-the-test\n{CARGO_PASSED}");
+
+    let outcome = recorded(&sandbox, &succeeded(&sandbox.cwd, "cargo test", &output));
+
+    assert_eq!(outcome.stderr.lines().count(), 1, "{}", outcome.stderr);
+    assert!(
+        outcome.stderr.starts_with("dedo hook: "),
+        "{}",
+        outcome.stderr
+    );
+    assert!(!outcome.stderr.contains("marker"), "{}", outcome.stderr);
+}
+
+#[test]
+fn write_and_edit_still_mark_documents() {
+    for tool in ["Write", "Edit", "MultiEdit"] {
+        let sandbox = Sandbox::new();
+        repository(&sandbox.cwd, "git@example.test:org/app.git");
+        let plan = sandbox.cwd.join("docs/superpowers/plans/a.md");
+        fs::create_dir_all(plan.parent().unwrap()).unwrap();
+        fs::write(&plan, "# A").unwrap();
+        let mut input = fixture("post-tool-use", None);
+        input["tool_name"] = json!(tool);
+        input["cwd"] = json!(sandbox.cwd.to_str().unwrap());
+        input["tool_input"]["file_path"] = json!(plan.to_str().unwrap());
+
+        silently_recorded(&sandbox, &input);
+
+        let pending = fs::read_to_string(sandbox.dirs.state.join("sync/pending.json")).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Vec<PathBuf>>(&pending).unwrap(),
+            vec![sandbox.cwd.clone()],
+            "{tool}"
+        );
+    }
+}
+
+#[test]
+fn plugin_hooks_record_test_runs() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/hooks/hooks.json");
+    let plugin: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let sandbox = Sandbox::new();
+
+    for (event, command) in [
+        ("PostToolUse", "dedo hook claude-code post-tool-use"),
+        (
+            "PostToolUseFailure",
+            "dedo hook claude-code post-tool-use-failure",
+        ),
+    ] {
+        let entry = plugin["hooks"][event]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["matcher"] == "Bash")
+            .unwrap_or_else(|| panic!("no Bash entry for {event}"));
+        assert_eq!(
+            entry["hooks"],
+            json!([{"type": "command", "command": command, "async": true, "timeout": 10}])
+        );
+    }
+    let commands = plugin["hooks"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|entries| entries.as_array().unwrap())
+        .flat_map(|entry| entry["hooks"].as_array().unwrap())
+        .map(|hook| hook["command"].as_str().unwrap());
+    for command in commands {
+        let name = command.strip_prefix("dedo hook claude-code ").unwrap();
+        let outcome = sandbox.run(&["hook", "claude-code", name], "{}");
+
+        assert_eq!(outcome.code, 0, "{command}: {}", outcome.stderr);
+    }
 }

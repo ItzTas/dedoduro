@@ -5,7 +5,8 @@ use crate::config::{Config, Level};
 use crate::notify::inbox::{self, InboxLine};
 use crate::render::flatten;
 use crate::sync::{self, Repository, SendError, Trigger};
-use anyhow::Context as _;
+use crate::test_runs::{self, Call, verdict::Exit};
+use anyhow::{Context as _, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::io::Write;
@@ -16,6 +17,7 @@ use time::{Date, OffsetDateTime};
 const TIMEOUT: Duration = Duration::from_secs(2);
 const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
 const SESSION_END_TIMEOUT: Duration = Duration::from_secs(1);
+const SHELL_TOOL: &str = "Bash";
 const NAMED_OBSOLETE: usize = 5;
 const NOT_LOGGED_IN: &str = "dedoduro: not logged in (run dedo login)";
 const UNREACHABLE: &str = "dedoduro: server unreachable";
@@ -26,9 +28,17 @@ struct Input {
     session_id: String,
     cwd: Option<String>,
     agent_id: Option<String>,
+    tool_name: Option<String>,
     source: Option<String>,
     #[serde(default)]
     tool_input: Map<String, Value>,
+    #[serde(default)]
+    tool_response: Value,
+    error: Option<String>,
+    #[serde(default)]
+    is_interrupt: bool,
+    #[serde(default)]
+    duration_ms: u64,
     #[serde(default)]
     stop_hook_active: bool,
 }
@@ -88,7 +98,8 @@ struct Handoff {
 }
 
 fn parse(text: &str) -> anyhow::Result<Input> {
-    serde_json::from_str(text).context("the hook input is not the JSON Claude Code sends")
+    serde_json::from_str(text)
+        .map_err(|_| anyhow!("the hook input is not the JSON Claude Code sends"))
 }
 
 fn encode(value: &impl Serialize) -> anyhow::Result<String> {
@@ -309,6 +320,69 @@ fn due_label(due: time::PrimitiveDateTime, today: Date) -> String {
 
 pub fn post_tool_use(text: &str, context: &Context) -> anyhow::Result<()> {
     let input = parse(text)?;
+    if input.tool_name.as_deref() == Some(SHELL_TOOL) {
+        return record_success(&input, context);
+    }
+    mark_documents(input, context)
+}
+
+pub fn post_tool_use_failure(text: &str, context: &Context) -> anyhow::Result<()> {
+    let input = parse(text)?;
+    if input.tool_name.as_deref() != Some(SHELL_TOOL) || input.is_interrupt {
+        return Ok(());
+    }
+    let Some((code, output)) = input.error.as_deref().and_then(exit_code) else {
+        return Ok(());
+    };
+    record(&input, Exit::Failure(code), output, None, context)
+}
+
+fn exit_code(error: &str) -> Option<(i32, &str)> {
+    let (first, output) = error.split_once('\n').unwrap_or((error, ""));
+    let code = first.strip_prefix("Exit code ")?.trim().parse().ok()?;
+    Some((code, output))
+}
+
+fn record_success(input: &Input, context: &Context) -> anyhow::Result<()> {
+    let response = &input.tool_response;
+    let interrupted = response["interrupted"] == Value::Bool(true);
+    if interrupted || !response["backgroundTaskId"].is_null() {
+        return Ok(());
+    }
+    let Some(stdout) = response["stdout"].as_str() else {
+        return Ok(());
+    };
+    let whole = response["persistedOutputPath"].as_str().map(Path::new);
+    record(input, Exit::Success, stdout, whole, context)
+}
+
+fn record(
+    input: &Input,
+    exit: Exit,
+    output: &str,
+    whole_output: Option<&Path>,
+    context: &Context,
+) -> anyhow::Result<()> {
+    if input.tool_input.get("run_in_background") == Some(&Value::Bool(true)) {
+        return Ok(());
+    }
+    let Some(command) = input.tool_input.get("command").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let call = Call {
+        command,
+        exit,
+        output,
+        whole_output,
+        cwd: input.cwd.as_ref().map_or(&context.cwd, Path::new),
+        duration: Duration::from_millis(input.duration_ms),
+        session: &input.session_id,
+        agent: input.agent_id.as_deref(),
+    };
+    test_runs::record(&call, context, TIMEOUT)
+}
+
+fn mark_documents(input: Input, context: &Context) -> anyhow::Result<()> {
     let Some(file) = input.tool_input.get("file_path").and_then(Value::as_str) else {
         return Ok(());
     };

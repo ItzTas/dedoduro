@@ -129,6 +129,7 @@ pub enum HookAgent {
 pub enum ClaudeCodeEvent {
     PreToolUse,
     PostToolUse,
+    PostToolUseFailure,
     SessionStart,
     UserPromptSubmit,
     Stop,
