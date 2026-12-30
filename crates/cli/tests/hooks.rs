@@ -1668,3 +1668,33 @@ fn test_run_in_the_folder_the_cd_already_entered_is_recorded() {
     results.sort();
     assert_eq!(results, ["\"failed\"", "\"passed\""]);
 }
+
+#[test]
+fn duration_out_of_range_is_one_line_on_stderr() {
+    let sandbox = Sandbox::logged_in(&refused_server(), "ddr_token");
+    let mut input = succeeded(&sandbox.cwd, "cargo test", CARGO_PASSED);
+    input["duration_ms"] = json!(u64::MAX);
+
+    let outcome = recorded(&sandbox, &input);
+
+    assert_eq!(
+        outcome.stderr,
+        "dedo hook: the duration of the command is out of range\n"
+    );
+}
+
+#[test]
+fn line_break_in_an_argument_stays_out_of_the_title() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+
+    silently_recorded(
+        &sandbox,
+        &failed(&sandbox.cwd, "pytest -k \"a or\n b\"", 1, ""),
+    );
+
+    let run = only_run(&server, "alpha");
+    assert_eq!(data_of(&run)["command"], "pytest -k \"a or b\"");
+    assert_eq!(run["version"]["title"], "pytest -k \"a or b\" on local");
+}

@@ -8,7 +8,7 @@ use crate::config::Config;
 use crate::hook::Place;
 use crate::render::flatten;
 use crate::sync;
-use anyhow::{anyhow, bail};
+use anyhow::{Context as _, anyhow, bail};
 use command::{Folder, Found, Output};
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -59,7 +59,10 @@ pub fn record(call: &Call, context: &Context, timeout: Duration) -> anyhow::Resu
     }
     let folder = reading.folder;
     let finished = context.notify.clock.utc();
-    let started = finished - call.duration;
+    let started = time::Duration::try_from(call.duration)
+        .ok()
+        .and_then(|duration| finished.checked_sub(duration))
+        .context("the duration of the command is out of range")?;
     let report = folder
         .canonicalize()
         .ok()
@@ -222,7 +225,7 @@ fn names(tag: &str, name: &str) -> bool {
 }
 
 fn request(call: &Call, run: &Run, home: &Path) -> anyhow::Result<Value> {
-    let command = &run.found.command;
+    let command = flatten(&run.found.command);
     let mut body = Map::new();
     body.insert("kind".into(), json!("test_run"));
     body.insert("title".into(), json!(format!("{command} on local")));
