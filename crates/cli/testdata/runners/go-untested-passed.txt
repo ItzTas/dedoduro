@@ -1,0 +1,2 @@
+ok  	example.com/sample/a	0.002s
+?   	example.com/sample/b	[no test files]

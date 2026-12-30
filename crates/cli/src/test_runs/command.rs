@@ -235,6 +235,7 @@ mod tests {
     fn timeout_around_a_test_command_is_noted() {
         for line in [
             "timeout 60 cargo test",
+            "/usr/bin/timeout 60 cargo test",
             "env A=b timeout -k 5 60 pytest | tail -5",
             "cargo test && timeout 9 npm test",
         ] {

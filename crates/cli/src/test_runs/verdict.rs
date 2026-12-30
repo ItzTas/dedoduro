@@ -239,6 +239,7 @@ mod tests {
             (jest, fixture!("jest-coverage-data-failed"), None),
             (jest, fixture!("jest-skipped-suite-failed"), failed(None)),
             (pytest, fixture!("pytest-warnings-failed"), None),
+            (go, fixture!("go-untested-passed"), passed(None)),
             (
                 playwright,
                 fixture!("playwright-words-failed"),
