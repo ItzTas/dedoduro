@@ -1,0 +1,10 @@
+Snapshot Summary
+ › 1 snapshot removed from 1 test suite.
+   ↳ ./view.test.js
+       • b 1
+
+Test Suites: 1 passed, 1 total
+Tests:       1 passed, 1 total
+Snapshots:   1 removed, 1 passed, 1 total
+Time:        0.313 s
+Ran all test suites.

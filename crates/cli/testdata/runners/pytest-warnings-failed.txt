@@ -1,0 +1,15 @@
+============================= test session starts ==============================
+platform linux -- Python 3.13.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work/r2/warn
+collected 1 item
+
+test_warn.py .                                                           [100%]
+
+=============================== warnings summary ===============================
+test_warn.py::test_warns
+  /work/r2/warn/test_warn.py:5: UserWarning: old call
+    warnings.warn("old call")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+Tests pass, but maximum allowed warnings exceeded: 1 > 0
+========================= 1 passed, 1 warning in 0.01s =========================

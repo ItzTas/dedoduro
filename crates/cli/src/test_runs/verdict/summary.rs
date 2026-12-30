@@ -146,7 +146,9 @@ fn closes_a_passed_run(runner: Runner, lines: &[&str]) -> bool {
         Runner::Pytest => {
             pytest_total(last).is_some_and(|counts| counts.failed == 0)
                 && !any(|line| {
-                    line.starts_with("!!!!") || line.starts_with("FAIL Required test coverage")
+                    line.starts_with("!!!!")
+                        || line.starts_with("FAIL Required test coverage")
+                        || line.starts_with("Tests pass, but ")
                 })
         }
         Runner::Vitest => {
@@ -154,14 +156,7 @@ fn closes_a_passed_run(runner: Runner, lines: &[&str]) -> bool {
                 && any(|line| line.starts_with("      Tests  "))
                 && any(|line| line.starts_with(" Test Files  "))
         }
-        Runner::Jest => {
-            last.starts_with("Ran all test suites")
-                && any(|line| line.starts_with("Tests: "))
-                && any(|line| line.starts_with("Test Suites: "))
-                && !any(|line| {
-                    line.starts_with("Jest: Coverage for ") && line.contains(" does not meet ")
-                })
-        }
+        Runner::Jest => jest_closes_a_passed_run(lines) && !any(|line| line.starts_with("Jest: ")),
         Runner::Playwright => {
             let before = lines
                 .iter()
@@ -171,6 +166,34 @@ fn closes_a_passed_run(runner: Runner, lines: &[&str]) -> bool {
                 && before.is_some_and(|line| line.is_empty())
         }
     }
+}
+
+fn jest_closes_a_passed_run(lines: &[&str]) -> bool {
+    let [.., suites, tests, snapshots, time, ran] = lines else {
+        return false;
+    };
+    let snapshot_news = ["passed", "written", "updated", "removed", "file removed"];
+    holds_only(suites, "Test Suites: ", &["passed", "skipped"])
+        && holds_only(tests, "Tests: ", &["passed", "skipped", "todo"])
+        && holds_only(snapshots, "Snapshots: ", &snapshot_news)
+        && time.starts_with("Time: ")
+        && ran.starts_with("Ran all test suites")
+}
+
+fn holds_only(line: &str, label: &str, allowed: &[&str]) -> bool {
+    jest_items(line, label)
+        .is_some_and(|items| items.iter().all(|(_, word)| allowed.contains(word)))
+}
+
+fn jest_items<'a>(line: &'a str, label: &str) -> Option<Vec<(u32, &'a str)>> {
+    let rest = line.strip_prefix(label)?.trim_start();
+    let (items, total) = rest.rsplit_once(", ").unwrap_or(("", rest));
+    total.strip_suffix(" total")?;
+    items
+        .split(", ")
+        .filter(|text| !text.is_empty())
+        .map(item)
+        .collect()
 }
 
 fn does_not_compile(lines: &[&str]) -> bool {
@@ -334,12 +357,7 @@ fn vitest(lines: &[&str], view: View) -> Report {
 }
 
 fn jest(lines: &[&str], view: View) -> Report {
-    let tally = |line: &str, label: &str| {
-        let (items, total) = line.strip_prefix(label)?.trim_start().rsplit_once(", ")?;
-        item(total).filter(|(_, word)| *word == "total")?;
-        let items: Vec<(u32, &str)> = items.split(", ").map(item).collect::<Option<_>>()?;
-        Some(counted(&items))
-    };
+    let tally = |line: &str, label: &str| Some(counted(&jest_items(line, label)?));
     let tests = lines.iter().filter_map(|line| tally(line, "Tests: "));
     let suites = lines.iter().filter_map(|line| tally(line, "Test Suites: "));
     let mut report = totalled(tests.collect(), view);

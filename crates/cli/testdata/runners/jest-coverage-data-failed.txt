@@ -1,0 +1,12 @@
+----------|---------|----------|---------|---------|-------------------
+File      | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s 
+----------|---------|----------|---------|---------|-------------------
+All files |      50 |        0 |      50 |      40 |                   
+ mod.js   |      50 |        0 |      50 |      40 | 3-6               
+----------|---------|----------|---------|---------|-------------------
+Jest: Coverage data for ./nope.js was not found.
+Test Suites: 1 passed, 1 total
+Tests:       1 passed, 1 total
+Snapshots:   0 total
+Time:        0.382 s
+Ran all test suites.

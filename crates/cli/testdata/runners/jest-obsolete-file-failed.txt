@@ -1,0 +1,9 @@
+Snapshot Summary
+ › 1 snapshot file obsolete from 1 test suite. To remove it, run `npm run npx -- -u`.
+   ↳   • __snapshots__/view.test.js.snap
+
+Test Suites: 1 passed, 1 total
+Tests:       1 passed, 1 total
+Snapshots:   1 file obsolete, 0 total
+Time:        0.206 s, estimated 1 s
+Ran all test suites.

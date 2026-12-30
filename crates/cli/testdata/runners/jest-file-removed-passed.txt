@@ -1,0 +1,9 @@
+Snapshot Summary
+ › 1 snapshot file removed from 1 test suite.
+   ↳   • __snapshots__/view.test.js.snap
+
+Test Suites: 1 passed, 1 total
+Tests:       1 passed, 1 total
+Snapshots:   1 file removed, 0 total
+Time:        0.38 s
+Ran all test suites.

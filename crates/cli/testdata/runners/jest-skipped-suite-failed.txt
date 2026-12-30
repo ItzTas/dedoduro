@@ -1,0 +1,17 @@
+FAIL jt-skip/broken.test.js
+  ● Test suite failed to run
+
+    Cannot find module './missing' from 'broken.test.js'
+
+    > 1 | require("./missing");
+        | ^
+      2 |
+
+      at Resolver._throwModNotFoundError (../node_modules/jest-resolve/build/index.js:1031:11)
+      at Object.require (broken.test.js:1:1)
+
+Test Suites: 1 failed, 1 skipped, 1 passed, 2 of 3 total
+Tests:       1 skipped, 1 passed, 2 total
+Snapshots:   0 total
+Time:        0.589 s
+Ran all test suites.

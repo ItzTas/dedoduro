@@ -215,6 +215,31 @@ mod tests {
             (jest, fixture!("jest-coverage-failed"), None),
             (jest, fixture!("jest-teardown-failed"), None),
             (
+                jest,
+                fixture!("jest-written-passed"),
+                passed(Some([1, 0, 0])),
+            ),
+            (
+                jest,
+                fixture!("jest-updated-passed"),
+                passed(Some([1, 0, 0])),
+            ),
+            (
+                jest,
+                fixture!("jest-removed-passed"),
+                passed(Some([1, 0, 0])),
+            ),
+            (
+                jest,
+                fixture!("jest-file-removed-passed"),
+                passed(Some([1, 0, 0])),
+            ),
+            (jest, fixture!("jest-obsolete-failed"), None),
+            (jest, fixture!("jest-obsolete-file-failed"), None),
+            (jest, fixture!("jest-coverage-data-failed"), None),
+            (jest, fixture!("jest-skipped-suite-failed"), failed(None)),
+            (pytest, fixture!("pytest-warnings-failed"), None),
+            (
                 playwright,
                 fixture!("playwright-words-failed"),
                 failed(Some([1, 1, 1])),
@@ -367,6 +392,10 @@ mod tests {
             ("pytest", fixture!("pytest-exit-failed"), 5),
             ("jest", fixture!("jest-coverage-failed"), 8),
             ("jest", fixture!("jest-teardown-failed"), 20),
+            ("jest", fixture!("jest-obsolete-failed"), 20),
+            ("jest", fixture!("jest-obsolete-file-failed"), 20),
+            ("jest", fixture!("jest-coverage-data-failed"), 20),
+            ("pytest", fixture!("pytest-warnings-failed"), 5),
             ("vitest run", fixture!("vitest-teardown-failed"), 15),
         ];
         for (command, output, lines) in cases {
@@ -692,6 +721,21 @@ mod tests {
         let output = last(fixture!("pytest-failed"), 1);
         for line in ["npm test | tail -1", "pytest | grep passed"] {
             assert_eq!(judged(line, Exit::Success, &output), failed(None), "{line}");
+        }
+    }
+
+    #[test]
+    fn jest_pass_needs_every_line_of_its_closing_block() {
+        let cases = [
+            ("Test Suites: 2 passed", "Test Suites: 2 pending"),
+            ("1 todo, 3 passed", "1 pending, 3 passed"),
+            ("Time:", "Took:"),
+            ("Ran all test suites.", "done"),
+        ];
+        for (from, to) in cases {
+            let output = fixture!("jest-passed").replace(from, to);
+            let verdict = judged("jest | tee log", Exit::Success, &output);
+            assert_eq!(verdict, None, "{to}");
         }
     }
 
