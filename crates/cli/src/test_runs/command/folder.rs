@@ -1,8 +1,10 @@
 use super::runners::Run;
 use super::shell::{List, Stage, Word, builtin_words, mentions, program};
 use super::{Folder, REPORT_OPTIONS};
-use brush_parser::word::{TildeExpr, WordPiece};
+use brush_parser::word::{TildeExpr, WordPiece, WordPieceWithSource};
 use brush_parser::{ParserOptions, unquote_str};
+
+const EXPANSION: char = '\0';
 
 pub(super) fn folder(lists: &[List], runs: &[Run]) -> Folder {
     let (Some(first), Some(last)) = (runs.first(), runs.last()) else {
@@ -94,7 +96,7 @@ fn points_elsewhere(words: &[Word]) -> bool {
             }
             continue;
         }
-        if is_elsewhere(&word.text) {
+        if is_elsewhere(&word.text) || starts_from_an_expansion(&word.raw) {
             return true;
         }
         let target = if value.is_some() || option.starts_with("-C") && option != "-C" {
@@ -130,7 +132,10 @@ fn is_moved(run: &Run, lists: &[List]) -> bool {
     run.words
         .iter()
         .any(|word| names_a_folder_option(&word.text))
-        || assignments.any(|word| expands(&word.raw) || is_elsewhere(&word.text))
+        || assignments.any(|word| {
+            let value = word.text.split_once('=').map_or("", |(_, value)| value);
+            expands(&word.raw) || is_elsewhere(&word.text) || is_elsewhere(value.trim())
+        })
 }
 
 fn names_a_folder_option(text: &str) -> bool {
@@ -152,16 +157,39 @@ fn is_elsewhere(text: &str) -> bool {
     let climbs = text
         .split('/')
         .any(|part| part.ends_with("..") && !part.ends_with("..."));
+    climbs || paths_in(text).any(|path| path.starts_with(['/', '~']))
+}
+
+fn paths_in(text: &str) -> impl Iterator<Item = &str> {
     let value = text.split_once('=').map(|(_, value)| value);
     let glued = text
         .strip_prefix('-')
         .filter(|flags| !flags.starts_with('-'))
         .and_then(|flags| flags.get(1..));
-    climbs
-        || [Some(text), value, glued]
-            .into_iter()
-            .flatten()
-            .any(|path| path.starts_with(['/', '~']))
+    [Some(text), value, glued].into_iter().flatten()
+}
+
+fn starts_from_an_expansion(raw: &str) -> bool {
+    let Ok(pieces) = brush_parser::word::parse(raw, &ParserOptions::default()) else {
+        return true;
+    };
+    let mut outline = String::new();
+    draw(&pieces, raw, &mut outline);
+    paths_in(&outline).any(|path| path.trim_start_matches(EXPANSION).starts_with('/'))
+}
+
+fn draw(pieces: &[WordPieceWithSource], raw: &str, outline: &mut String) {
+    for piece in pieces {
+        match &piece.piece {
+            WordPiece::DoubleQuotedSequence(inner)
+            | WordPiece::GettextDoubleQuotedSequence(inner) => draw(inner, raw, outline),
+            expansion if is_expansion(expansion) => outline.push(EXPANSION),
+            _ => {
+                let written = raw.get(piece.start_index..piece.end_index);
+                outline.push_str(&unquote_str(written.unwrap_or_default()));
+            }
+        }
+    }
 }
 
 fn expands(raw: &str) -> bool {

@@ -534,6 +534,16 @@ mod tests {
             "bun test --cwd $DIR",
             "dotnet test --dir ${DIR}",
             "cargo test && pytest ../other",
+            "pytest $HOME/other/tests",
+            "pytest \"$HOME/other/tests\"",
+            "pytest \"$HOME\"/other/tests",
+            "pytest \"${X}/y\"",
+            "pytest $(pwd)/tests",
+            "pytest $A$B/tests",
+            "pytest --rootdir=$HOME/other",
+            "pytest \"--rootdir=$HOME/other\"",
+            "pytest --rootdir $HOME/other",
+            "phpunit -c$HOME/other/phpunit.xml",
         ];
         for line in unknown {
             assert_eq!(found(line).folder, Folder::Unknown, "{line:?}");
@@ -549,6 +559,11 @@ mod tests {
             "playwright test --output-junit /tmp/r.xml",
             "phpunit --log-junit ../r.xml",
             "pytest \"$DIR\"",
+            "pytest tests/$NAME/unit",
+            "pytest --rootdir=$DIR",
+            "pytest '$HOME/other'",
+            "pytest --junitxml=$HOME/r.xml",
+            "pytest --junit-xml \"$HOME/r.xml\"",
         ];
         for line in unchanged {
             assert_eq!(found(line).folder, Folder::Unchanged, "{line:?}");
@@ -586,6 +601,10 @@ mod tests {
             "DIR=\"$HOME/other\" make test",
             "env DIR=../other make test",
             "DIR=$OTHER just test",
+            "make test ARGS=\"--rootdir=/srv/other\"",
+            "make test \"DIR = /srv/other\"",
+            "DIR=\" ~/other\" make test",
+            "just test 'args= --rootdir=~/other'",
         ];
         for line in unknown {
             assert_eq!(found(line).folder, Folder::Unknown, "{line:?}");
