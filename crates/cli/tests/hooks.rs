@@ -1164,12 +1164,14 @@ fn report_of_another_run_does_not_fail_a_command_without_a_result() {
     write_report(&sandbox.cwd.join("junit.xml"), NEXTEST_REPORT);
     let missing = include_str!("../testdata/runners/npm-missing-failed.txt");
     let filtered = include_str!("../testdata/runners/cargo-none-passed.txt");
+    let ignored = include_str!("../testdata/runners/jest-failed.txt");
 
     for input in [
         failed(&sandbox.cwd, "npm test", 1, missing),
         failed(&sandbox.cwd, "python3 -m unittest", 5, ""),
         failed(&sandbox.cwd, "cd sub 2>/dev/null && cargo test", 1, ""),
         succeeded(&sandbox.cwd, "cargo test tyop", filtered),
+        succeeded(&sandbox.cwd, "npm test", ignored),
     ] {
         silently_recorded(&sandbox, &input);
     }

@@ -44,6 +44,9 @@ pub fn judge(found: &Found, exit: Exit, output: &str, already_there: bool) -> Ju
     }
     let summary = summary::read(&without_colours(output), found);
     let has_no_result = match exit {
+        Exit::Success if found.certainty.success && !summary.direct => {
+            summary.failed || summary.compile_error
+        }
         Exit::Success => summary.empty,
         Exit::Failure(_) => never_ran(&summary, already_there),
     };
@@ -54,7 +57,7 @@ pub fn judge(found: &Found, exit: Exit, output: &str, already_there: bool) -> Ju
         Exit::Success if found.certainty.success => false,
         Exit::Failure(_) if found.certainty.failure => true,
         _ if summary.failed => true,
-        Exit::Success if summary.compile_error => true,
+        Exit::Success if summary.direct && summary.compile_error => true,
         _ if summary.passed => false,
         _ => return Judgement::Unsettled,
     };
@@ -476,6 +479,23 @@ mod tests {
         ];
         for (line, output) in cases {
             assert_eq!(judged(line, Exit::Success, output), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn passing_wrapper_that_shows_a_failure_is_no_result() {
+        let cases = [
+            ("npm test", fixture!("vitest-failed")),
+            ("npm test", fixture!("jest-load-failed")),
+            ("make test", fixture!("cargo-failed")),
+            ("make test", fixture!("cargo-compile-failed")),
+            ("make test", fixture!("cargo-harness-usage-failed")),
+            ("just test", fixture!("go-build-failed")),
+            ("cargo test && npm test", fixture!("pytest-failed")),
+        ];
+        for (line, output) in cases {
+            let nothing = judgement(line, Exit::Success, output, false);
+            assert_eq!(nothing, Judgement::NoResult, "{line}");
         }
     }
 

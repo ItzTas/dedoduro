@@ -80,15 +80,14 @@ pub(super) fn read(output: &str, found: &Found) -> Summary {
         && !limited
         && view.visible != Output::Filtered
         && direct.is_some_and(|runner| closes_a_passed_run(runner, &lines));
-    let compile_error =
-        matches!(direct, Some(Runner::Cargo | Runner::Nextest)) && does_not_compile(&lines);
+    let builds = |runner| matches!(runner, Runner::Cargo | Runner::Nextest);
+    let compile_error = direct.is_none_or(builds) && does_not_compile(&lines);
     let traced = compile_error
         || direct.is_some_and(|runner| stopped_at_the_tests(runner, &lines))
         || reports
             .iter()
             .any(|report| report.failed || report.seen && !report.empty);
-    let empty = view.direct
-        && view.visible != Output::Filtered
+    let empty = view.visible != Output::Filtered
         && !traced
         && (reports.iter().any(|report| report.empty) || may_run_nothing(found));
     let mut seen = reports.iter().filter(|report| report.seen);
