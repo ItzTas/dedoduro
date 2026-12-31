@@ -1,0 +1,13 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s
+     Running unittests src/lib.rs (/work/target/debug/build/sample/65c235b617215677/out/sample-65c235b617215677)
+     Running tests/startup.rs (/work/target/debug/build/sample/ba8540a024136956/out/startup-ba8540a024136956)
+
+thread 'main' (3377109) panicked at tests/startup.rs:2:5:
+no database
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `--test startup`
+test tests::adds ... ok
+test tests::adds_zero ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

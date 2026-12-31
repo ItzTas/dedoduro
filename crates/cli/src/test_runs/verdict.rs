@@ -448,6 +448,11 @@ mod tests {
             let verdict = judged(&line, Exit::Success, &last(output, lines));
             assert_eq!(verdict, None, "{line}");
         }
+        let errors_first = fixture!("cargo-startup-behind-tail-failed");
+        assert_eq!(
+            judged("cargo test | tail -5", Exit::Success, errors_first),
+            None
+        );
         let passing = format!("{}done\n", fixture!("cargo-passed"));
         assert_eq!(
             judged("cargo test | tail -5; echo done", Exit::Success, &passing),

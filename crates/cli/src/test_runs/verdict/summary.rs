@@ -158,6 +158,7 @@ fn closes_a_passed_run(runner: Runner, lines: &[&str]) -> bool {
                 Some(last)
             };
             result.is_some_and(|line| cargo_result(line).is_some_and(|(ok, _)| ok))
+                && !any(cargo_error)
         }
         Runner::Nextest => {
             nextest_total(last).is_some_and(|(every, counts)| every && counts.failed == 0)
