@@ -1180,6 +1180,23 @@ fn report_of_another_run_does_not_fail_a_command_without_a_result() {
 }
 
 #[test]
+fn failure_the_server_does_not_count_still_makes_a_failed_run() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+    write_report(
+        &sandbox.cwd.join("junit.xml"),
+        "<testsuites><testsuite name=\"s\" tests=\"1\"><failure message=\"setup\"/><testcase name=\"a\" classname=\"s\"/></testsuite></testsuites>",
+    );
+
+    silently_recorded(&sandbox, &succeeded(&sandbox.cwd, "jest | grep x", ""));
+
+    let run = only_run(&server, "alpha");
+    assert_eq!(data_of(&run)["result"], "failed");
+    assert_eq!(data_of(&run)["counts"]["failed"], 0);
+}
+
+#[test]
 fn refused_report_falls_back_to_the_verdict() {
     let Some(server) = server() else { return };
     let sandbox = server.sandbox();
