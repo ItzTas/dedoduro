@@ -1,8 +1,9 @@
 use crate::error::CoreError;
 use crate::ids::RecordId;
-use crate::kinds::{TaskData, Who};
+use crate::kinds::{Recorder, TaskData, Who};
 use crate::model::Category;
 use crate::reminders;
+use crate::report::stamp;
 use crate::store::{Store, sql};
 use crate::test_runs::{self, RunResult, RunSummary};
 use sea_orm::{ConnectionTrait, DbErr, FromQueryResult};
@@ -13,6 +14,7 @@ use uuid::Uuid;
 
 const LIST_LIMIT: usize = 5;
 const SHORT_LIMIT: usize = 600;
+const SHORT_TITLE_LIMIT: usize = 80;
 const MINIMAL_HANDOFF_LIMIT: usize = 160;
 const HINT: &str = "... use get(project)";
 
@@ -203,9 +205,9 @@ impl Store {
         );
         let latest_run = test_runs::latest(&self.db, project).await?;
         let flaky = test_runs::flaky(&self.db, project, now).await?;
-        let failed_run = latest_run
-            .as_ref()
-            .is_some_and(|run| run.result == Some(RunResult::Failed));
+        let failed_run = latest_run.as_ref().is_some_and(|run| {
+            run.result == Some(RunResult::Failed) && run.recorded_by != Some(Recorder::Hook)
+        });
         let due_reminders = self.due_reminders(project, now).await?;
         let attention = tasks.attention
             + size(errors.len())
@@ -536,10 +538,14 @@ fn short(panel: &Panel) -> String {
     .collect();
     let counts = (!counts.is_empty()).then(|| capitalise(&counts.join(", ")));
     let reminders = short_reminders(&panel.due_reminders);
-    let last_run = panel
-        .latest_run
-        .as_ref()
-        .map(|run| format!("Last test run: {}", run.outcome()));
+    let last_run = panel.latest_run.as_ref().map(|run| {
+        format!(
+            "Last test run: {} at {}, {}",
+            run.outcome(),
+            stamp(run.started_at),
+            cut(&run.title, SHORT_TITLE_LIMIT)
+        )
+    });
     let text = [Some(status), handoff, counts, reminders, last_run]
         .into_iter()
         .flatten()

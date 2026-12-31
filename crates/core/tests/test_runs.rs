@@ -454,7 +454,7 @@ async fn panel_shows_latest_run_and_flaky() {
     assert_eq!(panel.attention, 1);
     let short = render(&panel, PanelLevel::Short);
     assert!(
-        short.contains("Last test run: failed (2 failed, 2 passed)"),
+        short.contains("Last test run: failed (2 failed, 2 passed) at 2026-12-15 10:03, nextest"),
         "{short}"
     );
     let full = render(&panel, PanelLevel::Full);
@@ -547,6 +547,22 @@ async fn hook_runs_do_not_count_as_flaky() {
             runs: 3
         }]
     );
+}
+
+#[tokio::test]
+async fn failed_hook_run_is_shown_but_needs_no_attention() {
+    let Some(fx) = fixture().await else { return };
+
+    fx.hook_run("cargo test on local", &["boom"]).await;
+    let hooked = fx.store.panel(fx.project, None).await.unwrap();
+    fx.finished_run("cargo test", &["boom"], &[]).await;
+    let imported = fx.store.panel(fx.project, None).await.unwrap();
+
+    assert_eq!(hooked.attention, 0);
+    let latest = hooked.latest_run.unwrap();
+    assert_eq!(latest.title, "cargo test on local");
+    assert_eq!(latest.result, Some(RunResult::Failed));
+    assert_eq!(imported.attention, 1);
 }
 
 #[tokio::test]

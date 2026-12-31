@@ -1,6 +1,6 @@
 use crate::error::CoreError;
 use crate::ids::RecordId;
-use crate::kinds::{Case, CaseResult, Mode, TestRunData};
+use crate::kinds::{Case, CaseResult, Mode, Recorder, TestRunData};
 pub use crate::kinds::{Counts, RunResult};
 use crate::model::{Category, Reference};
 use crate::store::{Writer, sql};
@@ -19,6 +19,8 @@ pub struct RunSummary {
     pub title: String,
     pub result: Option<RunResult>,
     pub counts: Counts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded_by: Option<Recorder>,
     #[serde(
         skip_serializing_if = "Option::is_none",
         with = "time::serde::rfc3339::option"
@@ -171,6 +173,7 @@ pub(crate) fn summarise(
         title: title.unwrap_or_else(|| "(untitled)".to_string()),
         result: parsed.result,
         counts: parsed.counts,
+        recorded_by: parsed.recorded_by,
         finished_at: parsed.finished_at,
         started_at: parsed.started_at,
         status: status.unwrap_or_default(),

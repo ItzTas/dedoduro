@@ -177,9 +177,10 @@ fn short_is_cut_at_600_chars_with_hint() {
 fn short_ends_with_the_last_test_run() {
     let run = |result, status: &str, counts| RunSummary {
         id: RecordId::new(),
-        title: "nextest".to_string(),
+        title: "cargo test on local".to_string(),
         result,
         counts,
+        recorded_by: None,
         finished_at: None,
         started_at: BASE,
         status: status.to_string(),
@@ -195,7 +196,7 @@ fn short_ends_with_the_last_test_run() {
                     skipped: 2,
                 },
             ),
-            "Last test run: failed (3 failed, 120 passed, 2 skipped)",
+            "\nLast test run: failed (3 failed, 120 passed, 2 skipped) at 2026-12-15 10:00, cargo test on local",
         ),
         (
             run(
@@ -207,11 +208,11 @@ fn short_ends_with_the_last_test_run() {
                     skipped: 0,
                 },
             ),
-            "Last test run: passed (120 passed)",
+            "\nLast test run: passed (120 passed) at 2026-12-15 10:00, cargo test on local",
         ),
         (
             run(None, "running", Counts::default()),
-            "Last test run: running",
+            "\nLast test run: running at 2026-12-15 10:00, cargo test on local",
         ),
     ];
 
@@ -223,6 +224,44 @@ fn short_ends_with_the_last_test_run() {
 
         assert!(render(&panel, PanelLevel::Short).ends_with(line));
     }
+}
+
+#[test]
+fn short_cuts_the_title_of_the_last_run_and_keeps_its_outcome() {
+    let run = RunSummary {
+        id: RecordId::new(),
+        title: format!("cargo test {}", "é".repeat(289)),
+        result: Some(RunResult::Failed),
+        counts: Counts::default(),
+        recorded_by: None,
+        finished_at: None,
+        started_at: BASE,
+        status: "finished".to_string(),
+    };
+    let roomy = Panel {
+        latest_run: Some(run.clone()),
+        ..full_panel()
+    };
+    let crowded = Panel {
+        handoff: Some("ã".repeat(400)),
+        latest_run: Some(run),
+        ..full_panel()
+    };
+
+    let roomy = render(&roomy, PanelLevel::Short);
+    let crowded = render(&crowded, PanelLevel::Short);
+
+    let cut = format!(
+        "\nLast test run: failed at 2026-12-15 10:00, cargo test {}...",
+        "é".repeat(66)
+    );
+    assert!(roomy.ends_with(&cut), "{roomy}");
+    assert_eq!(crowded.chars().count(), 600);
+    assert!(
+        crowded.contains("\nLast test run: failed at 2026-12-15 10:00, cargo test é"),
+        "{crowded}"
+    );
+    assert!(crowded.ends_with("... use get(project)"), "{crowded}");
 }
 
 #[test]
