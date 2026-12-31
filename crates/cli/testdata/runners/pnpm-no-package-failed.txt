@@ -1,0 +1,4 @@
+Error: ERR_PNPM_NO_IMPORTER_MANIFEST_FOUND
+
+  × No package.json, package.json5, or package.yaml was found in "/work/mk/none"
+

@@ -4,6 +4,7 @@ use super::command::{Found, file_name};
 use serde::Serialize;
 use std::iter::Peekable;
 use std::str::Chars;
+use summary::Summary;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
@@ -24,34 +25,52 @@ pub struct Counts {
     pub skipped: u32,
 }
 
-pub fn judge(found: &Found, exit: Exit, output: &str) -> Option<Verdict> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Judgement {
+    Settled(Verdict),
+    Unsettled,
+    NoResult,
+}
+
+pub fn judge(found: &Found, exit: Exit, output: &str, already_there: bool) -> Judgement {
     if says_nothing(found, exit) {
-        return None;
+        return Judgement::NoResult;
     }
     let summary = summary::read(&without_colours(output), found);
+    if matches!(exit, Exit::Failure(_)) && never_ran(&summary, already_there) {
+        return Judgement::NoResult;
+    }
     let failed = match exit {
         Exit::Success if found.certainty.success => false,
         Exit::Failure(_) if found.certainty.failure => true,
         _ if summary.failed => true,
         Exit::Success if summary.compile_error => true,
         _ if summary.passed => false,
-        _ => return None,
+        _ => return Judgement::Unsettled,
     };
     let counts = summary
         .counts
         .filter(|counts| found.tests == 1 && (counts.failed > 0) == failed);
-    Some(Verdict { failed, counts })
+    Judgement::Settled(Verdict { failed, counts })
 }
 
-pub fn says_nothing(found: &Found, exit: Exit) -> bool {
+fn says_nothing(found: &Found, exit: Exit) -> bool {
     let Exit::Failure(code) = exit else {
         return false;
     };
-    let pytest = found
-        .arguments
-        .iter()
-        .any(|word| matches!(file_name(word), "pytest" | "py.test"));
-    matches!(code, 124 | 126 | 127 | 128..) || pytest && (2..=5).contains(&code)
+    let runs = |name: &str| found.arguments.iter().any(|word| file_name(word) == name);
+    matches!(code, 124 | 126 | 127 | 128..)
+        || runs("pytest") && (2..=5).contains(&code)
+        || runs("unittest") && code == 5
+}
+
+fn never_ran(summary: &Summary, already_there: bool) -> bool {
+    if summary.direct && summary.visible {
+        return !summary.traced;
+    }
+    let missed = !summary.direct && summary.misses_a_target;
+    let stayed_out = already_there && summary.mentions_cd;
+    !summary.failed && (missed || stayed_out)
 }
 
 fn without_colours(output: &str) -> String {
@@ -97,9 +116,16 @@ mod tests {
         };
     }
 
-    fn judged(line: &str, exit: Exit, output: &str) -> Option<Verdict> {
+    fn judgement(line: &str, exit: Exit, output: &str, already_there: bool) -> Judgement {
         let found = find(line, &[]).unwrap_or_else(|| panic!("no test run in {line:?}"));
-        judge(&found, exit, output)
+        judge(&found, exit, output, already_there)
+    }
+
+    fn judged(line: &str, exit: Exit, output: &str) -> Option<Verdict> {
+        match judgement(line, exit, output, false) {
+            Judgement::Settled(verdict) => Some(verdict),
+            Judgement::Unsettled | Judgement::NoResult => None,
+        }
     }
 
     fn last(output: &str, lines: usize) -> String {
@@ -617,7 +643,7 @@ mod tests {
             failed(Some([1, 1, 1]))
         );
         assert_eq!(judged("cargo test", Exit::Success, ""), passed(None));
-        assert_eq!(judged("cargo test", Exit::Failure(1), ""), failed(None));
+        assert_eq!(judged("npm test", Exit::Failure(1), ""), failed(None));
     }
 
     #[test]
@@ -655,7 +681,237 @@ mod tests {
                 assert_eq!(judged(line, Exit::Failure(code), ""), None, "{line} {code}");
             }
         }
-        assert_eq!(judged("cargo test", Exit::Failure(2), ""), failed(None));
+        assert_eq!(judged("npm test", Exit::Failure(2), ""), failed(None));
+    }
+
+    #[test]
+    fn unittest_without_tests_is_no_result() {
+        let output = fixture!("unittest-none-failed");
+        for line in ["python3 -m unittest", "uv run python -m unittest -v"] {
+            let nothing = judgement(line, Exit::Failure(5), output, false);
+            assert_eq!(nothing, Judgement::NoResult, "{line}");
+            assert_eq!(judged(line, Exit::Failure(1), output), failed(None));
+        }
+        assert_eq!(judged("npm test", Exit::Failure(5), ""), failed(None));
+    }
+
+    #[test]
+    fn failing_command_that_left_no_trace_of_the_tests_is_no_result() {
+        let cases = [
+            (
+                "cargo test -p nope",
+                101,
+                fixture!("cargo-no-package-failed"),
+            ),
+            (
+                "cargo test --test nope",
+                101,
+                fixture!("cargo-no-target-failed"),
+            ),
+            ("cargo test", 101, fixture!("cargo-outside-failed")),
+            ("cargo test --bogus", 1, fixture!("cargo-usage-failed")),
+            (
+                "cargo test -- --bogus",
+                101,
+                fixture!("cargo-harness-usage-failed"),
+            ),
+            (
+                "cargo nextest run typo",
+                4,
+                fixture!("nextest-no-tests-failed"),
+            ),
+            (
+                "cargo nextest run -p nope",
+                101,
+                fixture!("nextest-no-package-failed"),
+            ),
+            ("go test ./nope", 1, fixture!("go-missing-failed")),
+            (
+                "go test ./math ./nope",
+                1,
+                fixture!("go-missing-beside-passed-failed"),
+            ),
+            ("python3 -m pytest", 1, fixture!("pytest-missing-failed")),
+            ("uv run pytest", 1, fixture!("pytest-no-solution-failed")),
+            ("npx jest nope", 1, fixture!("jest-none-failed")),
+            ("npx vitest run nope", 1, fixture!("vitest-none-failed")),
+            ("vitest run", 1, fixture!("vitest-config-failed")),
+            (
+                "playwright test nope",
+                1,
+                fixture!("playwright-none-failed"),
+            ),
+            ("playwright test", 1, fixture!("playwright-setup-failed")),
+            ("cd sub 2>/dev/null && cargo test", 1, ""),
+            (
+                "cargo fmt --check && cargo test -p nope",
+                101,
+                fixture!("cargo-no-package-failed"),
+            ),
+        ];
+        for (line, code, output) in cases {
+            let nothing = judgement(line, Exit::Failure(code), output, false);
+            assert_eq!(nothing, Judgement::NoResult, "{line}");
+        }
+    }
+
+    #[test]
+    fn failing_command_that_left_a_trace_of_the_tests_is_failed() {
+        let cases = [
+            ("cargo test", 101, fixture!("cargo-failed")),
+            ("cargo test", 101, fixture!("cargo-doctest-failed")),
+            ("cargo test", 101, fixture!("cargo-compile-failed")),
+            ("cargo nextest run", 100, fixture!("nextest-failed")),
+            ("cargo nextest run", 101, fixture!("nextest-compile-failed")),
+            ("cargo nextest run", 105, fixture!("nextest-setup-failed")),
+            ("go test ./...", 1, fixture!("go-failed")),
+            ("go test ./...", 1, fixture!("go-build-failed")),
+            ("go test ./broken", 1, fixture!("go-setup-failed")),
+            ("pytest", 1, fixture!("pytest-failed")),
+            ("pytest -qq", 1, fixture!("pytest-silent-failed")),
+            ("pytest --cov=mod", 1, fixture!("pytest-coverage-failed")),
+            (
+                "pytest --max-warnings=0",
+                6,
+                fixture!("pytest-warnings-failed"),
+            ),
+            ("vitest run", 1, fixture!("vitest-failed")),
+            ("vitest run", 1, fixture!("vitest-load-failed")),
+            ("vitest run", 1, fixture!("vitest-teardown-failed")),
+            ("jest", 1, fixture!("jest-failed")),
+            ("jest", 1, fixture!("jest-load-failed")),
+            ("jest --coverage", 1, fixture!("jest-coverage-failed")),
+            ("jest", 1, fixture!("jest-obsolete-failed")),
+            ("playwright test", 1, fixture!("playwright-failed")),
+            ("playwright test", 1, fixture!("playwright-load-failed")),
+            ("playwright test", 1, fixture!("playwright-teardown-failed")),
+        ];
+        for (line, code, output) in cases {
+            let verdict = judged(line, Exit::Failure(code), output);
+            assert_eq!(verdict.map(|verdict| verdict.failed), Some(true), "{line}");
+        }
+    }
+
+    #[test]
+    fn exit_code_decides_a_failure_whose_output_is_not_visible() {
+        for line in ["cargo test > log 2>&1", "pytest -q 2>/dev/null"] {
+            assert_eq!(judged(line, Exit::Failure(1), ""), failed(None), "{line}");
+        }
+        let cut = "   Compiling a\n... [120 characters truncated] ...\n   Compiling b\n";
+        assert_eq!(judged("cargo test", Exit::Failure(101), cut), failed(None));
+        let printed = format!("{cut}{}", fixture!("npm-missing-failed"));
+        let still_failed = judged("cargo test", Exit::Failure(101), &printed);
+        assert_eq!(still_failed, failed(None));
+    }
+
+    #[test]
+    fn mistyped_name_behind_a_pipe_is_not_a_failure() {
+        let cases = [
+            (
+                "cargo test -- --bogus 2>&1 | tail -20",
+                fixture!("cargo-harness-usage-failed"),
+            ),
+            (
+                "cargo test -q -- --bogus 2>&1 | cat",
+                fixture!("cargo-quiet-harness-usage-failed"),
+            ),
+            (
+                "go test ./nope 2>&1 | tail -20",
+                fixture!("go-missing-failed"),
+            ),
+            (
+                "go test ./math ./nope 2>&1 | tail -20",
+                fixture!("go-missing-beside-passed-failed"),
+            ),
+        ];
+        for (line, output) in cases {
+            assert_eq!(judged(line, Exit::Success, output), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn missing_script_or_target_is_no_result() {
+        let cases = [
+            ("npm test", fixture!("npm-missing-failed")),
+            ("npm test", fixture!("npm-9-missing-failed")),
+            ("pnpm test", fixture!("pnpm-missing-failed")),
+            ("pnpm test", fixture!("pnpm-9-missing-failed")),
+            ("pnpm test", fixture!("pnpm-no-package-failed")),
+            ("yarn test", fixture!("yarn-missing-failed")),
+            ("yarn test", fixture!("yarn-classic-missing-failed")),
+            ("yarn test", fixture!("yarn-classic-no-package-failed")),
+            ("bun run test", fixture!("bun-missing-failed")),
+            ("bun run test:e2e", fixture!("bun-missing-suffixed-failed")),
+            ("make test", fixture!("make-missing-failed")),
+            ("make test", fixture!("make-nested-missing-failed")),
+            ("just test", fixture!("just-missing-failed")),
+            ("just test", fixture!("just-no-file-failed")),
+        ];
+        for (line, output) in cases {
+            let nothing = judgement(line, Exit::Failure(1), output, false);
+            assert_eq!(nothing, Judgement::NoResult, "{line}: {output}");
+            let after_a_failure = format!("{}{output}", fixture!("jest-failed"));
+            let verdict = judged(line, Exit::Failure(1), &after_a_failure);
+            assert_eq!(verdict.map(|verdict| verdict.failed), Some(true), "{line}");
+        }
+        let printed = format!(
+            "{}{}",
+            fixture!("pytest-warnings-failed"),
+            fixture!("make-missing-failed")
+        );
+        assert_eq!(judged("pytest", Exit::Failure(6), &printed), failed(None));
+    }
+
+    #[test]
+    fn cd_that_failed_before_the_tests_is_no_result() {
+        let complaint = "bash: line 1: cd: sub: No such file or directory";
+        let fail = Exit::Failure(1);
+        for line in ["cd sub && npm test", "cd sub && cargo test > log 2>&1"] {
+            let nothing = judgement(line, fail, complaint, true);
+            assert_eq!(nothing, Judgement::NoResult, "{line}");
+        }
+        let failed_run = |line: &str, exit, output: &str, already_there| match judgement(
+            line,
+            exit,
+            output,
+            already_there,
+        ) {
+            Judgement::Settled(verdict) => Some(verdict.failed),
+            Judgement::Unsettled | Judgement::NoResult => None,
+        };
+        let printed = |output: &str| format!("{output}{complaint}\n");
+        let warned = printed(fixture!("pytest-warnings-failed"));
+        let passed = printed(fixture!("cargo-passed"));
+        let cases = [
+            (
+                "cd sub && npm test",
+                fail,
+                complaint.to_owned(),
+                false,
+                true,
+            ),
+            (
+                "cd sub && npm test",
+                Exit::Success,
+                complaint.to_owned(),
+                true,
+                false,
+            ),
+            ("cd sub; cargo test", Exit::Success, passed, true, false),
+            ("cd sub && npm test", fail, "boom".to_owned(), true, true),
+            (
+                "cd sub && npm test",
+                fail,
+                printed(fixture!("jest-failed")),
+                true,
+                true,
+            ),
+            ("cd sub && pytest", Exit::Failure(6), warned, true, true),
+        ];
+        for (line, exit, output, already_there, expected) in cases {
+            let result = failed_run(line, exit, &output, already_there);
+            assert_eq!(result, Some(expected), "{line}: {output}");
+        }
     }
 
     #[test]

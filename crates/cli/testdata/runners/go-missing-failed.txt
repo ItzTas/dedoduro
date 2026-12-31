@@ -1,0 +1,4 @@
+# ./nope
+stat /work/go/sample/nope: directory not found
+FAIL	./nope [setup failed]
+FAIL

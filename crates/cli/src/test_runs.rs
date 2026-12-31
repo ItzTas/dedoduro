@@ -17,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use verdict::{Exit, Verdict};
+use verdict::{Exit, Judgement, Verdict};
 
 const WHOLE_OUTPUT_LIMIT: u64 = 16 * 1024 * 1024;
 
@@ -48,15 +48,19 @@ pub fn record(call: &Call, context: &Context, timeout: Duration) -> anyhow::Resu
     let Some(mut found) = command::find(call.command, &config.test_runs.commands) else {
         return Ok(());
     };
-    if verdict::says_nothing(&found, call.exit) {
-        return Ok(());
-    }
     let Some(reading) = folder_of(&found.folder, call.cwd, &context.dirs.home) else {
         return Ok(());
     };
-    if reading.never_entered(call) {
-        return Ok(());
+    let whole = call.whole_output.and_then(whole_output);
+    if call.whole_output.is_some() && whole.is_none() {
+        found.output = Output::Filtered;
     }
+    let output = whole.as_deref().unwrap_or(call.output);
+    let verdict = match verdict::judge(&found, call.exit, output, reading.already_there) {
+        Judgement::Settled(verdict) => Some(verdict),
+        Judgement::Unsettled => None,
+        Judgement::NoResult => return Ok(()),
+    };
     let folder = reading.folder;
     let finished = context.notify.clock.utc();
     let started = time::Duration::try_from(call.duration)
@@ -71,11 +75,6 @@ pub fn record(call: &Call, context: &Context, timeout: Duration) -> anyhow::Resu
             report::fresh(&found, &real, extra, started.into(), finished.into())
         })
         .and_then(|path| fs::read_to_string(path).ok());
-    let whole = call.whole_output.and_then(whole_output);
-    if call.whole_output.is_some() && whole.is_none() {
-        found.output = Output::Filtered;
-    }
-    let verdict = verdict::judge(&found, call.exit, whole.as_deref().unwrap_or(call.output));
     let run = Run {
         found,
         folder,
@@ -107,12 +106,6 @@ impl Reading {
             folder,
             already_there: false,
         }
-    }
-
-    fn never_entered(&self, call: &Call) -> bool {
-        self.already_there
-            && matches!(call.exit, Exit::Failure(_))
-            && call.output.lines().any(|line| line.contains("cd:"))
     }
 }
 

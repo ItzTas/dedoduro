@@ -2,9 +2,14 @@ use super::Counts;
 use crate::test_runs::command::{Found, Output, file_name};
 
 pub(super) struct Summary {
+    pub(super) direct: bool,
+    pub(super) visible: bool,
     pub(super) failed: bool,
     pub(super) passed: bool,
     pub(super) compile_error: bool,
+    pub(super) traced: bool,
+    pub(super) misses_a_target: bool,
+    pub(super) mentions_cd: bool,
     pub(super) counts: Option<Counts>,
 }
 
@@ -29,6 +34,7 @@ struct View {
 struct Report {
     seen: bool,
     failed: bool,
+    empty: bool,
     counts: Option<Counts>,
 }
 
@@ -73,16 +79,27 @@ pub(super) fn read(output: &str, found: &Found) -> Summary {
         && !limited
         && view.visible != Output::Filtered
         && direct.is_some_and(|runner| closes_a_passed_run(runner, &lines));
+    let compile_error =
+        matches!(direct, Some(Runner::Cargo | Runner::Nextest)) && does_not_compile(&lines);
+    let traced = compile_error
+        || direct.is_some_and(|runner| stopped_at_the_tests(runner, &lines))
+        || reports
+            .iter()
+            .any(|report| report.failed || report.seen && !report.empty);
     let mut seen = reports.iter().filter(|report| report.seen);
     let counts = match (seen.next(), seen.next()) {
         (Some(only), None) => only.counts,
         _ => None,
     };
     Summary {
+        direct: view.direct,
+        visible: view.visible != Output::Filtered,
         failed,
         passed,
-        compile_error: matches!(direct, Some(Runner::Cargo | Runner::Nextest))
-            && does_not_compile(&lines),
+        compile_error,
+        traced,
+        misses_a_target: misses_a_target(&lines),
+        mentions_cd: lines.iter().any(|line| line.contains("cd:")),
         counts,
     }
 }
@@ -94,9 +111,7 @@ fn direct(found: &Found) -> Option<Runner> {
     let words: Vec<&str> = found.arguments.iter().map(String::as_str).collect();
     let (first, rest) = words.split_first()?;
     match (file_name(first), rest) {
-        ("pytest" | "py.test", _) | ("python" | "python3", ["-m", "pytest", ..]) => {
-            Some(Runner::Pytest)
-        }
+        ("pytest", _) | ("python" | "python3", ["-m", "pytest", ..]) => Some(Runner::Pytest),
         ("vitest", _) => Some(Runner::Vitest),
         ("jest", _) => Some(Runner::Jest),
         ("playwright", ["test", ..]) => Some(Runner::Playwright),
@@ -212,13 +227,48 @@ fn does_not_compile(lines: &[&str]) -> bool {
         .any(|line| line.starts_with("error: could not compile `"))
 }
 
+fn stopped_at_the_tests(runner: Runner, lines: &[&str]) -> bool {
+    match runner {
+        Runner::Pytest => lines
+            .iter()
+            .any(|line| line.starts_with('=') && line.contains(" short test summary info ")),
+        Runner::Playwright => lines.iter().any(|line| {
+            line.trim_start().starts_with("at ")
+                && [".spec.", ".test."].iter().any(|name| line.contains(name))
+        }),
+        _ => false,
+    }
+}
+
+fn misses_a_target(lines: &[&str]) -> bool {
+    let messages = [
+        "npm error Missing script: ",
+        "npm ERR! Missing script: ",
+        "ERR_PNPM_NO_SCRIPT",
+        "ERR_PNPM_NO_IMPORTER_MANIFEST_FOUND",
+        "Usage Error: Couldn't find a script named ",
+        "error Command \"",
+        "error Couldn't find a package.json file in ",
+        "error: Script not found ",
+        "note: a package.json script ",
+        ": *** No rule to make target ",
+        "error: justfile does not contain recipe",
+        "error: no justfile found",
+    ];
+    lines
+        .iter()
+        .any(|line| messages.iter().any(|message| line.contains(message)))
+}
+
 fn cargo(lines: &[&str], view: View) -> Report {
     let results: Vec<(bool, Counts)> = lines.iter().filter_map(|line| cargo_result(line)).collect();
-    let failed = results.iter().any(|(ok, _)| !ok) || lines.iter().any(|line| cargo_error(line));
+    let stopped = lines.iter().any(|line| cargo_error(line)) && !refused_to_run(lines, view);
+    let failed = stopped || results.iter().any(|(ok, _)| !ok);
     let whole = view.visible == Output::Whole && !results.is_empty();
     Report {
         seen: failed || !results.is_empty(),
         failed,
+        empty: false,
         counts: whole.then(|| sum(results.iter().map(|(_, counts)| *counts))),
     }
 }
@@ -236,6 +286,18 @@ fn cargo_result(line: &str) -> Option<(bool, Counts)> {
     (words == expected).then(|| (ok, counted(&items)))
 }
 
+fn refused_to_run(lines: &[&str], view: View) -> bool {
+    let launched = |line: &&str| line.starts_with("     Running ");
+    let started = |line: &&str| {
+        line.strip_prefix("running ")
+            .and_then(item)
+            .is_some_and(|(_, word)| matches!(word, "test" | "tests"))
+    };
+    view.direct
+        && (view.visible == Output::Whole || lines.iter().any(launched))
+        && !lines.iter().any(started)
+}
+
 fn cargo_error(line: &str) -> bool {
     let Some(error) = line.strip_prefix("error: ") else {
         return false;
@@ -246,10 +308,12 @@ fn cargo_error(line: &str) -> bool {
 }
 
 fn go(lines: &[&str], view: View) -> Report {
-    let failed = lines
-        .iter()
-        .any(|line| line.starts_with("FAIL\t") || matches!(go_case(line), Some(("FAIL", _))))
-        || view.visible != Output::Filtered && lines.last() == Some(&"FAIL");
+    let misnamed = lines.iter().any(|line| names_no_package(line));
+    let failed =
+        lines.iter().any(|line| {
+            line.starts_with("FAIL\t") && !names_no_package(line)
+                || matches!(go_case(line), Some(("FAIL", _)))
+        }) || view.visible != Output::Filtered && lines.last() == Some(&"FAIL") && !misnamed;
     let passed = lines.iter().any(|line| line.starts_with("ok  \t"));
     let cases: Vec<Counts> = lines
         .iter()
@@ -264,8 +328,14 @@ fn go(lines: &[&str], view: View) -> Report {
     Report {
         seen: failed || passed,
         failed,
+        empty: misnamed,
         counts: whole.then(|| sum(cases.into_iter())),
     }
+}
+
+fn names_no_package(line: &str) -> bool {
+    line.strip_prefix("FAIL\t")
+        .is_some_and(|rest| rest.starts_with('.') && rest.ends_with(" [setup failed]"))
 }
 
 fn go_case(line: &str) -> Option<(&str, Counts)> {
@@ -285,6 +355,7 @@ fn go_case(line: &str) -> Option<(&str, Counts)> {
 fn nextest(lines: &[&str], view: View) -> Report {
     let totals = lines.iter().filter_map(|line| nextest_total(line));
     let mut report = totalled(totals.map(|(_, counts)| counts).collect(), view);
+    report.empty = lines.iter().any(|line| line.contains("] 0 tests run: "));
     report.failed |= lines.contains(&"error: test run failed");
     report.seen |= report.failed;
     report
@@ -404,6 +475,7 @@ fn playwright(lines: &[&str], view: View) -> Report {
     Report {
         seen: !considered.is_empty(),
         failed,
+        empty: false,
         counts: match considered {
             [only] if only.complete && is_whole(view) => Some(only.counts),
             _ => None,
@@ -443,6 +515,7 @@ fn totalled(totals: Vec<Counts>, view: View) -> Report {
     Report {
         seen: !considered.is_empty(),
         failed: considered.iter().any(|counts| counts.failed > 0),
+        empty: false,
         counts: match considered {
             [only] if is_whole(view) => Some(*only),
             _ => None,

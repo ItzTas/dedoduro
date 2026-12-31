@@ -1,0 +1,12 @@
+   Compiling sample v0.1.0 (/work/rust/script)
+error[E0425]: cannot find value `nothing` in this scope
+  --> src/lib.rs:19:19
+   |
+19 | pub fn broken() { nothing }
+   |                   ^^^^^^^ not found in this scope
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `sample` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `sample` (lib test) due to 1 previous error
+error: command `/home/user/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo test --no-run --message-format json-render-diagnostics` exited with code 101

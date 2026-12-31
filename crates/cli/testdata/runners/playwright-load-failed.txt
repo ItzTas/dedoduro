@@ -1,0 +1,15 @@
+Error: Cannot find module './missing'
+Require stack:
+- /work/js/pw/load/broken.spec.js
+- /work/js/node_modules/playwright/lib/common/index.js
+- /work/js/node_modules/playwright/lib/program.js
+- /work/js/node_modules/@playwright/test/cli.js
+
+   at broken.spec.js:1
+
+> 1 | require("./missing");
+    | ^
+  2 |
+    at Object.<anonymous> (/work/js/pw/load/broken.spec.js:1:1)
+Error: No tests found
+

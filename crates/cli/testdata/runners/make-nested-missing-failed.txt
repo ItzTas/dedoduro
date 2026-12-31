@@ -1,0 +1,5 @@
+make -C ../notarget test
+make[1]: Entering directory '/work/mk/notarget'
+make[1]: *** No rule to make target 'test'.  Stop.
+make[1]: Leaving directory '/work/mk/notarget'
+make: *** [Makefile:2: test] Error 2

@@ -1,0 +1,2 @@
+error: Unrecognized option: 'bogus'
+error: test failed, to rerun pass `--lib`

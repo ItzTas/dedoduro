@@ -1,0 +1,4 @@
+Using CPython 3.13.16
+Creating virtual environment at: .venv
+error: No solution found when resolving dependencies
+  cause: Because there is no version of pytest==99.99 and your project depends on pytest==99.99, we can conclude that your project's requirements are unsatisfiable.

@@ -1,0 +1,5 @@
+# example.com/sample/broken
+broken/broken.go:3:8: no required module provides package example.com/nope; to add it:
+	go get example.com/nope
+FAIL	example.com/sample/broken [setup failed]
+FAIL

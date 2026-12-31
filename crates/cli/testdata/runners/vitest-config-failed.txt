@@ -1,0 +1,23 @@
+failed to load config from /work/js/vt/badconf/vitest.config.mjs
+
+⎯⎯⎯⎯⎯⎯⎯ Startup Error ⎯⎯⎯⎯⎯⎯⎯⎯
+Error: Build failed with 1 error:
+
+[UNRESOLVED_IMPORT] Could not resolve './nope.mjs' in vitest.config.mjs
+ - Module not found. in vitest.config.mjs at 632..644
+
+    at aggregateBindingErrorsIntoJsError (file:///work/js/node_modules/rolldown/dist/shared/error-CU4ae_tH.mjs:142:18)
+    at unwrapBindingResult (file:///work/js/node_modules/rolldown/dist/shared/error-CU4ae_tH.mjs:110:128)
+    at #build (file:///work/js/node_modules/rolldown/dist/shared/rolldown-bwPoLpsE.mjs:120:26)
+    at async bundleConfigFile (file:///work/js/node_modules/vite/dist/node/chunks/node.js:39789:12)
+    at async bundleAndLoadConfigFile (file:///work/js/node_modules/vite/dist/node/chunks/node.js:39685:18)
+    at async loadConfigFromFile (file:///work/js/node_modules/vite/dist/node/chunks/node.js:39646:42)
+    at async resolveConfig (file:///work/js/node_modules/vite/dist/node/chunks/node.js:39245:22)
+    at async resolveConfig (file:///work/js/node_modules/vitest/dist/chunks/index.6pLw0FLK.js:9429:25)
+    at async createVitest (file:///work/js/node_modules/vitest/dist/chunks/cli-api.9v9AxcPO.js:14221:17)
+    at async prepareVitest (file:///work/js/node_modules/vitest/dist/chunks/cli-api.9v9AxcPO.js:14908:14) {
+  errors: [Getter/Setter]
+}
+
+
+

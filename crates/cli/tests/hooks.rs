@@ -1148,9 +1148,31 @@ fn failed_run_is_not_passed_by_a_report_without_failures() {
 
     assert_eq!(runs(&server, "alpha"), Vec::<Value>::new());
 
-    silently_recorded(&sandbox, &failed(&sandbox.cwd, "cargo test", 101, ""));
+    silently_recorded(
+        &sandbox,
+        &failed(&sandbox.cwd, "cargo test", 101, CARGO_FAILED),
+    );
 
     assert_eq!(data_of(&only_run(&server, "alpha"))["result"], "failed");
+}
+
+#[test]
+fn report_of_another_run_does_not_fail_a_command_without_a_result() {
+    let Some(server) = server() else { return };
+    let sandbox = server.sandbox();
+    server.project("alpha", "~/work");
+    write_report(&sandbox.cwd.join("junit.xml"), NEXTEST_REPORT);
+    let missing = include_str!("../testdata/runners/npm-missing-failed.txt");
+
+    for input in [
+        failed(&sandbox.cwd, "npm test", 1, missing),
+        failed(&sandbox.cwd, "python3 -m unittest", 5, ""),
+        failed(&sandbox.cwd, "cd sub 2>/dev/null && cargo test", 1, ""),
+    ] {
+        silently_recorded(&sandbox, &input);
+    }
+
+    assert_eq!(runs(&server, "alpha"), Vec::<Value>::new());
 }
 
 #[test]
@@ -1643,7 +1665,7 @@ fn cd_that_failed_in_the_folder_already_entered_is_not_recorded() {
     ] {
         silently_recorded(
             &sandbox,
-            &failed(&inside, "cd crates/cli && cargo test", 1, message),
+            &failed(&inside, "cd crates/cli && npm test", 1, message),
         );
     }
 
@@ -1662,9 +1684,10 @@ fn test_run_in_the_folder_the_cd_already_entered_is_recorded() {
         &sandbox,
         &succeeded(&inside, "cd sub && cargo test", CARGO_PASSED),
     );
+    let printing = format!("bash: line 1: cd: x: No such file or directory\n{CARGO_FAILED}");
     silently_recorded(
         &sandbox,
-        &failed(&inside, "cd sub && cargo test", 101, CARGO_FAILED),
+        &failed(&inside, "cd sub && cargo test", 101, &printing),
     );
 
     let mut results: Vec<String> = runs(&server, "alpha")
@@ -1697,7 +1720,12 @@ fn line_break_in_an_argument_stays_out_of_the_title() {
 
     silently_recorded(
         &sandbox,
-        &failed(&sandbox.cwd, "pytest -k \"a or\n b\"", 1, ""),
+        &failed(
+            &sandbox.cwd,
+            "pytest -k \"a or\n b\"",
+            1,
+            include_str!("../testdata/runners/pytest-failed.txt"),
+        ),
     );
 
     let run = only_run(&server, "alpha");

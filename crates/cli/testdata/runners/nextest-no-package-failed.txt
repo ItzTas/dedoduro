@@ -1,0 +1,2 @@
+error: package ID specification `nope` did not match any packages
+error: command `/home/user/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo test --no-run --message-format json-render-diagnostics --package nope` exited with code 101

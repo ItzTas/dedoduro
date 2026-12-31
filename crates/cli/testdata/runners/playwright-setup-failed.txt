@@ -1,0 +1,9 @@
+Error: no database
+
+   at setup.js:1
+
+> 1 | module.exports = () => { throw new Error("no database"); };
+    |                                ^
+  2 |
+    at module.exports (/work/js/pw/setup/setup.js:1:32)
+
