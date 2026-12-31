@@ -882,6 +882,7 @@ mod tests {
                 "playwright test --pass-with-no-tests nope",
                 fixture!("playwright-none-passed"),
             ),
+            ("playwright test", fixture!("playwright-skipped-passed")),
         ];
         for (line, output) in cases {
             let nothing = judgement(line, Exit::Success, output, false);
