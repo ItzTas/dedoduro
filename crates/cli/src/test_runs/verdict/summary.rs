@@ -8,6 +8,7 @@ pub(super) struct Summary {
     pub(super) passed: bool,
     pub(super) compile_error: bool,
     pub(super) traced: bool,
+    pub(super) empty: bool,
     pub(super) misses_a_target: bool,
     pub(super) mentions_cd: bool,
     pub(super) counts: Option<Counts>,
@@ -86,6 +87,10 @@ pub(super) fn read(output: &str, found: &Found) -> Summary {
         || reports
             .iter()
             .any(|report| report.failed || report.seen && !report.empty);
+    let empty = view.direct
+        && view.visible != Output::Filtered
+        && !traced
+        && (reports.iter().any(|report| report.empty) || may_run_nothing(found));
     let mut seen = reports.iter().filter(|report| report.seen);
     let counts = match (seen.next(), seen.next()) {
         (Some(only), None) => only.counts,
@@ -98,6 +103,7 @@ pub(super) fn read(output: &str, found: &Found) -> Summary {
         passed,
         compile_error,
         traced,
+        empty,
         misses_a_target: misses_a_target(&lines),
         mentions_cd: lines.iter().any(|line| line.contains("cd:")),
         counts,
@@ -227,6 +233,14 @@ fn does_not_compile(lines: &[&str]) -> bool {
         .any(|line| line.starts_with("error: could not compile `"))
 }
 
+fn may_run_nothing(found: &Found) -> bool {
+    let options = ["--passWithNoTests", "--pass-with-no-tests"];
+    found
+        .arguments
+        .iter()
+        .any(|argument| options.contains(&argument.as_str()))
+}
+
 fn stopped_at_the_tests(runner: Runner, lines: &[&str]) -> bool {
     match runner {
         Runner::Pytest => lines
@@ -268,7 +282,7 @@ fn cargo(lines: &[&str], view: View) -> Report {
     Report {
         seen: failed || !results.is_empty(),
         failed,
-        empty: false,
+        empty: !results.is_empty() && results.iter().all(|(_, counts)| counts.are_empty()),
         counts: whole.then(|| sum(results.iter().map(|(_, counts)| *counts))),
     }
 }
@@ -315,6 +329,9 @@ fn go(lines: &[&str], view: View) -> Report {
                 || matches!(go_case(line), Some(("FAIL", _)))
         }) || view.visible != Output::Filtered && lines.last() == Some(&"FAIL") && !misnamed;
     let passed = lines.iter().any(|line| line.starts_with("ok  \t"));
+    let tested = lines
+        .iter()
+        .any(|line| line.contains("ok  \t") && !go_found_no_test(line));
     let cases: Vec<Counts> = lines
         .iter()
         .filter_map(|line| go_case(line))
@@ -328,9 +345,15 @@ fn go(lines: &[&str], view: View) -> Report {
     Report {
         seen: failed || passed,
         failed,
-        empty: misnamed,
+        empty: misnamed || !tested && lines.iter().any(|line| go_found_no_test(line)),
         counts: whole.then(|| sum(cases.into_iter())),
     }
+}
+
+fn go_found_no_test(line: &str) -> bool {
+    line.ends_with(" [no tests to run]")
+        || line.starts_with("?   \t")
+        || line.starts_with('\t') && !line.contains("ok  \t")
 }
 
 fn names_no_package(line: &str) -> bool {
@@ -355,7 +378,7 @@ fn go_case(line: &str) -> Option<(&str, Counts)> {
 fn nextest(lines: &[&str], view: View) -> Report {
     let totals = lines.iter().filter_map(|line| nextest_total(line));
     let mut report = totalled(totals.map(|(_, counts)| counts).collect(), view);
-    report.empty = lines.iter().any(|line| line.contains("] 0 tests run: "));
+    report.empty &= lines.iter().any(|line| line.contains("] 0 tests run: "));
     report.failed |= lines.contains(&"error: test run failed");
     report.seen |= report.failed;
     report
@@ -383,7 +406,11 @@ fn nextest_total(line: &str) -> Option<(bool, Counts)> {
 
 fn pytest(lines: &[&str], view: View) -> Report {
     let totals = lines.iter().filter_map(|line| pytest_total(line));
-    totalled(totals.collect(), view)
+    let mut report = totalled(totals.collect(), view);
+    report.empty &= !lines
+        .iter()
+        .any(|line| line.contains(" xfailed") && pytest_total(line).is_some());
+    report
 }
 
 fn pytest_total(line: &str) -> Option<Counts> {
@@ -431,6 +458,10 @@ fn vitest(lines: &[&str], view: View) -> Report {
     let mut report = totalled(tests.collect(), view);
     report.failed |= errors || totalled(files.collect(), view).failed;
     report.seen |= report.failed;
+    report.empty |= !report.seen
+        && lines
+            .iter()
+            .any(|line| line.starts_with("No test files found"));
     report
 }
 
@@ -441,6 +472,7 @@ fn jest(lines: &[&str], view: View) -> Report {
     let mut report = totalled(tests.collect(), view);
     report.failed |= totalled(suites.collect(), view).failed;
     report.seen |= report.failed;
+    report.empty |= !report.seen && lines.iter().any(|line| line.starts_with("No tests found"));
     report
 }
 
@@ -475,7 +507,7 @@ fn playwright(lines: &[&str], view: View) -> Report {
     Report {
         seen: !considered.is_empty(),
         failed,
-        empty: false,
+        empty: !considered.is_empty() && considered.iter().all(|block| block.counts.are_empty()),
         counts: match considered {
             [only] if only.complete && is_whole(view) => Some(only.counts),
             _ => None,
@@ -515,7 +547,7 @@ fn totalled(totals: Vec<Counts>, view: View) -> Report {
     Report {
         seen: !considered.is_empty(),
         failed: considered.iter().any(|counts| counts.failed > 0),
-        empty: false,
+        empty: !considered.is_empty() && considered.iter().all(Counts::are_empty),
         counts: match considered {
             [only] if is_whole(view) => Some(*only),
             _ => None,

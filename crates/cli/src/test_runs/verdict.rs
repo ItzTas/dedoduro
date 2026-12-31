@@ -32,12 +32,22 @@ pub enum Judgement {
     NoResult,
 }
 
+impl Counts {
+    fn are_empty(&self) -> bool {
+        self.passed == 0 && self.failed == 0
+    }
+}
+
 pub fn judge(found: &Found, exit: Exit, output: &str, already_there: bool) -> Judgement {
     if says_nothing(found, exit) {
         return Judgement::NoResult;
     }
     let summary = summary::read(&without_colours(output), found);
-    if matches!(exit, Exit::Failure(_)) && never_ran(&summary, already_there) {
+    let has_no_result = match exit {
+        Exit::Success => summary.empty,
+        Exit::Failure(_) => never_ran(&summary, already_there),
+    };
+    if has_no_result {
         return Judgement::NoResult;
     }
     let failed = match exit {
@@ -789,6 +799,128 @@ mod tests {
         for (line, code, output) in cases {
             let verdict = judged(line, Exit::Failure(code), output);
             assert_eq!(verdict.map(|verdict| verdict.failed), Some(true), "{line}");
+        }
+    }
+
+    #[test]
+    fn passing_command_that_ran_no_test_is_no_result() {
+        let cases = [
+            ("cargo test tyop", fixture!("cargo-none-passed")),
+            (
+                "cargo test tyop 2>&1 | tail -5",
+                &last(fixture!("cargo-none-passed"), 5),
+            ),
+            (
+                "cargo test 2>&1 | tail -4",
+                &last(fixture!("cargo-no-doctests-passed"), 4),
+            ),
+            (
+                "cargo nextest run --no-tests=pass tyop",
+                fixture!("nextest-none-passed"),
+            ),
+            (
+                "cargo nextest run --no-tests=pass tyop | tail -3",
+                &last(fixture!("nextest-none-passed"), 3),
+            ),
+            ("go test -run Tyop ./...", fixture!("go-none-passed")),
+            (
+                "go test -run Tyop ./... | tail -1",
+                &last(fixture!("go-none-passed"), 1),
+            ),
+            (
+                "go test -cover -run Tyop ./...",
+                fixture!("go-cover-none-passed"),
+            ),
+            ("go test ./plain", fixture!("go-untested-only-passed")),
+            (
+                "go test -cover ./plain",
+                fixture!("go-cover-untested-only-passed"),
+            ),
+            ("pytest", fixture!("pytest-skipped-passed")),
+            ("jest --passWithNoTests nope", fixture!("jest-none-passed")),
+            ("jest --onlyChanged", fixture!("jest-unchanged-passed")),
+            ("jest -t tyop", fixture!("jest-skipped-passed")),
+            (
+                "vitest run --passWithNoTests nope",
+                fixture!("vitest-none-passed"),
+            ),
+            ("vitest run nope", fixture!("vitest-none-passed")),
+            ("vitest run -t tyop", fixture!("vitest-skipped-passed")),
+            (
+                "playwright test --pass-with-no-tests nope",
+                fixture!("playwright-none-passed"),
+            ),
+        ];
+        for (line, output) in cases {
+            let nothing = judgement(line, Exit::Success, output, false);
+            assert_eq!(nothing, Judgement::NoResult, "{line}");
+        }
+    }
+
+    #[test]
+    fn pass_with_some_test_in_it_is_passed() {
+        let cases = [
+            (
+                "cargo test",
+                fixture!("cargo-no-doctests-passed"),
+                Some([3, 0, 0]),
+            ),
+            (
+                "cargo test 2>&1 | tail -20",
+                fixture!("cargo-no-doctests-passed"),
+                None,
+            ),
+            ("go test ./...", fixture!("go-untested-passed"), None),
+            ("go test -cover ./...", fixture!("go-cover-passed"), None),
+            (
+                "go test ./...",
+                &format!("no newline{}", fixture!("go-untested-passed")),
+                None,
+            ),
+            ("pytest", fixture!("pytest-xfailed-passed"), Some([0, 0, 1])),
+            (
+                "jest --passWithNoTests",
+                fixture!("jest-passed"),
+                Some([3, 0, 2]),
+            ),
+            (
+                "vitest run --passWithNoTests",
+                fixture!("vitest-passed"),
+                Some([3, 0, 2]),
+            ),
+            (
+                "playwright test --pass-with-no-tests",
+                fixture!("playwright-passed"),
+                Some([2, 0, 1]),
+            ),
+            ("playwright test", "\n", None),
+            (
+                "jest",
+                &format!("No tests found\n{}", fixture!("jest-passed")),
+                Some([3, 0, 2]),
+            ),
+            (
+                "vitest run",
+                &format!("No test files found\n{}", fixture!("vitest-passed")),
+                Some([3, 0, 2]),
+            ),
+            (
+                "cargo nextest run",
+                &format!(
+                    "Summary [ 0s] 0 tests run: 0 passed\n{}",
+                    fixture!("nextest-passed")
+                ),
+                Some([3, 0, 1]),
+            ),
+            ("cargo test > log", fixture!("cargo-none-passed"), None),
+            ("npm test", fixture!("jest-none-passed"), None),
+        ];
+        for (line, output, counts) in cases {
+            assert_eq!(
+                judged(line, Exit::Success, output),
+                passed(counts),
+                "{line}"
+            );
         }
     }
 

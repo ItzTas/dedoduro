@@ -1,0 +1,9 @@
+============================= test session starts ==============================
+platform linux -- Python 3.13.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work/py/skip
+plugins: cov-7.1.0
+collected 1 item
+
+test_skip.py s                                                           [100%]
+
+============================== 1 skipped in 0.02s ==============================

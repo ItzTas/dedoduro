@@ -1,0 +1,9 @@
+============================= test session starts ==============================
+platform linux -- Python 3.13.16, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work/py/xf
+plugins: cov-7.1.0
+collected 1 item
+
+test_x.py x                                                              [100%]
+
+============================== 1 xfailed in 0.02s ==============================

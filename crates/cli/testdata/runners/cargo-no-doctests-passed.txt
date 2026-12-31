@@ -1,0 +1,23 @@
+   Compiling sample v0.1.0 (/work/rust/sample)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.18s
+     Running unittests src/lib.rs (/work/target/debug/build/sample/65c235b617215677/out/sample-65c235b617215677)
+
+running 2 tests
+test tests::adds ... ok
+test tests::adds_zero ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/api.rs (/work/target/debug/build/sample/f2d0a37e0c90e563/out/api-f2d0a37e0c90e563)
+
+running 1 test
+test adds_from_outside ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sample
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

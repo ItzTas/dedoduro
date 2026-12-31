@@ -1,0 +1,9 @@
+
+ RUN  v5.1.2 /work/js/vt/pass
+
+
+ Test Files  1 skipped (1)
+      Tests  2 skipped (2)
+   Start at  19:24:38
+   Duration  153ms (transform 59%, import 30%, worker 10%)
+

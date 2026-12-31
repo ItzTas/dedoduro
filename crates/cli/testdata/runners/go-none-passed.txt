@@ -1,0 +1,3 @@
+ok  	example.com/sample/math	0.001s [no tests to run]
+?   	example.com/sample/plain	[no test files]
+ok  	example.com/sample/text	0.001s [no tests to run]

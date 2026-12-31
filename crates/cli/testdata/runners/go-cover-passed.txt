@@ -1,0 +1,2 @@
+ok  	example.com/sample/math	0.002s	coverage: 100.0% of statements
+	example.com/sample/plain		ok  	example.com/sample/text	0.002s	coverage: 100.0% of statements

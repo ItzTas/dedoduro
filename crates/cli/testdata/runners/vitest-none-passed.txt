@@ -1,0 +1,9 @@
+
+ RUN  v5.1.2 /work/js/vt/pass
+
+No test files found, exiting with code 0
+
+filter: nope
+include: **/*.{test,spec}.?(c|m)[jt]s?(x)
+exclude:  **/node_modules/**, **/.git/**
+
