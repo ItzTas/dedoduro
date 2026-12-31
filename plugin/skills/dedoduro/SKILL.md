@@ -53,9 +53,15 @@ document, with one case per step you checked and its result.
 The plugin records the test commands you run with Bash in the foreground by itself, so don't
 `add` or import those again. When you pipe the tests to another command, the run is recorded
 only if the output left over still shows the result, so run the test command on its own if the run
-matters. Find recorded runs with `search` and `kind: test_run`.
+matters. That also clears a last run that still shows as failed after a fix. A call in which no test
+ran, such as one with a mistyped name, is usually not recorded. Find recorded runs with `search` or
+`list` and `kind: test_run`; without it, both leave them out.
 
 Import the runs the plugin does not see, such as tests run in the background or inside a script.
+The runs the plugin records don't count towards the project's flaky tests. When a test looks flaky,
+run it with a JUnit report and import the report in the same Bash call, with the same `--command`
+each time: `pytest --junitxml=r.xml; dedo test import r.xml --command pytest`. The plugin leaves
+such a call to the import, so the run is recorded once.
 For an automated run, import its JUnit XML instead of typing the cases. From a terminal, use
 `dedo test import <report.xml>`. Through the tools, upload the report with `request_upload` (mime
 `application/xml`), then `add(kind: "test_run", junit: <upload id>)`. Fields you pass in `data`

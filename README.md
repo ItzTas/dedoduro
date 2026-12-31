@@ -410,14 +410,20 @@ tests ran in, so `cd ../other && cargo test` counts for the other project.
 
 The plugin records a result only when it can tell what it was:
 
-- The exit code decides when it belongs to the test command.
+- The exit code decides when it belongs to the test command. For a failure of `cargo test`,
+  `cargo nextest run`, `go test`, `pytest`, `vitest`, `jest` or `playwright test`, when that is the
+  only test command in the call, the output must also show a trace of the tests: the runner's
+  summary, or a compile, collection or load error. `cargo test -p <typo>` leaves neither, so it is
+  not recorded. If part of the output is missing (redirected, filtered or too long), the exit code
+  is enough.
 - When it doesn't, as in `cargo test | tail -20`, the plugin reads the summary in the output of
   cargo, nextest, go, pytest, vitest, jest or Playwright. A visible failure counts as failed. The
   output shows a pass only when it keeps the whole end of a passing run, which `| grep` does not.
 - A JUnit report written during the run adds to that result and never overrules it. A report with
   a failure goes with a failed run, and when neither the exit code nor the output shows a result it
   records a failed run by itself. A passed run takes a report only when the report has no failure
-  and the output gave no counts. A report never turns a run into a passed one.
+  and the output gave no counts. A report never turns a run into a passed one, and it does not
+  bring back a run the plugin leaves out.
 
 The plugin looks for the report at the path in the command (`--junitxml`, `--outputFile`,
 `--log-junit` and the like), then at `junit.xml`, `test-results/junit.xml`, `reports/junit.xml` and
@@ -425,36 +431,64 @@ The plugin looks for the report at the path in the command (`--junitxml`, `--out
 skipped.
 
 When there are no totals to read, as with `go test` without `-v`, the counts of the run are all
-zero. They mean "not known", not "no tests".
+zero, which means "not known".
 
 Nothing is recorded for:
 
 - a command sent to the background, moved there by its timeout, or interrupted;
-- a command killed by a signal or a timeout, or that could not start, and a `pytest` exit code from
-  2 to 5;
+- a command killed by a signal or a timeout, or that the shell could not find or run;
+- a passing run of one of the seven runners above whose output shows that no test ran, because a
+  filter matched nothing or every test was skipped. `cargo test | tail -5` can look like that when
+  the last crate has no doc tests;
+- a failure of one of those runners with a reporter that prints no summary, such as `go test -json`
+  or `vitest --reporter=junit`;
+- a `pytest` exit code from 2 to 5, and `python -m unittest` exiting 5;
+- a script that `npm`, `pnpm`, `yarn` or `bun` does not have, and a target or recipe that `make` or
+  `just` does not have;
+- a script or target such as `npm test` that exits 0 while its output shows failed tests or a
+  compile error;
 - a test command inside a script, a subshell, a loop, `bash -c`, `ssh` or a container;
 - options that run no test or hide failures, such as `--no-run`, `--help` or `make -k`;
 - a call that also runs `dedo test import`, which already records the run;
 - a folder the plugin cannot work out, as after `cd "$DIR"` or `cd ..`, after `cd pkg` when
   `pkg/pkg` also exists and the shell is already in `pkg`, or a test command with an argument that
-  points elsewhere (an absolute path, `~` or `..`);
-- a failed call whose `cd` names the folder the shell was already in and whose output has a `cd:`
-  error, which usually means no test ran;
+  points elsewhere (an absolute path, `~`, `..`, or a path that starts with a variable, such as
+  `$HOME/other`);
+- a failed call whose `cd` names the folder the shell was already in, when the output has a `cd:`
+  error and shows no failed test, which usually means no test ran;
 - a folder in no project, or in more than one;
 - a run while the server cannot be reached. It is not sent later. `claude -p` also stops the hook if
   it is still running when the session ends.
 
-The command's output is not sent. The plugin sends the test command without its variable
-assignments and redirections, with whatever follows an `=` replaced by `…`, cut at 300 characters.
-A value passed as a separate word, as in `--token abc`, is sent as typed. It also sends the result,
-the counts, the start and finish times, the session and subagent ids, the folder and the git
-remote. A JUnit report, when one goes with the run, is sent whole, including any output the runner
-wrote into it, and the diary keeps its totals and failed cases, not the file.
+Some results still come out wrong:
 
-`search` finds these runs only with `kind: test_run` (`dedo search <text> --kind test_run`). The
-report sums them up in one line per title. They don't count towards flaky tests, because the code
-changes between them, and they don't make the plugin ask for a handoff. The project panel's last
-test run is the newest one, whoever recorded it.
+- `tail` can cut off the reason a run failed after its tests passed. A coverage limit set only in a
+  config file, or `pytest --max-warnings=0 | tail -1`, can then be recorded as passed.
+- `deno test`, `node --test`, `mvn test`, `npm test` and the other commands outside those seven
+  runners are recorded as failed when they exit with an error, even if no test ran, apart from the
+  cases in the list above. The same goes for a call with several test commands.
+
+A failure is easier to recognise than a pass, so the last run can stay failed after the tests are
+fixed, until a pass is certain. Running the tests without a pipe settles it.
+
+The command's output is not sent. The plugin sends the test command without its variable assignments
+and redirections, with whatever follows an `=` replaced by `…`, credentials in a URL removed, cut at
+300 characters. A value passed as a separate word, as in `--token abc`, is sent as typed. The server
+redacts only the token formats it knows, so any other value stays readable in the run's title, the
+report and the project panel. The plugin also sends the result, the counts, the start and finish
+times, the session and subagent ids, the folder and the git remote. A JUnit report, when one goes
+with the run, is sent whole, including any output the runner wrote into it, and the diary keeps its
+totals and failed cases, not the file.
+
+`search` and `list` leave these runs out unless you ask for `kind: test_run`, and so do
+`dedo search`, `dedo ls` and `dedo tree` (`dedo search <text> --kind test_run` finds them). The
+report sums them up in one line per title. They don't make the plugin ask for a handoff. The project
+panel's last test run is the newest one, whoever recorded it, but a failed run recorded by the
+plugin does not add to the items that need attention.
+
+They don't count towards flaky tests either, because the code changes between them. That list is
+built from the runs you import or add, compared by their procedure or command. If a test looks
+flaky, import a JUnit report of each run, always with the same `--command`.
 
 The defaults, in `~/.config/dedoduro/config.toml`:
 
