@@ -1,4 +1,4 @@
-use super::command::Found;
+use super::command::{Found, REPORT_OPTIONS};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -26,14 +26,6 @@ pub fn fresh(
 }
 
 fn named(arguments: &[String], folder: &Path) -> Vec<PathBuf> {
-    let options = [
-        "--junitxml",
-        "--junit-xml",
-        "--outputFile",
-        "--outputFile.junit",
-        "--output-junit",
-        "--log-junit",
-    ];
     let mut paths = Vec::new();
     let mut words = arguments.iter();
     while let Some(word) = words.next() {
@@ -41,7 +33,7 @@ fn named(arguments: &[String], folder: &Path) -> Vec<PathBuf> {
             Some((option, value)) => (option, Some(value)),
             None => (word.as_str(), None),
         };
-        if !options.contains(&option) {
+        if !REPORT_OPTIONS.contains(&option) {
             continue;
         }
         let value = value.or_else(|| words.next().map(String::as_str));

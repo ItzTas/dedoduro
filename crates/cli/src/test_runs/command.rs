@@ -15,6 +15,15 @@ use shell::{Word, read, unquoted};
 
 const COMMAND_LIMIT: usize = 300;
 
+pub(super) const REPORT_OPTIONS: [&str; 6] = [
+    "--junitxml",
+    "--junit-xml",
+    "--outputFile",
+    "--outputFile.junit",
+    "--output-junit",
+    "--log-junit",
+];
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Found {
     pub command: String,

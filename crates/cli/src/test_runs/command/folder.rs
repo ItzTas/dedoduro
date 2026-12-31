@@ -1,6 +1,6 @@
-use super::Folder;
 use super::runners::Run;
 use super::shell::{List, Stage, Word, builtin_words, mentions, program};
+use super::{Folder, REPORT_OPTIONS};
 use brush_parser::word::{TildeExpr, WordPiece};
 use brush_parser::{ParserOptions, unquote_str};
 
@@ -74,14 +74,6 @@ fn is_anchored(folder: &Folder) -> bool {
 }
 
 fn points_elsewhere(words: &[Word]) -> bool {
-    let report_options = [
-        "--junitxml",
-        "--junit-xml",
-        "--outputFile",
-        "--outputFile.junit",
-        "--output-junit",
-        "--log-junit",
-    ];
     let folder_options = [
         "--manifest-path",
         "--prefix",
@@ -96,7 +88,7 @@ fn points_elsewhere(words: &[Word]) -> bool {
             Some((option, value)) => (option, Some(value)),
             None => (word.text.as_str(), None),
         };
-        if report_options.contains(&option) {
+        if REPORT_OPTIONS.contains(&option) {
             if value.is_none() {
                 arguments.next();
             }
