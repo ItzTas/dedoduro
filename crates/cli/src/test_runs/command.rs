@@ -5,6 +5,7 @@ mod redaction;
 mod runners;
 mod shell;
 
+use crate::hook::without_credentials;
 use certainty::certainty;
 use folder::folder;
 use output::output;
@@ -98,7 +99,7 @@ fn written(words: &[Word]) -> String {
 }
 
 fn shown(raw: &str) -> String {
-    let masked = without_substitutions(raw);
+    let masked = without_credentials(&without_substitutions(raw));
     match unquoted(&masked).split_once('=') {
         Some((name, _)) => format!("{name}=…"),
         None => masked,
@@ -364,6 +365,41 @@ mod tests {
             ("cargo test <<< input", "cargo test"),
             ("export TOKEN=abc && cargo test", "cargo test"),
             ("TOKEN=abc; cargo test", "cargo test"),
+        ]);
+    }
+
+    #[test]
+    fn credentials_in_a_url_are_left_out() {
+        assert_commands(&[
+            (
+                "pytest --db-url postgres://user:pass@host:5432/db",
+                "pytest --db-url postgres://host:5432/db",
+            ),
+            ("pytest 'redis://:p@ss@host'", "pytest 'redis://host'"),
+            (
+                "pytest --db-url postgres://user:pass@host/db?sslmode=disable",
+                "pytest --db-url postgres://host/db?sslmode=…",
+            ),
+            (
+                "pytest postgres://user:pa=ss@host/db",
+                "pytest postgres://host/db",
+            ),
+            (
+                "npm test https://token@host/a@b ws://u:p@other/x",
+                "npm test https://host/a@b ws://other/x",
+            ),
+            (
+                "pytest \"amqp://a:b@one/x,amqp://c:d@two/x\"",
+                "pytest \"amqp://one/x,amqp://two/x\"",
+            ),
+            (
+                "pytest postgres://$U:$(cat pass)@host/d",
+                "pytest postgres://host/d",
+            ),
+            (
+                "pytest http://host/x user@host",
+                "pytest http://host/x user@host",
+            ),
         ]);
     }
 
