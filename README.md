@@ -413,9 +413,9 @@ The plugin records a result only when it can tell what it was:
 - The exit code decides when it belongs to the test command. For a failure of `cargo test`,
   `cargo nextest run`, `go test`, `pytest`, `vitest`, `jest` or `playwright test`, when that is the
   only test command in the call, the output must also show a trace of the tests: the runner's
-  summary, or a compile, collection or load error. `cargo test -p <typo>` leaves neither, so it is
-  not recorded. If part of the output is missing (redirected, filtered or too long), the exit code
-  is enough.
+  summary, a compile, collection or load error, or the `running N tests` line of `cargo test`.
+  `cargo test -p <typo>` leaves none of them, so it is not recorded. If part of the output is
+  missing (redirected, filtered or too long), the exit code is enough.
 - When it doesn't, as in `cargo test | tail -20`, the plugin reads the summary in the output of
   cargo, nextest, go, pytest, vitest, jest or Playwright. A visible failure counts as failed. The
   output shows a pass only when it keeps the whole end of a passing run, which `| grep` does not.
@@ -440,8 +440,10 @@ Nothing is recorded for:
 - a passing run of one of the seven runners above whose output shows that no test ran, because a
   filter matched nothing or every test was skipped. `cargo test | tail -5` can look like that when
   the last crate has no doc tests;
-- a failure of one of those runners with a reporter that prints no summary, such as `go test -json`
-  or `vitest --reporter=junit`;
+- a failure of one of those runners that leaves no such trace in the output. That happens when a
+  setup step for the whole suite fails (`globalSetup` in jest and Playwright), when a test ends the
+  process (`os._exit` under pytest), or when the reporter prints no summary (`go test -json`,
+  `vitest --reporter=junit`);
 - a `pytest` exit code from 2 to 5, and `python -m unittest` exiting 5;
 - a script that `npm`, `pnpm`, `yarn` or `bun` does not have, and a target or recipe that `make` or
   `just` does not have;
