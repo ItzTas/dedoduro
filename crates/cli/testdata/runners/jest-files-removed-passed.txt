@@ -1,0 +1,10 @@
+Snapshot Summary
+ › 2 snapshot files removed from 2 test suites.
+   ↳   • __snapshots__/b.test.js.snap
+       • __snapshots__/c.test.js.snap
+
+Test Suites: 1 passed, 1 total
+Tests:       1 passed, 1 total
+Snapshots:   2 files removed, 1 passed, 1 total
+Time:        0.204 s, estimated 1 s
+Ran all test suites.

@@ -234,6 +234,11 @@ mod tests {
                 fixture!("jest-file-removed-passed"),
                 passed(Some([1, 0, 0])),
             ),
+            (
+                jest,
+                fixture!("jest-files-removed-passed"),
+                passed(Some([1, 0, 0])),
+            ),
             (jest, fixture!("jest-obsolete-failed"), None),
             (jest, fixture!("jest-obsolete-file-failed"), None),
             (jest, fixture!("jest-coverage-data-failed"), None),

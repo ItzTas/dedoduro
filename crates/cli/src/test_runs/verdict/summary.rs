@@ -172,7 +172,14 @@ fn jest_closes_a_passed_run(lines: &[&str]) -> bool {
     let [.., suites, tests, snapshots, time, ran] = lines else {
         return false;
     };
-    let snapshot_news = ["passed", "written", "updated", "removed", "file removed"];
+    let snapshot_news = [
+        "passed",
+        "written",
+        "updated",
+        "removed",
+        "file removed",
+        "files removed",
+    ];
     holds_only(suites, "Test Suites: ", &["passed", "skipped"])
         && holds_only(tests, "Tests: ", &["passed", "skipped", "todo"])
         && holds_only(snapshots, "Snapshots: ", &snapshot_news)
