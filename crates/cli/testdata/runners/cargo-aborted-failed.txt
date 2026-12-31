@@ -1,0 +1,9 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s
+     Running unittests src/lib.rs (/work/target/debug/build/sample/65c235b617215677/out/sample-65c235b617215677)
+
+running 2 tests
+test tests::adds ... ok
+test tests::stops ... error: test failed, to rerun pass `--lib`
+
+Caused by:
+  process didn't exit successfully: `/work/target/debug/build/sample/65c235b617215677/out/sample-65c235b617215677 --test-threads=1` (signal: 6, SIGABRT: process abort signal)

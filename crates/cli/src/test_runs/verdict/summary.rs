@@ -90,6 +90,7 @@ pub(super) fn read(output: &str, found: &Found) -> Summary {
     let empty = view.visible != Output::Filtered
         && !traced
         && (reports.iter().any(|report| report.empty) || may_run_nothing(found));
+    let started = direct == Some(Runner::Cargo) && lines.iter().any(|line| starts_tests(line));
     let mut seen = reports.iter().filter(|report| report.seen);
     let counts = match (seen.next(), seen.next()) {
         (Some(only), None) => only.counts,
@@ -101,7 +102,7 @@ pub(super) fn read(output: &str, found: &Found) -> Summary {
         failed,
         passed,
         compile_error,
-        traced,
+        traced: traced || started,
         empty,
         misses_a_target: misses_a_target(&lines),
         mentions_cd: lines.iter().any(|line| line.contains("cd:")),
@@ -302,14 +303,15 @@ fn cargo_result(line: &str) -> Option<(bool, Counts)> {
 
 fn refused_to_run(lines: &[&str], view: View) -> bool {
     let launched = |line: &&str| line.starts_with("     Running ");
-    let started = |line: &&str| {
-        line.strip_prefix("running ")
-            .and_then(item)
-            .is_some_and(|(_, word)| matches!(word, "test" | "tests"))
-    };
     view.direct
         && (view.visible == Output::Whole || lines.iter().any(launched))
-        && !lines.iter().any(started)
+        && !lines.iter().any(|line| starts_tests(line))
+}
+
+fn starts_tests(line: &str) -> bool {
+    line.strip_prefix("running ")
+        .and_then(item)
+        .is_some_and(|(_, word)| matches!(word, "test" | "tests"))
 }
 
 fn cargo_error(line: &str) -> bool {
